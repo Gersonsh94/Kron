@@ -34,3 +34,4 @@ lexer/*.exe
 parser/*.exe
 semantic/*.exe
 codegen/*.exe
+recovery-codes.txt
