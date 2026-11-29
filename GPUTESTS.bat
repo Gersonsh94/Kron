@@ -30,6 +30,15 @@ REM                                a compute shader
 REM     tests\gpu\gpu_indirect.kr  uint buffers, atomics and bit operators;
 REM                                triangles culled on the card and drawn
 REM                                with gpu_draw_indirect
+REM     tests\gpu\gpu_edit.kr      lines (wireframe), six textures in a draw,
+REM                                a mesh and a texture changed in place,
+REM                                200 meshes and textures made and freed
+REM     tests\gpu\gpu_train.kr    what training on the card needs: a tiled
+REM                                matrix product (workgroup memory, barriers),
+REM                                buffers in the card's memory moved in blocks,
+REM                                16 buffers, a batch of 200 dispatches,
+REM                                20 million items, a buffer of 300 million
+REM                                floats, halves, gpu_open_compute
 REM     tests\gpu\gpu_window.kr    three seconds of a sphere and a cube in a
 REM                                window: frames a second, and that they
 REM                                reach the window
@@ -74,6 +83,8 @@ call :gputest gpu_inst
 call :gputest gpu_compute
 call :gputest gpu_mrt
 call :gputest gpu_indirect
+call :gputest gpu_edit
+call :gputest gpu_train
 call :gputest gpu_window
 call :gputest gpu_devices
 

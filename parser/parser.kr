@@ -146,6 +146,8 @@ fn prs_names_init() -> i64 {
     prs_put_name(PT_SLICE_SET, "slice_set");
     prs_put_name(PT_SLICER_GET, "slice_get_real");
     prs_put_name(PT_SLICER_SET, "slice_set_real");
+    prs_put_name(PT_SLICEF_GET, "slice_get_f32");
+    prs_put_name(PT_SLICEF_SET, "slice_set_f32");
     prs_put_name(PT_LIST_GET, "list_get");
     prs_put_name(PT_LIST_SET, "list_set");
     prs_put_name(PT_LISTR_GET, "list_get_real");
@@ -171,7 +173,7 @@ fn prs_made(i: i64) -> i64 {
 }
 
 // the call v[i] becomes, by collection kind: 0 slice, 1 list, 2 list of
-// reals, 3 map, 4 map of reals, 5 slice of reals, 6 list<S>
+// reals, 3 map, 4 map of reals, 5 slice of reals, 6 list<S>, 7 slice<f32>
 fn prs_coll_get(kind: i64) -> i64 {
     if kind == 0 { return prs_made(PT_SLICE_GET); }
     if kind == 1 { return prs_made(PT_LIST_GET); }
@@ -179,6 +181,7 @@ fn prs_coll_get(kind: i64) -> i64 {
     if kind == 3 { return prs_made(PT_MAP_GET); }
     if kind == 4 { return prs_made(PT_MAPR_GET); }
     if kind == 5 { return prs_made(PT_SLICER_GET); }
+    if kind == 7 { return prs_made(PT_SLICEF_GET); }
     return prs_made(PT_LISTS_GET);
 }
 
@@ -189,6 +192,7 @@ fn prs_coll_set(kind: i64) -> i64 {
     if kind == 3 { return prs_made(PT_MAP_SET); }
     if kind == 4 { return prs_made(PT_MAPR_SET); }
     if kind == 5 { return prs_made(PT_SLICER_SET); }
+    if kind == 7 { return prs_made(PT_SLICEF_SET); }
     return prs_made(PT_LISTS_SET);
 }
 
@@ -275,6 +279,9 @@ fn par_slice_add(name: i64) -> i64 {
     par_coll_stok = 0;
     if par_last_is_slice == 2 {
         kind = 5;
+    }
+    if par_last_is_slice == 3 {
+        kind = 7;
     }
     par_coll_add(name, kind);
     return 0;
@@ -421,7 +428,7 @@ fn par_member_get_call(member: ptr<Ast>, index: ptr<Ast>, how: i64) -> ptr<Ast> 
     cn.right = arg;
     cn.owner_type = SLICE_GET_MARK + kind;
     cn.col = how & 0xFF00;
-    if kind == 0 || kind == 5 {
+    if kind == 0 || kind == 5 || kind == 7 {
         par_used_slice = 1;
     }
     return cn;
@@ -460,7 +467,7 @@ fn par_slice_get_call(index: ptr<Ast>, how: i64) -> ptr<Ast> {
     cn.owner_type = SLICE_GET_MARK + kind;
     // the element's tag: a list<text> read prints as text
     cn.col = how & 0xFF00;
-    if kind == 0 || kind == 5 {
+    if kind == 0 || kind == 5 || kind == 7 {
         par_used_slice = 1;
     }
     return cn;
@@ -478,7 +485,7 @@ fn par_make_assign(target: ptr<Ast>, value: ptr<Ast>) -> ptr<Ast> {
     var mark: i64 = 0;
     if target.node_type == AST_CALL {
         mark = target.owner_type - SLICE_GET_MARK;
-        if mark >= 0 && mark <= 6 {
+        if mark >= 0 && mark <= 7 {
             a3 = prs_new(AST_ARG);
             if a3 == 0 {
                 return 0;

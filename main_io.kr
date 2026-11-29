@@ -31,6 +31,9 @@ extern "kronc" {
     // imports.kr
     fn ip_count_get() -> i64;
     fn ip_names_addr() -> i64;
+    fn os_cmdline() -> i64;
+    fn os_getenv(name: i64, buf: i64, cap: i64) -> i64;
+    fn os_exepath(buf: i64, cap: i64) -> i64;
 }
 
 const MI_SRC_SIZE: i64 = 16777216;    // SRC_BUFFER_SIZE: one file at most
@@ -39,6 +42,10 @@ const MI_POOL: i64 = 67108864;        // 64 MB for the modules' bytes
 var mi_pool: [u8; 67108864];          // each module read takes its own place
 var mi_pool_used: i64;
 var mi_pathbuf: [u8; 512];            // a module's name, next to the program
+var mi_dirs: [u8; 8704];              // the folders searched after: 17 of 512
+var mi_ndirs: i64;
+var mi_dirs_done: i64;
+var mi_envbuf: [u8; 4096];            // KRON_PATH
 var mi_line_out: i64;                 // mi_lmap_lookup: the line in the file
 var mi_digits: [u8; 32];
 
@@ -135,12 +142,151 @@ fn mi_fullpath(name: i64) -> i64 {
     return d;
 }
 
+// ---- where modules are looked for ---------------------------------------
+// After the program's folder and the name as written: each folder given
+// with -I (-I folder or -Ifolder, after the program's name, as many as 16),
+// then each folder of the KRON_PATH variable (separated by ;), then the
+// folder kronc.exe is in -- where std_*.kr come with it.
+
+// n bytes at p, a folder, onto the list (a \ after it when it has none)
+fn mi_add_dir(p: i64, n: i64) -> i64 {
+    if n <= 0 || n > 500 || mi_ndirs >= 17 {
+        return 0;
+    }
+    var d: i64 = &mi_dirs + mi_ndirs * 512;
+    var i: i64 = 0;
+    while i < n {
+        mi_p8(d + i, mi_g8(p + i));
+        i = i + 1;
+    }
+    var last: i64 = mi_g8(p + n - 1);
+    if last != 92 && last != 47 {
+        mi_p8(d + i, 92);
+        i = i + 1;
+    }
+    mi_p8(d + i, 0);
+    mi_ndirs = mi_ndirs + 1;
+    return 1;
+}
+
+fn mi_blank(c: i64) -> i64 {
+    if c == 32 || c == 9 {
+        return 1;
+    }
+    return 0;
+}
+
+// the folders, worked out once
+fn mi_dirs_init() -> i64 {
+    if mi_dirs_done != 0 {
+        return 0;
+    }
+    mi_dirs_done = 1;
+    mi_ndirs = 0;
+    // -I on the command line
+    var p: i64 = os_cmdline();
+    var inq: i64 = 0;
+    while p != 0 && mi_g8(p) != 0 {
+        var c: i64 = mi_g8(p);
+        if c == 34 {
+            inq = 1 - inq;
+            p = p + 1;
+        } else if inq == 0 && c == 45 && mi_g8(p + 1) == 73 && (p == os_cmdline() || mi_blank(mi_g8(p - 1)) != 0) {
+            p = p + 2;
+            while mi_blank(mi_g8(p)) != 0 {
+                p = p + 1;
+            }
+            var q: i64 = 0;
+            var s: i64 = p;
+            if mi_g8(p) == 34 {
+                s = p + 1;
+                q = s;
+                while mi_g8(q) != 0 && mi_g8(q) != 34 {
+                    q = q + 1;
+                }
+                mi_add_dir(s, q - s);
+                if mi_g8(q) == 34 {
+                    q = q + 1;
+                }
+            } else {
+                q = p;
+                while mi_g8(q) != 0 && mi_blank(mi_g8(q)) == 0 {
+                    q = q + 1;
+                }
+                mi_add_dir(s, q - s);
+            }
+            p = q;
+        } else {
+            p = p + 1;
+        }
+    }
+    // KRON_PATH
+    var e: i64 = &mi_envbuf;
+    var n: i64 = os_getenv("KRON_PATH", e, 4096);
+    var start: i64 = 0;
+    var k: i64 = 0;
+    while k <= n {
+        if k == n || mi_g8(e + k) == 59 {
+            mi_add_dir(e + start, k - start);
+            start = k + 1;
+        }
+        k = k + 1;
+    }
+    // kronc.exe's own folder
+    var x: i64 = &mi_pathbuf;
+    var xn: i64 = os_exepath(x, 512);
+    var cut: i64 = 0;
+    k = 0;
+    while k < xn {
+        var ch: i64 = mi_g8(x + k);
+        if ch == 92 || ch == 47 {
+            cut = k + 1;
+        }
+        k = k + 1;
+    }
+    mi_add_dir(x, cut);
+    return 0;
+}
+
+// the module read from the first of the folders that has it: its length,
+// 0 when none has it. An absolute name is not looked for there.
+fn mi_read_in_dirs(name: i64, at: i64, room: i64) -> i64 {
+    var c0: i64 = mi_g8(name);
+    if c0 == 92 || c0 == 47 || mi_g8(name + 1) == 58 {
+        return 0;
+    }
+    mi_dirs_init();
+    var i: i64 = 0;
+    while i < mi_ndirs {
+        var d: i64 = &mi_dirs + i * 512;
+        var b: i64 = &mi_pathbuf;
+        var n: i64 = 0;
+        while mi_g8(d + n) != 0 {
+            mi_p8(b + n, mi_g8(d + n));
+            n = n + 1;
+        }
+        var k: i64 = 0;
+        while mi_g8(name + k) != 0 && n < 510 {
+            mi_p8(b + n, mi_g8(name + k));
+            n = n + 1;
+            k = k + 1;
+        }
+        mi_p8(b + n, 0);
+        var got: i64 = read_file(b, at, room);
+        if got != 0 {
+            return got;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
 // a module's bytes: where they are (their length at len_out), 0 when there
 // is no such file, -1 when the file is longer than the room left (MI_POOL
 // bytes in all, at most MI_SRC_SIZE for one file). The module is looked
-// for next to the program first, then as written, as %include does. Each
-// file takes its own place in the pool, so the bytes of one module stay
-// where they are while the next is read.
+// for next to the program first, then as written, as %include does, then
+// in the folders above. Each file takes its own place in the pool, so the
+// bytes of one module stay where they are while the next is read.
 fn imp_read(name: i64, len_out: i64) -> i64 {
     var used: i64 = mi_pool_used;
     var room: i64 = MI_POOL - used;
@@ -155,7 +301,10 @@ fn imp_read(name: i64, len_out: i64) -> i64 {
     if n == 0 {
         n = read_file(name, at, room);  // then as written
         if n == 0 {
-            return 0;
+            n = mi_read_in_dirs(name, at, room);
+            if n == 0 {
+                return 0;
+            }
         }
     }
     if n >= room {

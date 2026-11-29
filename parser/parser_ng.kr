@@ -390,6 +390,47 @@ fn ng_decls() -> i64 {
         }
         i += 1;
     }
+    // a global and a function of the same name: wherever the name is
+    // read it would be the global's, and a function taken as a value (a
+    // hook, a callback) would be the global's word, 0. Said at the later
+    // of the two, with both modules.
+    i = 0;
+    while i < ng_nd && ng_err_msg == 0 {
+        if tget(&ng_d_kind, i) == 5 {
+            j = 0;
+            while j < ng_nd && ng_err_msg == 0 {
+                if tget(&ng_d_kind, j) == 1 {
+                    if prs_tok_same(tget(&ng_d_tok, i), tget(&ng_d_tok, j)) == 1 {
+                        if j > i {
+                            ng_gfdup(tget(&ng_d_mod, i), tget(&ng_d_mod, j), tget(&ng_d_tok, j), 1);
+                        } else {
+                            ng_gfdup(tget(&ng_d_mod, j), tget(&ng_d_mod, i), tget(&ng_d_tok, i), 0);
+                        }
+                    }
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    // a function defined twice in one module: said at the second (the
+    // assembler refused the label later, with no file and a line of the
+    // build's text)
+    i = 0;
+    while i < ng_nd && ng_err_msg == 0 {
+        if tget(&ng_d_kind, i) == 1 {
+            j = i + 1;
+            while j < ng_nd && ng_err_msg == 0 {
+                if tget(&ng_d_kind, j) == 1 && tget(&ng_d_mod, i) == tget(&ng_d_mod, j) {
+                    if prs_tok_same(tget(&ng_d_tok, i), tget(&ng_d_tok, j)) == 1 {
+                        ng_fdup(tget(&ng_d_mod, j), tget(&ng_d_tok, j));
+                    }
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
     // a function name two modules define
     i = 0;
     while i < ng_nd {
@@ -453,6 +494,45 @@ fn ng_gdup(ma: i64, mb: i64, tok: i64) -> i64 {
         s = ".kr (here): two modules cannot share a global's name; give each module's globals a prefix of its own ";
         p = ng_gput(p, s, ng_slen(s));
     }
+    bset(p, 0);
+    return ng_err(tok, &ng_gdup_msg);
+}
+
+// the error of a function defined a second time in module m, at tok
+fn ng_fdup(m: i64, tok: i64) -> i64 {
+    var p: i64 = &ng_gdup_msg;
+    var s: i64 = "a function of this name is defined twice in ";
+    p = ng_gput(p, s, ng_slen(s));
+    p = ng_gput(p, tget(&ng_mod_name, m), tget(&ng_mod_len, m));
+    s = ".kr: this is the second; a name is one function (give one of them another name) ";
+    p = ng_gput(p, s, ng_slen(s));
+    bset(p, 0);
+    return ng_err(tok, &ng_gdup_msg);
+}
+
+// the error of a global and a function of one name, the first declared in
+// module ma, the second (at tok) in mb; fn_second 1 when the second is the
+// function
+fn ng_gfdup(ma: i64, mb: i64, tok: i64, fn_second: i64) -> i64 {
+    var p: i64 = &ng_gdup_msg;
+    var s: i64 = "a global variable and a function have the same name: the ";
+    p = ng_gput(p, s, ng_slen(s));
+    if fn_second == 1 {
+        s = "variable in ";
+    } else {
+        s = "function in ";
+    }
+    p = ng_gput(p, s, ng_slen(s));
+    p = ng_gput(p, tget(&ng_mod_name, ma), tget(&ng_mod_len, ma));
+    if fn_second == 1 {
+        s = ".kr, the function in ";
+    } else {
+        s = ".kr, the variable in ";
+    }
+    p = ng_gput(p, s, ng_slen(s));
+    p = ng_gput(p, tget(&ng_mod_name, mb), tget(&ng_mod_len, mb));
+    s = ".kr (here); the name would be the variable's wherever it is used: give one of them another name ";
+    p = ng_gput(p, s, ng_slen(s));
     bset(p, 0);
     return ng_err(tok, &ng_gdup_msg);
 }

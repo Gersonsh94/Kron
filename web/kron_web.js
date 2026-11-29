@@ -390,10 +390,18 @@ class Kron {
       case 1207: return this.gpuClose();
       case 1208: return this.gpuInstNew(a);
       case 1209: return this.gpuInstWrite(a, b, c, d);
-      case 1210: return this.gpuInstFree(a);
-      case 1211: return this.gpuTarget(a, b, c);
-      case 1212: return this.gpuCompute(a, b, c);
-      case 1213: return this.gpuRun(a, b, c, d, e);
+      // (1210 to 1213 are the sound's, below)
+      case 1220: return this.gpuInstFree(a);
+      case 1221: return this.gpuTarget(a, b, c);
+      case 1222: return this.gpuCompute(a, b, c);
+      case 1223: return this.gpuRun(a, b, c, d, e);
+      case 1224: this.gpuSend({ kind: 'gpu-mesh-free', id: a }); return 1;
+      case 1225: return this.gpuMeshWrite(a, b, c);
+      case 1226: this.gpuSend({ kind: 'gpu-tex-free', id: a }); return 1;
+      case 1227: return this.gpuTexWrite(a, b, c, d);
+      case 1228: this.gpuSend({ kind: 'gpu-batch', on: 1 }); return 1;
+      case 1229: this.gpuSend({ kind: 'gpu-batch', on: 0 }); return 1;
+      case 1230: this.gpuSend({ kind: 'gpu-copy', dst: a, doff: b, src: c, soff: d, n: e }); return 1;
       // ---- sound: WebAudio, played by the page (std_audio.kr) ---------------
       case 1210: return this.audioOpen(a);
       case 1211: return this.audioWrite(a, b);
@@ -751,6 +759,17 @@ class Kron {
     this.gpuSend({ kind: 'gpu-tex', id, w, h, data }, IS_NODE ? [] : [data.buffer]);
     return id;
   }
+  // new pixels for a texture, new corners for a mesh (from its first on)
+  gpuTexWrite(id, p, w, h) {
+    const data = this.bytes(p, w * h * 4);
+    this.gpuSend({ kind: 'gpu-tex-write', id, w, h, data }, IS_NODE ? [] : [data.buffer]);
+    return 1;
+  }
+  gpuMeshWrite(id, p, n) {
+    const data = this.bytes(p, n);
+    this.gpuSend({ kind: 'gpu-mesh-write', id, data }, IS_NODE ? [] : [data.buffer]);
+    return 1;
+  }
   // a frame, or with target a render target's pass (gpuTarget's number)
   gpuBegin(p, target) {
     const dv = this.dv();
@@ -764,7 +783,8 @@ class Kron {
   gpuDraw(pipe, mesh, count, up, usize, tp) {
     if (!this.gpuFrame) return 0;
     const dv = this.dv();
-    const tex = [0, 1, 2, 3].map(i => Number(dv.getBigInt64(tp + i * 8, true)));
+    // textures 0 to 3, then (after the buffers) 4 to 7
+    const tex = [0, 1, 2, 3, 8, 9, 10, 11].map(i => Number(dv.getBigInt64(tp + i * 8, true)));
     const inst = Number(dv.getBigInt64(tp + 32, true)), ninst = Number(dv.getBigInt64(tp + 40, true));
     const ind = Number(dv.getBigInt64(tp + 48, true)), args = Number(dv.getBigInt64(tp + 56, true));
     this.gpuFrame.draws.push({ pipe, mesh, count, tex, inst, ninst, ind, args, u: this.gpuFrame.u.length, usize });
@@ -814,13 +834,16 @@ class Kron {
     this.gpuSend({ kind: 'gpu-cprog', id, wgsl, nbuf: nbuf & 255, ntex: (nbuf >> 8) & 255 });
     return id;
   }
-  // bp: the four buffers, then the four textures
-  gpuRun(pipe, count, up, usize, bp) {
+  // bp: the 16 buffers, the four textures, then the workgroups x y z
+  gpuRun(pipe, gx, up, usize, bp) {
     const dv = this.dv();
-    const bufs = [0, 1, 2, 3].map(i => Number(dv.getBigInt64(bp + i * 8, true)));
-    const tex = [4, 5, 6, 7].map(i => Number(dv.getBigInt64(bp + i * 8, true)));
+    const at = i => Number(dv.getBigInt64(bp + i * 8, true));
+    const bufs = [], tex = [];
+    for (let i = 0; i < 16; i++) bufs.push(at(i));
+    for (let i = 16; i < 20; i++) tex.push(at(i));
+    const groups = [at(20), at(21), at(22)];
     const u = this.bytes(up, usize);
-    this.gpuSend({ kind: 'gpu-run', pipe, count, u, bufs, tex }, IS_NODE ? [] : [u.buffer]);
+    this.gpuSend({ kind: 'gpu-run', pipe, groups, u, bufs, tex }, IS_NODE ? [] : [u.buffer]);
     return 1;
   }
   gpuInstFree(id) {
@@ -879,6 +902,7 @@ class KronGPU {
     this.pipes = new Map();
     this.meshes = new Map();
     this.texs = new Map();
+    this.texObjs = new Map();
     this.insts = new Map();
     this.targets = new Map();
     this.ubuf = null;
@@ -891,7 +915,16 @@ class KronGPU {
     // a target's depth is read as a texture of floats, filtered when the
     // card can (float32-filterable), else at half precision
     this.f32f = adapter.features.has('float32-filterable');
-    this.device = await adapter.requestDevice({ requiredFeatures: this.f32f ? ['float32-filterable'] : [] });
+    // the limits compute shaders want, as high as the card goes: 16 buffers
+    // a shader, buffers of gigabytes, 16 KB of workgroup memory or more
+    const al = adapter.limits, requiredLimits = {};
+    if (al.maxStorageBuffersPerShaderStage) requiredLimits.maxStorageBuffersPerShaderStage = Math.min(16, al.maxStorageBuffersPerShaderStage);
+    if (al.maxStorageBufferBindingSize) requiredLimits.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize;
+    if (al.maxBufferSize) requiredLimits.maxBufferSize = al.maxBufferSize;
+    if (al.maxComputeWorkgroupStorageSize) requiredLimits.maxComputeWorkgroupStorageSize = al.maxComputeWorkgroupStorageSize;
+    if (al.maxComputeInvocationsPerWorkgroup) requiredLimits.maxComputeInvocationsPerWorkgroup = al.maxComputeInvocationsPerWorkgroup;
+    if (al.maxComputeWorkgroupsPerDimension) requiredLimits.maxComputeWorkgroupsPerDimension = al.maxComputeWorkgroupsPerDimension;
+    this.device = await adapter.requestDevice({ requiredFeatures: this.f32f ? ['float32-filterable'] : [], requiredLimits });
     this.w = w; this.h = h;
     if (canvas) {
       this.ctx = canvas.getContext('webgpu');
@@ -947,7 +980,9 @@ class KronGPU {
       layout: d.createPipelineLayout({ bindGroupLayouts: [g0, g1] }),
       vertex: { module, entryPoint: 'vs_main', buffers },
       fragment: { module, entryPoint: 'fs_main', targets },
-      primitive: { topology: 'triangle-list', cullMode: (m.flags & 1) ? 'back' : 'none', frontFace: 'ccw' },
+      // flags bit 4: lines (gpu_wire(1))
+      primitive: { topology: (m.flags & 16) ? 'line-list' : 'triangle-list',
+                   cullMode: (m.flags & 1) ? 'back' : 'none', frontFace: 'ccw' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: !!(m.flags & 2),
                       depthCompare: (m.flags & 2) ? 'less' : 'always' }
     });
@@ -967,11 +1002,36 @@ class KronGPU {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     this.device.queue.writeTexture({ texture: t }, m.data, { bytesPerRow: m.w * 4 }, [m.w, m.h]);
     this.texs.set(m.id, t.createView());
+    this.texObjs.set(m.id, t);
+  }
+  texWrite(m) {
+    const t = this.texObjs.get(m.id);
+    if (t) this.device.queue.writeTexture({ texture: t }, m.data, { bytesPerRow: m.w * 4 }, [m.w, m.h]);
+  }
+  // a texture given back: the bind groups that held its view are dropped
+  texFree(m) {
+    const t = this.texObjs.get(m.id);
+    if (!t) return;
+    for (const p of this.pipes.values()) if (p.groups) p.groups.clear();
+    t.destroy();
+    this.texObjs.delete(m.id);
+    this.texs.delete(m.id);
+  }
+  meshWrite(m) {
+    const mesh = this.meshes.get(m.id);
+    if (mesh && m.data.length >= 4) this.device.queue.writeBuffer(mesh.v, 0, m.data.buffer, m.data.byteOffset, m.data.length & ~3);
+  }
+  meshFree(m) {
+    const mesh = this.meshes.get(m.id);
+    if (!mesh) return;
+    mesh.v.destroy();
+    mesh.i.destroy();
+    this.meshes.delete(m.id);
   }
   instNew(m) {
     this.insts.set(m.id, { buf: this.device.createBuffer({ size: Math.max(16, (m.size + 3) & ~3),
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.INDEX |
-             GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST }) });
+             GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }) });
   }
   inst(m) {
     const b = this.insts.get(m.id);
@@ -998,7 +1058,21 @@ class KronGPU {
       compute: { module, entryPoint: 'cs_main' } });
     this.pipes.set(m.id, { cpipe: pipe, g0, g1, g2, ntex, nbuf: m.nbuf });
   }
-  // a run: its uniforms in a buffer of their own, 64 items a group
+  // a batch: the dispatches and copies after on one encoder, submitted
+  // at its end (on 0)
+  batch(m) {
+    if (m.on) { this.benc = this.device.createCommandEncoder(); return; }
+    if (this.benc) { this.device.queue.submit([this.benc.finish()]); this.benc = null; }
+  }
+  copy(m) {
+    const d = this.insts.get(m.dst), s = this.insts.get(m.src);
+    if (!d || !s) return;
+    const enc = this.benc || this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(s.buf, m.soff, d.buf, m.doff, m.n);
+    if (!this.benc) this.device.queue.submit([enc.finish()]);
+  }
+  // a dispatch: its uniforms in a buffer of their own, the workgroups the
+  // program counted
   run(m) {
     const d = this.device, p = this.pipes.get(m.pipe);
     if (!p) return;
@@ -1013,7 +1087,7 @@ class KronGPU {
       if (!b) { ub.destroy(); return; }
       entries.push({ binding: k, resource: { buffer: b.buf } });
     }
-    const enc = d.createCommandEncoder();
+    const enc = this.benc || d.createCommandEncoder();
     const pass = enc.beginComputePass();
     pass.setPipeline(p.cpipe);
     pass.setBindGroup(0, d.createBindGroup({ layout: p.g0, entries: [{ binding: 0, resource: { buffer: ub } }] }));
@@ -1028,9 +1102,10 @@ class KronGPU {
       }
       pass.setBindGroup(2, d.createBindGroup({ layout: p.g2, entries: e2 }));
     }
-    pass.dispatchWorkgroups(Math.ceil(m.count / 64));
+    const g = m.groups || [Math.ceil(m.count / 64), 1, 1];
+    pass.dispatchWorkgroups(g[0], g[1], g[2]);
     pass.end();
-    d.queue.submit([enc.finish()]);
+    if (!this.benc) d.queue.submit([enc.finish()]);
   }
   instFree(m) {
     const b = this.insts.get(m.id);
@@ -1472,11 +1547,17 @@ if (IS_PAGE) {
         else if (m.kind === 'gpu-prog') { if (gpu3d) try { gpu3d.program(m); } catch (e) { say('WebGPU: ' + e + '\n'); } }
         else if (m.kind === 'gpu-mesh') { if (gpu3d) gpu3d.mesh(m); }
         else if (m.kind === 'gpu-tex') { if (gpu3d) gpu3d.texture(m); }
+        else if (m.kind === 'gpu-tex-write') { if (gpu3d) gpu3d.texWrite(m); }
+        else if (m.kind === 'gpu-tex-free') { if (gpu3d) gpu3d.texFree(m); }
+        else if (m.kind === 'gpu-mesh-write') { if (gpu3d) gpu3d.meshWrite(m); }
+        else if (m.kind === 'gpu-mesh-free') { if (gpu3d) gpu3d.meshFree(m); }
         else if (m.kind === 'gpu-inst-new') { if (gpu3d) gpu3d.instNew(m); }
         else if (m.kind === 'gpu-inst') { if (gpu3d) gpu3d.inst(m); }
         else if (m.kind === 'gpu-inst-free') { if (gpu3d) gpu3d.instFree(m); }
         else if (m.kind === 'gpu-cprog') { if (gpu3d) try { gpu3d.computeProgram(m); } catch (e) { say('WebGPU: ' + e + '\n'); } }
         else if (m.kind === 'gpu-run') { if (gpu3d) gpu3d.run(m); }
+        else if (m.kind === 'gpu-batch') { if (gpu3d) gpu3d.batch(m); }
+        else if (m.kind === 'gpu-copy') { if (gpu3d) gpu3d.copy(m); }
         else if (m.kind === 'gpu-target') { if (gpu3d) try { gpu3d.makeTarget(m); } catch (e) { say('WebGPU: ' + e + '\n'); } }
         else if (m.kind === 'gpu-frame') {
           const done = () => { if (ctl) { Atomics.store(ctl, 7, 0); Atomics.notify(ctl, 7); } };

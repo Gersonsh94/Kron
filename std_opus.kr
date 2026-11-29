@@ -1,0 +1,1172 @@
+kron_program
+kron_domain std_opus;
+kron_imports
+acquire_domain "std_opus_ec.kr";
+acquire_domain "std_opus_celt.kr";
+acquire_domain "std_opus_silk.kr";
+acquire_domain "std_ogg.kr";
+acquire_domain "std_audio.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- Opus (RFC 6716, RFC 7845), decoded in Kron.
+//
+//     audio_open(48000);
+//     var music: i64 = audio_load_opus("theme.opus");   // a sound, as a .wav is
+//     audio_play(music, 0.5, 1);
+//
+// Ogg Opus files, packet by packet, as std_vorbis does Ogg Vorbis:
+//
+//     opus_open(path)         1, or a fail; one file is open at a time
+//     opus_channels()  opus_rate() (48000)  opus_length()   frames in all
+//     opus_next()             frames the next packet gave, -1 at the end
+//     opus_sample(channel, i) from -1 to 1
+//     opus_to_stereo(rate)    the rest of the file as stereo i16: address, frames
+//     audio_load_opus(path)   the whole file as a sound of std_audio
+//     audio_stream_opus(path, volume, loop)
+//                             a voice playing the file as it is decoded:
+//                             music without the whole file in memory. Four
+//                             at a time; audio_seek and audio_position work
+//                             on it. audio_update keeps it going.
+//
+// Raw packets, as a voice chat or a game's network gets them (RTP, WebRTC,
+// a server's own messages), each speaker with a decoder of its own:
+//
+//     var d: i64 = opus_decoder(channels)    1 or 2; eleven at most
+//     var n: i64 = opus_decode(d, p, bytes)  the packet of bytes at p:
+//                             samples a channel; bytes 0 for a packet that
+//                             never came (it is concealed)
+//     opus_decoded(channel, i)   what the last opus_decode gave
+//     opus_final_range(d)     the range decoder's state after the packet,
+//                             as libopus reports it: a decoder checks itself
+//     opus_decoder_free(d)
+//
+// All of Opus is decoded: SILK (speech, 8 to 16 kHz inside), CELT (music,
+// up to 20 kHz), the two together (hybrid), frames of 2.5 to 60 ms and
+// packets of up to 120 ms, mono and stereo, the 5 ms frames that smooth one
+// mode into another, and the concealment of lost packets. The output is
+// 48 kHz, as Ogg Opus asks. Ogg Opus files of channel mapping family 0
+// (mono or stereo) are read; files of more channels are refused with a
+// message. In-band FEC is not used: a lost packet is concealed.
+//
+// Ported from libopus 1.3.1 (github.com/xiph/opus, BSD licence; see
+// THIRD_PARTY.md): opus_decoder.c and opus.c here; the layers are
+// std_opus_celt.kr and std_opus_silk.kr, the range decoder std_opus_ec.kr.
+// =========================================================================
+
+const OP_SILK: i64 = 1000;
+const OP_HYBRID: i64 = 1001;
+const OP_CELT: i64 = 1002;
+const OP_NB: i64 = 1101;
+const OP_MB: i64 = 1102;
+const OP_WB: i64 = 1103;
+const OP_SWB: i64 = 1104;
+const OP_FB: i64 = 1105;
+
+// op_w: the packet's samples at 0 (120 ms of stereo), the samples of a
+// transition at OPW_TRANS, of a redundant frame at OPW_RED
+const OPW_TRANS: i64 = 11520;
+const OPW_RED: i64 = 12000;
+var op_w: [f64; 12480];
+var op_out: [f64; 11520];
+var op_silence: [u8; 2] = [255, 255];
+var op_size: [i64; 48];
+
+// ------------------------------------------------------------ the state ---
+var op_channels: i64;
+var op_stream_channels: i64;
+var op_bandwidth: i64;
+var op_mode: i64;
+var op_prev_mode: i64;
+var op_frame_size: i64;
+var op_prev_redundancy: i64;
+var op_range_final: i64;
+var op_last_duration: i64;
+var op_softclip: [f64; 2];
+var op_out_n: i64;              // samples in op_out, all channels
+
+fn op_byte(p: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek8(p) & 255; }
+    return v;
+}
+
+fn op_min(a: i64, b: i64) -> i64 {
+    if a < b { return a; }
+    return b;
+}
+
+fn op_max(a: i64, b: i64) -> i64 {
+    if a > b { return a; }
+    return b;
+}
+
+fn op_reset() -> i64 {
+    op_stream_channels = op_channels;
+    op_bandwidth = 0;
+    op_mode = 0;
+    op_prev_mode = 0;
+    op_frame_size = 120;
+    op_prev_redundancy = 0;
+    op_range_final = 0;
+    op_last_duration = 0;
+    op_softclip[0] = 0.0;
+    op_softclip[1] = 0.0;
+    oc_reset();
+    sk_reset();
+    return 0;
+}
+
+fn op_open(channels: i64) -> i64 {
+    op_channels = channels;
+    oc_init(channels);
+    sk_init(channels);
+    op_reset();
+    return 1;
+}
+
+fn op_final_range() -> i64 { return op_range_final; }
+
+// --------------------------------------------------------- the TOC byte ---
+fn op_toc_mode(toc: i64) -> i64 {
+    if (toc & 128) != 0 { return OP_CELT; }
+    if (toc & 96) == 96 { return OP_HYBRID; }
+    return OP_SILK;
+}
+
+fn op_toc_bandwidth(toc: i64) -> i64 {
+    if (toc & 128) != 0 {
+        var bw: i64 = OP_MB + ((toc >> 5) & 3);
+        if bw == OP_MB { bw = OP_NB; }
+        return bw;
+    }
+    if (toc & 96) == 96 {
+        if (toc & 16) != 0 { return OP_FB; }
+        return OP_SWB;
+    }
+    return OP_NB + ((toc >> 5) & 3);
+}
+
+// samples a frame at 48 kHz
+fn op_toc_samples(toc: i64) -> i64 {
+    if (toc & 128) != 0 { return (48000 << ((toc >> 3) & 3)) / 400; }
+    if (toc & 96) == 96 {
+        if (toc & 8) != 0 { return 960; }
+        return 480;
+    }
+    var s: i64 = (toc >> 3) & 3;
+    if s == 3 { return 2880; }
+    return (48000 << s) / 100;
+}
+
+fn op_toc_channels(toc: i64) -> i64 {
+    if (toc & 4) != 0 { return 2; }
+    return 1;
+}
+
+// ---------------------------------------------------------- the frames ---
+var op_parse_bytes: i64;
+
+fn op_parse_size(p: i64, len: i64, k: i64) -> i64 {
+    if len < 1 {
+        op_size[k] = -1;
+        return -1;
+    }
+    var b0: i64 = op_byte(p);
+    if b0 < 252 {
+        op_size[k] = b0;
+        return 1;
+    }
+    if len < 2 {
+        op_size[k] = -1;
+        return -1;
+    }
+    op_size[k] = 4 * op_byte(p + 1) + b0;
+    return 2;
+}
+
+// the frames of the packet: their count (op_size holds their lengths,
+// op_parse_bytes where the first starts), or -1
+fn op_parse(p0: i64, len0: i64) -> i64 {
+    if len0 < 1 { return -1; }
+    var p: i64 = p0;
+    var toc: i64 = op_byte(p);
+    var framesize: i64 = op_toc_samples(toc);
+    p = p + 1;
+    var len: i64 = len0 - 1;
+    var last_size: i64 = len;
+    var count: i64 = 1;
+    var code: i64 = toc & 3;
+    if code == 1 {
+        count = 2;
+        if (len & 1) != 0 { return -1; }
+        last_size = len / 2;
+        op_size[0] = last_size;
+    } else if code == 2 {
+        count = 2;
+        var bytes: i64 = op_parse_size(p, len, 0);
+        len = len - bytes;
+        if op_size[0] < 0 || op_size[0] > len { return -1; }
+        p = p + bytes;
+        last_size = len - op_size[0];
+    } else if code == 3 {
+        if len < 1 { return -1; }
+        var ch: i64 = op_byte(p);
+        p = p + 1;
+        count = ch & 63;
+        if count <= 0 || framesize * count > 5760 { return -1; }
+        len = len - 1;
+        if (ch & 64) != 0 {
+            var going: i64 = 1;
+            while going == 1 {
+                if len <= 0 { return -1; }
+                var pb: i64 = op_byte(p);
+                p = p + 1;
+                len = len - 1;
+                var tmp: i64 = pb;
+                if pb == 255 { tmp = 254; }
+                len = len - tmp;
+                if pb != 255 { going = 0; }
+            }
+        }
+        if len < 0 { return -1; }
+        if (ch & 128) != 0 {
+            last_size = len;
+            for var i: i64 = 0; i < count - 1; i = i + 1 {
+                var bytes2: i64 = op_parse_size(p, len, i);
+                len = len - bytes2;
+                if op_size[i] < 0 || op_size[i] > len { return -1; }
+                p = p + bytes2;
+                last_size = last_size - (bytes2 + op_size[i]);
+            }
+            if last_size < 0 { return -1; }
+        } else {
+            last_size = len / count;
+            if last_size * count != len { return -1; }
+            for var i: i64 = 0; i < count - 1; i = i + 1 { op_size[i] = last_size; }
+        }
+    }
+    if last_size > 1275 { return -1; }
+    op_size[count - 1] = last_size;
+    op_parse_bytes = p - p0;
+    return count;
+}
+
+// ------------------------------------------------------------- a frame ---
+// CELT's frame of `frame` samples into op_w at dst
+fn op_celt(p: i64, n: i64, frame: i64, own_ec: i64, dst: i64) -> i64 {
+    oc_decode(p, n, frame, op_stream_channels, own_ec);
+    var total: i64 = frame * op_channels;
+    for var i: i64 = 0; i < total; i = i + 1 { op_w[dst + i] = oc_pcm[i]; }
+    return frame;
+}
+
+fn op_smooth_fade(in1: i64, in2: i64, out: i64, overlap: i64) -> i64 {
+    var ch: i64 = op_channels;
+    for var c: i64 = 0; c < ch; c = c + 1 {
+        for var i: i64 = 0; i < overlap; i = i + 1 {
+            var w: f64 = oc_window[i] * oc_window[i];
+            var k: i64 = i * ch + c;
+            op_w[out + k] = w * op_w[in2 + k] + (1.0 - w) * op_w[in1 + k];
+        }
+    }
+    return 0;
+}
+
+fn op_silence_addr() -> i64 {
+    var a: i64 = 0;
+    raw { a = &op_silence; }
+    return a;
+}
+
+// opus_decode_frame: one frame of len bytes at p (p 0 or len < 2: a lost
+// one) into op_w at pcm; the samples it gave
+fn op_decode_frame(p0: i64, len0: i64, pcm: i64, frame_size0: i64) -> i64 {
+    var p: i64 = p0;
+    var len: i64 = len0;
+    var frame_size: i64 = frame_size0;
+    var ch: i64 = op_channels;
+    var f20: i64 = 960;
+    var f10: i64 = 480;
+    var f5: i64 = 240;
+    var f2_5: i64 = 120;
+    frame_size = op_min(frame_size, 2880);
+    if len <= 1 {
+        p = 0;
+        frame_size = op_min(frame_size, op_frame_size);
+    }
+    var audiosize: i64 = 0;
+    var mode: i64 = 0;
+    var bandwidth: i64 = 0;
+    if p != 0 {
+        audiosize = op_frame_size;
+        mode = op_mode;
+        bandwidth = op_bandwidth;
+        ec_init(p, len);
+    } else {
+        audiosize = frame_size;
+        mode = op_prev_mode;
+        bandwidth = 0;
+        if mode == 0 {
+            for var i: i64 = 0; i < audiosize * ch; i = i + 1 { op_w[pcm + i] = 0.0; }
+            return audiosize;
+        }
+        if audiosize > f20 {
+            var at: i64 = pcm;
+            var left: i64 = audiosize;
+            while left > 0 {
+                var r: i64 = op_decode_frame(0, 0, at, op_min(left, f20));
+                at = at + r * ch;
+                left = left - r;
+            }
+            return frame_size;
+        } else if audiosize < f20 {
+            if audiosize > f10 {
+                audiosize = f10;
+            } else if mode != OP_SILK && audiosize > f5 && audiosize < f10 {
+                audiosize = f5;
+            }
+        }
+    }
+    var transition: i64 = 0;
+    if p != 0 && op_prev_mode > 0 && ((mode == OP_CELT && op_prev_mode != OP_CELT && op_prev_redundancy == 0) || (mode != OP_CELT && op_prev_mode == OP_CELT)) {
+        transition = 1;
+    }
+    if transition == 1 && mode == OP_CELT {
+        ec_save();
+        op_decode_frame(0, 0, OPW_TRANS, op_min(f5, audiosize));
+        ec_load();
+    }
+    if audiosize > frame_size { return -1; }
+    frame_size = audiosize;
+    // SILK
+    if mode != OP_CELT {
+        if op_prev_mode == OP_CELT { sk_reset(); }
+        var payload_ms: i64 = op_max(10, (1000 * audiosize) / 48000);
+        var rate: i64 = 16000;
+        if mode == OP_SILK {
+            if bandwidth == OP_NB { rate = 8000; }
+            if bandwidth == OP_MB { rate = 12000; }
+        }
+        if p != 0 {
+            sk_set(op_stream_channels, rate);
+        }
+        var lost: i64 = 0;
+        if p == 0 { lost = 1; }
+        var decoded: i64 = 0;
+        while decoded < frame_size {
+            var first: i64 = 0;
+            if decoded == 0 { first = 1; }
+            var got: i64 = sk_decode(payload_ms, lost, first, decoded * ch);
+            if got < 0 {
+                got = frame_size;
+                for var i: i64 = 0; i < frame_size * ch; i = i + 1 { sk_pcm[i] = 0; }
+            }
+            decoded = decoded + got;
+        }
+    }
+    var start_band: i64 = 0;
+    var redundancy: i64 = 0;
+    var redundancy_bytes: i64 = 0;
+    var celt_to_silk: i64 = 0;
+    var hyb: i64 = 0;
+    if op_mode == OP_HYBRID { hyb = 1; }
+    if mode != OP_CELT && p != 0 && ec_tell() + 17 + 20 * hyb <= 8 * len {
+        if mode == OP_HYBRID {
+            redundancy = ec_dec_bit_logp(12);
+        } else {
+            redundancy = 1;
+        }
+        if redundancy == 1 {
+            celt_to_silk = ec_dec_bit_logp(1);
+            if mode == OP_HYBRID {
+                redundancy_bytes = ec_dec_uint(256) + 2;
+            } else {
+                redundancy_bytes = len - ((ec_tell() + 7) >> 3);
+            }
+            len = len - redundancy_bytes;
+            if len * 8 < ec_tell() {
+                len = 0;
+                redundancy_bytes = 0;
+                redundancy = 0;
+            }
+            ec_storage = ec_storage - redundancy_bytes;
+        }
+    }
+    if mode != OP_CELT { start_band = 17; }
+    if redundancy == 1 { transition = 0; }
+    if transition == 1 && mode != OP_CELT {
+        ec_save();
+        op_decode_frame(0, 0, OPW_TRANS, op_min(f5, audiosize));
+        ec_load();
+    }
+    if bandwidth != 0 {
+        var endband: i64 = 21;
+        if bandwidth == OP_NB { endband = 13; }
+        if bandwidth == OP_MB || bandwidth == OP_WB { endband = 17; }
+        if bandwidth == OP_SWB { endband = 19; }
+        oc_end = endband;
+    }
+    var redundant_rng: i64 = 0;
+    if redundancy == 1 && celt_to_silk == 1 {
+        oc_start = 0;
+        ec_save();
+        op_celt(p + len, redundancy_bytes, f5, 1, OPW_RED);
+        redundant_rng = oc_rng;
+        ec_load();
+    }
+    oc_start = start_band;
+    if mode != OP_SILK {
+        var celt_frame: i64 = op_min(f20, frame_size);
+        if mode != op_prev_mode && op_prev_mode > 0 && op_prev_redundancy == 0 { oc_reset(); }
+        if p == 0 {
+            op_celt(0, 0, celt_frame, 0, pcm);
+        } else {
+            op_celt(p, len, celt_frame, 0, pcm);
+        }
+    } else {
+        for var i: i64 = 0; i < frame_size * ch; i = i + 1 { op_w[pcm + i] = 0.0; }
+        if op_prev_mode == OP_HYBRID && !(redundancy == 1 && celt_to_silk == 1 && op_prev_redundancy == 1) {
+            oc_start = 0;
+            ec_save();
+            op_celt(op_silence_addr(), 2, f2_5, 1, pcm);
+            ec_load();
+        }
+    }
+    if mode != OP_CELT {
+        for var i: i64 = 0; i < frame_size * ch; i = i + 1 {
+            op_w[pcm + i] = op_w[pcm + i] + (1.0 / 32768.0) * (sk_pcm[i] as f64);
+        }
+    }
+    if redundancy == 1 && celt_to_silk == 0 {
+        oc_reset();
+        oc_start = 0;
+        ec_save();
+        op_celt(p + len, redundancy_bytes, f5, 1, OPW_RED);
+        redundant_rng = oc_rng;
+        ec_load();
+        op_smooth_fade(pcm + ch * (frame_size - f2_5), OPW_RED + ch * f2_5, pcm + ch * (frame_size - f2_5), f2_5);
+    }
+    if redundancy == 1 && celt_to_silk == 1 {
+        for var i: i64 = 0; i < f2_5 * ch; i = i + 1 { op_w[pcm + i] = op_w[OPW_RED + i]; }
+        op_smooth_fade(OPW_RED + ch * f2_5, pcm + ch * f2_5, pcm + ch * f2_5, f2_5);
+    }
+    if transition == 1 {
+        if audiosize >= f5 {
+            for var i: i64 = 0; i < ch * f2_5; i = i + 1 { op_w[pcm + i] = op_w[OPW_TRANS + i]; }
+            op_smooth_fade(OPW_TRANS + ch * f2_5, pcm + ch * f2_5, pcm + ch * f2_5, f2_5);
+        } else {
+            op_smooth_fade(OPW_TRANS, pcm, pcm, f2_5);
+        }
+    }
+    if len <= 1 {
+        op_range_final = 0;
+    } else {
+        op_range_final = ec_rng ^ redundant_rng;
+    }
+    op_prev_mode = mode;
+    op_prev_redundancy = 0;
+    if redundancy == 1 && celt_to_silk == 0 { op_prev_redundancy = 1; }
+    return audiosize;
+}
+
+// ------------------------------------------------------------ a packet ---
+fn op_soft_clip(n: i64) -> i64 {
+    var ch: i64 = op_channels;
+    for var i: i64 = 0; i < n * ch; i = i + 1 {
+        var v: f64 = op_w[i];
+        if v > 2.0 { v = 2.0; }
+        if v < -2.0 { v = -2.0; }
+        op_w[i] = v;
+    }
+    for var c: i64 = 0; c < ch; c = c + 1 {
+        var a: f64 = op_softclip[c];
+        var i: i64 = 0;
+        var going: i64 = 1;
+        while i < n && going == 1 {
+            var x: f64 = op_w[i * ch + c];
+            if x * a >= 0.0 {
+                going = 0;
+            } else {
+                op_w[i * ch + c] = x + a * x * x;
+                i = i + 1;
+            }
+        }
+        var curr: i64 = 0;
+        var x0: f64 = op_w[c];
+        var looping: i64 = 1;
+        while looping == 1 {
+            var j: i64 = curr;
+            var found: i64 = 0;
+            while j < n && found == 0 {
+                var v2: f64 = op_w[j * ch + c];
+                if v2 > 1.0 || v2 < -1.0 {
+                    found = 1;
+                } else {
+                    j = j + 1;
+                }
+            }
+            if found == 0 {
+                a = 0.0;
+                looping = 0;
+            } else {
+                var xi: f64 = op_w[j * ch + c];
+                var peak_pos: i64 = j;
+                var start: i64 = j;
+                var end: i64 = j;
+                var maxval: f64 = xi;
+                if maxval < 0.0 { maxval = 0.0 - maxval; }
+                while start > 0 && xi * op_w[(start - 1) * ch + c] >= 0.0 { start = start - 1; }
+                while end < n && xi * op_w[end * ch + c] >= 0.0 {
+                    var av: f64 = op_w[end * ch + c];
+                    if av < 0.0 { av = 0.0 - av; }
+                    if av > maxval {
+                        maxval = av;
+                        peak_pos = end;
+                    }
+                    end = end + 1;
+                }
+                var special: i64 = 0;
+                if start == 0 && xi * op_w[c] >= 0.0 { special = 1; }
+                a = (maxval - 1.0) / (maxval * maxval);
+                a = a + a * 0.00000024;
+                if xi > 0.0 { a = 0.0 - a; }
+                for var k: i64 = start; k < end; k = k + 1 {
+                    var xv: f64 = op_w[k * ch + c];
+                    op_w[k * ch + c] = xv + a * xv * xv;
+                }
+                if special == 1 && peak_pos >= 2 {
+                    var offset: f64 = x0 - op_w[c];
+                    var delta: f64 = offset / (peak_pos as f64);
+                    for var k: i64 = curr; k < peak_pos; k = k + 1 {
+                        offset = offset - delta;
+                        var xv2: f64 = op_w[k * ch + c] + offset;
+                        if xv2 > 1.0 { xv2 = 1.0; }
+                        if xv2 < -1.0 { xv2 = -1.0; }
+                        op_w[k * ch + c] = xv2;
+                    }
+                }
+                curr = end;
+                if curr == n { looping = 0; }
+            }
+        }
+        op_softclip[c] = a;
+    }
+    return 0;
+}
+
+// the packet of n bytes at p: samples a channel into op_out, or -1 when it
+// is not a packet of Opus
+fn op_packet(p: i64, n: i64) -> i64 {
+    if n <= 0 { return op_lost(op_last_duration); }
+    var toc: i64 = op_byte(p);
+    var count: i64 = op_parse(p, n);
+    if count < 0 { return -1; }
+    var mode: i64 = op_toc_mode(toc);
+    var bandwidth: i64 = op_toc_bandwidth(toc);
+    var fsize: i64 = op_toc_samples(toc);
+    var sch: i64 = op_toc_channels(toc);
+    op_mode = mode;
+    op_bandwidth = bandwidth;
+    op_frame_size = fsize;
+    op_stream_channels = sch;
+    var at: i64 = p + op_parse_bytes;
+    var nb: i64 = 0;
+    for var i: i64 = 0; i < count; i = i + 1 {
+        var r: i64 = op_decode_frame(at, op_size[i], nb * op_channels, 5760 - nb);
+        if r < 0 { return -1; }
+        at = at + op_size[i];
+        nb = nb + r;
+    }
+    op_last_duration = nb;
+    op_soft_clip(nb);
+    for var i: i64 = 0; i < nb * op_channels; i = i + 1 { op_out[i] = op_w[i]; }
+    op_out_n = nb * op_channels;
+    return nb;
+}
+
+// samples of a lost packet: what concealment makes of them
+fn op_lost(samples0: i64) -> i64 {
+    var samples: i64 = samples0;
+    if samples <= 0 { samples = 960; }
+    samples = (samples / 120) * 120;
+    var count: i64 = 0;
+    while count < samples {
+        var r: i64 = op_decode_frame(0, 0, count * op_channels, samples - count);
+        if r < 0 { return -1; }
+        count = count + r;
+    }
+    op_last_duration = count;
+    op_soft_clip(count);
+    for var i: i64 = 0; i < count * op_channels; i = i + 1 { op_out[i] = op_w[i]; }
+    op_out_n = count * op_channels;
+    return count;
+}
+
+// =================================================== decoders, kept apart ===
+// Context 0 is opus_open's, 1 to 4 the streams', 5 to 15 opus_decoder's.
+// The decoder works in the globals; a context keeps them in a block of the
+// heap while another one has them.
+const OX_N: i64 = 16;
+const OX_SCAL: i64 = 64;
+const OX_OUT: i64 = 11520;
+const OX_SRC: i64 = 32768;
+var ox_blk: [i64; 16];
+var ox_used: [i64; 16];
+var ox_cur: i64;
+var ox_sc: [i64; 64];
+var ox_sf: [f64; 8];
+
+// the file of a context (Ogg Opus)
+var ou_buf: i64;
+var ou_at: list<i64>;
+var ou_len: list<i64>;
+var ou_gran: list<i64>;
+var ou_count: i64;             // packets
+var ou_preskip: i64;
+var ou_gain: f64;              // the header's output gain, as a factor
+var ou_total: i64;             // frames of the file
+var ou_next_pk: i64;
+var ou_pos: i64;               // the granule position of the next sample decoded
+var ou_first: i64;             // where the last packet's frames start in op_out
+var ou_outn: i64;              // and how many
+// its stream
+var ps_on: i64;
+var ps_stream: i64;
+var ps_voice: i64;
+var ps_loop: i64;
+var ps_src: [f64; 32768];      // decoded frames not yet resampled, stereo
+var ps_n: i64;
+var ps_last: i64;
+var ps_o: i64;
+var ps_base: i64;
+var ps_buf: i64;
+var ps_gen: i64;
+var ps_hooked: i64;
+
+fn ox_words() -> i64 { return OX_SCAL + 8 + oc_state_words() + sk_state_words() + OX_OUT + OX_SRC; }
+
+fn ox_xfer(c: i64, dir: i64) -> i64 {
+    var at: i64 = ox_blk[c];
+    if dir == 0 {
+        ox_sc[0] = op_channels; ox_sc[1] = op_stream_channels; ox_sc[2] = op_bandwidth;
+        ox_sc[3] = op_mode; ox_sc[4] = op_prev_mode; ox_sc[5] = op_frame_size;
+        ox_sc[6] = op_prev_redundancy; ox_sc[7] = op_range_final; ox_sc[8] = op_last_duration;
+        ox_sc[9] = op_out_n; ox_sc[10] = ou_buf; ox_sc[11] = ou_at; ox_sc[12] = ou_len;
+        ox_sc[13] = ou_gran; ox_sc[14] = ou_count; ox_sc[15] = ou_preskip; ox_sc[16] = ou_total;
+        ox_sc[17] = ou_next_pk; ox_sc[18] = ou_pos; ox_sc[19] = ou_first; ox_sc[20] = ou_outn;
+        ox_sc[21] = ps_on; ox_sc[22] = ps_stream; ox_sc[23] = ps_voice; ox_sc[24] = ps_loop;
+        ox_sc[25] = ps_n; ox_sc[26] = ps_last; ox_sc[27] = ps_o; ox_sc[28] = ps_base;
+        ox_sc[29] = ps_buf; ox_sc[30] = ps_gen;
+        ox_sf[0] = op_softclip[0]; ox_sf[1] = op_softclip[1]; ox_sf[2] = ou_gain;
+    }
+    var a: i64 = 0;
+    raw { a = &ox_sc; }
+    at = ec_xfer(at, a, OX_SCAL, dir);
+    raw { a = &ox_sf; }
+    at = ec_xfer(at, a, 8, dir);
+    at = oc_state_xfer(at, dir);
+    at = sk_state_xfer(at, dir);
+    var on: i64 = op_out_n;
+    var sn: i64 = ps_n;
+    if dir == 1 {
+        on = ox_sc[9];
+        sn = ox_sc[25];
+    }
+    raw { a = &op_out; }
+    ec_xfer(at, a, on, dir);
+    at = at + OX_OUT * 8;
+    raw { a = &ps_src; }
+    ec_xfer(at, a, sn * 2, dir);
+    if dir == 1 {
+        op_channels = ox_sc[0]; op_stream_channels = ox_sc[1]; op_bandwidth = ox_sc[2];
+        op_mode = ox_sc[3]; op_prev_mode = ox_sc[4]; op_frame_size = ox_sc[5];
+        op_prev_redundancy = ox_sc[6]; op_range_final = ox_sc[7]; op_last_duration = ox_sc[8];
+        op_out_n = ox_sc[9]; ou_buf = ox_sc[10]; ou_at = ox_sc[11]; ou_len = ox_sc[12];
+        ou_gran = ox_sc[13]; ou_count = ox_sc[14]; ou_preskip = ox_sc[15]; ou_total = ox_sc[16];
+        ou_next_pk = ox_sc[17]; ou_pos = ox_sc[18]; ou_first = ox_sc[19]; ou_outn = ox_sc[20];
+        ps_on = ox_sc[21]; ps_stream = ox_sc[22]; ps_voice = ox_sc[23]; ps_loop = ox_sc[24];
+        ps_n = ox_sc[25]; ps_last = ox_sc[26]; ps_o = ox_sc[27]; ps_base = ox_sc[28];
+        ps_buf = ox_sc[29]; ps_gen = ox_sc[30];
+        op_softclip[0] = ox_sf[0]; op_softclip[1] = ox_sf[1]; ou_gain = ox_sf[2];
+    }
+    return 0;
+}
+
+// the decoder given to context c: the one it holds put away first
+fn ox_use(c: i64) -> i64 {
+    if c == ox_cur { return 0; }
+    if ox_blk[c] == 0 {
+        ox_blk[c] = hp_alloc(ox_words() * 8);
+        if ox_blk[c] == 0 {
+            fail "no memory for an Opus decoder" hint "fewer files or decoders at once";
+        }
+    }
+    if ox_used[ox_cur] == 1 {
+        if ox_blk[ox_cur] == 0 {
+            ox_blk[ox_cur] = hp_alloc(ox_words() * 8);
+            if ox_blk[ox_cur] == 0 {
+                fail "no memory for an Opus decoder" hint "fewer files or decoders at once";
+            }
+        }
+        ox_xfer(ox_cur, 0);
+    }
+    ox_cur = c;
+    if ox_used[c] == 1 { ox_xfer(c, 1); }
+    return 0;
+}
+
+// --------------------------------------------------------- raw packets ---
+fn opus_decoder(channels: i64) -> i64 {
+    if channels != 1 && channels != 2 {
+        fail "an Opus decoder gives 1 or 2 channels" hint "opus_decoder(2) for stereo";
+    }
+    var c: i64 = 5;
+    while c < OX_N && ox_used[c] == 1 { c = c + 1; }
+    if c == OX_N {
+        fail "eleven Opus decoders are open already" hint "opus_decoder_free one first";
+    }
+    ox_use(c);
+    op_open(channels);
+    op_out_n = 0;
+    ps_n = 0;
+    ox_used[c] = 1;
+    return c;
+}
+
+fn opus_decoder_free(d: i64) -> i64 {
+    if d >= 5 && d < OX_N { ox_used[d] = 0; }
+    return 0;
+}
+
+fn ox_check(d: i64) -> i64 {
+    if d < 5 || d >= OX_N || ox_used[d] == 0 {
+        fail "no such Opus decoder" hint "what opus_decoder gave";
+    }
+    ox_use(d);
+    return 0;
+}
+
+// the packet of bytes at p (bytes 0: a packet that never came): samples a
+// channel, or -1 when it is not a packet of Opus
+fn opus_decode(d: i64, p: i64, bytes: i64) -> i64 {
+    ox_check(d);
+    if bytes <= 0 { return op_lost(op_last_duration); }
+    var n: i64 = op_packet(p, bytes);
+    if n < 0 {
+        fail "this is not a packet of Opus" hint "its first byte and its frames' lengths do not agree";
+    }
+    return n;
+}
+
+fn opus_decoded(c: i64, i: i64) -> f64 {
+    var k: i64 = i * op_channels + c;
+    if c < 0 || c >= op_channels || i < 0 || k >= op_out_n {
+        fail "no such sample" hint "a channel of the decoder, i below what opus_decode gave";
+    }
+    return op_out[k];
+}
+
+fn opus_final_range(d: i64) -> i64 {
+    ox_check(d);
+    return op_range_final;
+}
+
+// ------------------------------------------------------------- Ogg Opus ---
+fn ou_le16(p: i64) -> i64 { return op_byte(p) | (op_byte(p + 1) << 8); }
+
+fn ou_packet(i: i64) -> i64 { return ou_buf + list_get(ou_at, i); }
+
+// the file at path into the context the decoder holds
+fn ou_open(path: i64) -> i64 {
+    // std_ogg's globals are std_vorbis's too: kept as they were
+    var keep_buf: i64 = og_buf;
+    var keep_size: i64 = og_size;
+    var keep_at: i64 = og_at;
+    var keep_len: i64 = og_len;
+    var keep_gran: i64 = og_gran;
+    var keep_serial: i64 = og_serial;
+    var ok: i64 = ogg_open(path);
+    var buf: i64 = og_buf;
+    var at: i64 = og_at;
+    var len: i64 = og_len;
+    var gran: i64 = og_gran;
+    og_buf = keep_buf;
+    og_size = keep_size;
+    og_at = keep_at;
+    og_len = keep_len;
+    og_gran = keep_gran;
+    og_serial = keep_serial;
+    if ok == 0 {
+        fail "this Ogg file could not be read" hint "check the path, and that it is an .opus";
+    }
+    if ox_used[ox_cur] == 1 && ou_buf != 0 { hp_release(ou_buf); }
+    ou_buf = buf;
+    ou_at = at;
+    ou_len = len;
+    ou_gran = gran;
+    ou_count = list_len(ou_at);
+    var h: i64 = 0;
+    if ou_count > 0 { h = ou_packet(0); }
+    if ou_count < 2 || list_get(ou_len, 0) < 19 || op_byte(h) != 79 || op_byte(h + 1) != 112 || op_byte(h + 4) != 72 || op_byte(h + 7) != 100 {
+        fail "this Ogg file has no Opus in it" hint "an .opus file begins with OpusHead";
+    }
+    var channels: i64 = op_byte(h + 9);
+    var family: i64 = op_byte(h + 18);
+    if family != 0 || channels < 1 || channels > 2 {
+        fail "this Ogg Opus file has more than two channels" hint "mono and stereo files (channel mapping family 0) are read";
+    }
+    ou_preskip = ou_le16(h + 10);
+    var g: i64 = ec_i16(ou_le16(h + 16));
+    ou_gain = fexp(0.00044972365 * (g as f64));     // 10 ^ (g / (20 * 256))
+    op_open(channels);
+    ou_total = 0;
+    for var i: i64 = 0; i < ou_count; i = i + 1 {
+        var gp: i64 = list_get(ou_gran, i);
+        if gp - ou_preskip > ou_total { ou_total = gp - ou_preskip; }
+    }
+    ou_rewind();
+    return 1;
+}
+
+// the decoder back to the first audio packet
+fn ou_rewind() -> i64 {
+    op_reset();
+    ou_next_pk = 2;
+    ou_pos = 0;
+    ou_first = 0;
+    ou_outn = 0;
+    op_out_n = 0;
+    return 0;
+}
+
+// the next packet: frames it gives (the pre-skip and what is past the end
+// dropped), -1 at the end
+fn ou_next() -> i64 {
+    if ou_next_pk >= ou_count { return -1; }
+    var n: i64 = list_get(ou_len, ou_next_pk);
+    var got: i64 = 0;
+    if n > 0 { got = op_packet(ou_packet(ou_next_pk), n); }
+    ou_next_pk = ou_next_pk + 1;
+    if got < 0 { got = 0; }
+    var start: i64 = ou_pos - ou_preskip;      // the file frame of op_out's first
+    ou_pos = ou_pos + got;
+    var first: i64 = 0;
+    if start < 0 { first = 0 - start; }
+    var last: i64 = got;
+    if start + last > ou_total { last = ou_total - start; }
+    if first > got { first = got; }
+    if last < first { last = first; }
+    ou_first = first;
+    ou_outn = last - first;
+    return ou_outn;
+}
+
+fn opus_open(path: i64) -> i64 {
+    ox_use(0);
+    ou_open(path);
+    ox_used[0] = 1;
+    return 1;
+}
+
+fn ox_file() -> i64 {
+    ox_use(0);
+    if ox_used[0] == 0 {
+        fail "no Opus file is open" hint "opus_open first";
+    }
+    return 0;
+}
+
+fn opus_channels() -> i64 {
+    ox_file();
+    return op_channels;
+}
+
+fn opus_rate() -> i64 { return 48000; }
+
+fn opus_length() -> i64 {
+    ox_file();
+    return ou_total;
+}
+
+fn opus_next() -> i64 {
+    ox_file();
+    return ou_next();
+}
+
+// sample i of channel c of the last packet, about -1 to 1
+fn opus_sample(c: i64, i: i64) -> f64 {
+    ox_file();
+    if c < 0 || c >= op_channels || i < 0 || i >= ou_outn {
+        fail "no such sample" hint "a channel below opus_channels(), i below what opus_next gave";
+    }
+    return op_out[(ou_first + i) * op_channels + c] * ou_gain;
+}
+
+// frame i of the last packet as one side of stereo (0 left, 1 right)
+fn ou_side(i: i64, side: i64) -> f64 {
+    var ch: i64 = op_channels;
+    var k: i64 = (ou_first + i) * ch;
+    if ch == 2 { k = k + side; }
+    return op_out[k] * ou_gain;
+}
+
+// the file open, decoded from where it is to its end, as stereo i16 frames
+// at rate: the block of the heap and how many frames it holds
+fn opus_to_stereo(rate: i64) -> (i64, i64) {
+    ox_file();
+    if rate < 8000 || rate > 192000 {
+        fail "no such sample rate" hint "48000 or 44100";
+    }
+    var nin: i64 = ou_total;
+    if nin <= 0 { nin = 1; }
+    var src: i64 = hp_alloc(nin * 4 + 8);
+    if src == 0 {
+        fail "no memory for the sound" hint "a shorter one";
+    }
+    var have: i64 = 0;
+    var n: i64 = ou_next();
+    while n >= 0 {
+        var i: i64 = 0;
+        while i < n && have < nin {
+            for var c: i64 = 0; c < 2; c = c + 1 {
+                var x: f64 = ou_side(i, c) * 32767.0;
+                if x > 32767.0 { x = 32767.0; }
+                if x < -32768.0 { x = -32768.0; }
+                var v: i64 = x as i64;
+                raw { poke16(src + have * 4 + c * 2, v); }
+            }
+            have = have + 1;
+            i = i + 1;
+        }
+        n = ou_next();
+    }
+    if have == 0 {
+        hp_release(src);
+        fail "this Ogg Opus file has no sound in it" hint "it has headers but no audio";
+    }
+    if rate == 48000 { return src, have; }
+    var nout: i64 = have * rate / 48000;
+    var p: i64 = hp_alloc(nout * 4 + 8);
+    if p == 0 {
+        hp_release(src);
+        fail "no memory for the sound" hint "a shorter one";
+    }
+    for var o: i64 = 0; o < nout; o = o + 1 {
+        var pos: i64 = o * 48000 * 65536 / rate;
+        var k: i64 = pos >> 16;
+        var fr: i64 = pos & 65535;
+        var k2: i64 = k + 1;
+        if k2 >= have { k2 = have - 1; }
+        for var c2: i64 = 0; c2 < 2; c2 = c2 + 1 {
+            var a: i64 = au_le16(src + k * 4 + c2 * 2);
+            var b: i64 = au_le16(src + k2 * 4 + c2 * 2);
+            var w: i64 = a + (b - a) * fr / 65536;
+            raw { poke16(p + o * 4 + c2 * 2, w); }
+        }
+    }
+    hp_release(src);
+    return p, nout;
+}
+
+// the whole file as a sound of std_audio: stereo, at the device's rate
+fn audio_load_opus(path: i64) -> i64 {
+    if au_on == 0 {
+        fail "the sound is not open" hint "audio_open first";
+    }
+    opus_open(path);
+    var p, frames = opus_to_stereo(au_rate);
+    return au_add_sound(p, frames);
+}
+
+// ------------------------------------------------------------- streaming ---
+// the frames of the next packet into ps_src; 0 when the file has no more
+fn ps_more() -> i64 {
+    var n: i64 = ou_next();
+    while n == 0 { n = ou_next(); }
+    if n < 0 && ps_loop == 1 {
+        ou_rewind();
+        n = ou_next();
+        while n == 0 { n = ou_next(); }
+    }
+    if n < 0 { return 0; }
+    var k: i64 = ps_o * 48000 / au_rate - ps_base;
+    if k > ps_n { k = ps_n; }
+    if k > 0 {
+        for var i: i64 = 0; i < (ps_n - k) * 2; i = i + 1 { ps_src[i] = ps_src[i + k * 2]; }
+        ps_n = ps_n - k;
+        ps_base = ps_base + k;
+    }
+    var j: i64 = 0;
+    while j < n && ps_n < 16384 {
+        ps_src[ps_n * 2] = ou_side(j, 0);
+        ps_src[ps_n * 2 + 1] = ou_side(j, 1);
+        ps_n = ps_n + 1;
+        j = j + 1;
+    }
+    return 1;
+}
+
+fn ps_fill(arg: i64) -> i64 {
+    var made: i64 = 0;
+    for var c: i64 = 1; c < 5; c = c + 1 {
+        if ox_used[c] == 1 {
+            ox_use(c);
+            made = made + ps_fill_one();
+        }
+    }
+    return made;
+}
+
+fn ps_fill_one() -> i64 {
+    if ps_on == 0 { return 0; }
+    if ps_voice != 0 && audio_playing(ps_voice) == 0 {
+        ps_on = 0;
+        return 0;
+    }
+    var room: i64 = audio_stream_room(ps_stream);
+    var made: i64 = 0;
+    var inbuf: i64 = 0;
+    var going: i64 = 1;
+    while made < room && going == 1 {
+        var pos: i64 = ps_o * 48000 * 65536 / au_rate;
+        var k: i64 = (pos >> 16) - ps_base;
+        var k2: i64 = k + 1;
+        if k2 >= ps_n && ps_last == 0 {
+            if ps_more() == 0 { ps_last = 1; }
+        } else if ps_last == 1 && ps_o >= (ps_base + ps_n) * au_rate / 48000 {
+            going = 0;
+        } else {
+            if k2 >= ps_n { k2 = ps_n - 1; }
+            if k >= ps_n { k = ps_n - 1; }
+            if k < 0 { k = 0; }
+            if k2 < 0 { k2 = 0; }
+            var fr: f64 = ((pos & 65535) as f64) / 65536.0;
+            for var c: i64 = 0; c < 2; c = c + 1 {
+                var a: f64 = ps_src[k * 2 + c];
+                var b: f64 = ps_src[k2 * 2 + c];
+                var x: f64 = (a + (b - a) * fr) * 32767.0;
+                if x > 32767.0 { x = 32767.0; }
+                if x < -32768.0 { x = -32768.0; }
+                var v: i64 = x as i64;
+                raw { poke16(ps_buf + inbuf * 4 + c * 2, v); }
+            }
+            ps_o = ps_o + 1;
+            inbuf = inbuf + 1;
+            made = made + 1;
+            if inbuf == 1024 {
+                audio_stream_write(ps_stream, ps_buf, inbuf);
+                inbuf = 0;
+            }
+        }
+    }
+    if inbuf > 0 { audio_stream_write(ps_stream, ps_buf, inbuf); }
+    if going == 0 {
+        audio_stream_end(ps_stream);
+        ps_on = 0;
+    }
+    return made;
+}
+
+// the stream st from frame (at the device's rate): the decoder started
+// 80 ms ahead of it, from the last page that ends before that, as RFC 7845
+// asks; what comes before the frame is decoded and dropped
+fn ps_seek(st: i64, frame0: i64) -> i64 {
+    var frame: i64 = frame0;
+    var found: i64 = 0;
+    for var c: i64 = 1; c < 5; c = c + 1 {
+        if found == 0 && ox_used[c] == 1 {
+            ox_use(c);
+            if ps_stream == st { found = c; }
+        }
+    }
+    if found == 0 { return 0; }
+    var t: i64 = frame * 48000 / au_rate;
+    if ou_total > 0 && t >= ou_total {
+        if ps_loop == 1 {
+            t = t % ou_total;
+            frame = t * au_rate / 48000;
+        } else {
+            t = ou_total;
+        }
+    }
+    var best: i64 = -1;
+    var gbest: i64 = 0;
+    for var i: i64 = 2; i < ou_count; i = i + 1 {
+        var g: i64 = list_get(ou_gran, i);
+        if g >= ou_preskip && g - ou_preskip <= t - 3840 {
+            best = i;
+            gbest = g;
+        }
+    }
+    ou_rewind();
+    if best >= 0 {
+        ou_next_pk = best + 1;
+        ou_pos = gbest;
+    }
+    au_stream_restart(st, frame);
+    ps_o = frame;
+    ps_base = 0;
+    if best >= 0 { ps_base = gbest - ou_preskip; }
+    ps_n = 0;
+    ps_last = 0;
+    ps_on = 1;
+    ps_fill_one();
+    return 1;
+}
+
+// a voice playing the Ogg Opus file at path as it is decoded
+fn audio_stream_opus(path: i64, volume: f64, looping: i64) -> i64 {
+    if au_on == 0 {
+        fail "the sound is not open" hint "audio_open first";
+    }
+    var c: i64 = 0;
+    for var k: i64 = 1; k < 5; k = k + 1 {
+        if c == 0 {
+            if ox_used[k] == 0 {
+                c = k;
+            } else {
+                ox_use(k);
+                if ps_on == 0 || ps_voice == 0 || audio_playing(ps_voice) == 0 {
+                    ps_on = 0;
+                    c = k;
+                }
+            }
+        }
+    }
+    if c == 0 {
+        fail "four Opus streams are playing already" hint "audio_stop one first, or load a short sound whole with audio_load_opus";
+    }
+    ox_use(c);
+    var st: i64 = 0;
+    var buf: i64 = 0;
+    if ox_used[c] == 1 && ps_gen == au_gen {
+        st = ps_stream;
+        buf = ps_buf;
+    }
+    ou_open(path);
+    ox_used[c] = 1;
+    if st == 0 {
+        st = audio_stream_new(au_rate / 2);
+        buf = hp_alloc(1024 * 4 + 8);
+    }
+    ps_stream = st;
+    ps_buf = buf;
+    ps_gen = au_gen;
+    au_stream_restart(ps_stream, 0);
+    ps_o = 0;
+    ps_base = 0;
+    ps_n = 0;
+    ps_last = 0;
+    ps_loop = looping;
+    ps_voice = 0;
+    ps_on = 1;
+    if ps_hooked == 0 {
+        au_add_hook(ps_fill);
+        au_add_seekhook(ps_seek);
+        ps_hooked = 1;
+    }
+    ps_fill_one();
+    ps_voice = audio_stream_play(ps_stream, volume);
+    return ps_voice;
+}

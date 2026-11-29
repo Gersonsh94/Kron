@@ -1894,3 +1894,198 @@ task_for with a named job and with a job passed through a parameter),
   where every token's module is known). The assembler used to refuse the
   symbol with its name cut short and no file. Tests: `test_globaldup_bad`
   (with mod_hookdup.kr), `test_globaldup2_bad`.
+
+## What an editor and a streamed world need of the card (12-11-2026, Gerson)
+
+From the engine's list of what std_gpu kept it from (mesh painting,
+modelling, wireframe, more than four textures a draw, geometry streamed).
+
+- Lines: `gpu_wire(1)` makes the shaders after it draw a list of lines, and
+  `gpu_wire_mesh` makes the mesh of a mesh's edges (three lines a
+  triangle); `gpu_line_mesh` takes lines as they are. Lines and not the
+  polygon mode of Vulkan and Metal, because WebGPU has no polygon mode: the
+  same picture on the three. A mesh and a shader are of one kind, lines or
+  triangles, and a draw that mixes them is refused.
+- Eight textures a shader (KSL's limit was four; a compute shader keeps
+  four). The draw functions keep their four; `gpu_more_textures(t4 .. t7)`
+  gives the rest as a setting for the draws after, so every draw function
+  -- instanced, indirect -- has them without a second version of each.
+- `gpu_mesh_update`, `gpu_texture_update`: new corners, new pixels, in
+  place, outside a frame. A mesh's indices and a texture's size stay; the
+  texture's mip levels are made again.
+- `gpu_mesh_free`, `gpu_texture_free`. Numbers are not handed out again: a
+  freed number stays freed, and drawing it is refused (a number given to
+  another thing would turn a mistake into a wrong picture).
+- Vulkan: the staging buffer of every mesh and texture made was never
+  given back. It is now, which a world that streams needs.
+- kron_web.js: the calls 1210 to 1213 were given to the graphics (instance
+  buffers freed, targets, compute) when they were already the sound's, and
+  the first of two equal cases wins: on the web audio_open reached the
+  graphics and there was no sound since then. The graphics' are 1220 to
+  1223 now, and the new ones 1224 to 1227.
+
+Test: `tests/gpu/gpu_edit` (lavapipe and Chromium's WebGPU give the same
+pixels); `test_ksl` has the shader of eight textures.
+
+## Opus (13-11-2026, Gerson)
+
+The engine's list had "no Opus". std_opus.kr decodes all of it in Kron.
+
+- A port of the decoder of libopus 1.3.1, not a decoder written from RFC
+  6716 alone: the RFC's normative part is that decoder's code, and only a
+  port step by step can be held to it. Four files: std_opus_ec.kr (the
+  range decoder), std_opus_celt.kr (oc_), std_opus_silk.kr (sk_),
+  std_opus.kr (op_: the packet layer; opus_: what programs call).
+- Everything that decides what the bits mean is integer and follows
+  libopus exactly: the range decoder's final state after every packet is
+  libopus's, on 23 streams made by libopus's encoder (SILK at 8, 12 and
+  16 kHz, mono and stereo, 10 to 60 ms, CBR, FEC on; hybrid at SWB and FB;
+  CELT from NB to FB, 2.5 to 60 ms, 6 to 510 kbit/s, frame packing codes
+  0 to 3; and streams switching mode, bandwidth and rate every quarter of
+  a second). SILK is integer arithmetic and comes out identical to
+  libopus's sample for sample, its concealment of lost packets as well.
+  CELT computes in f64 where libopus's float build computes in f32: the
+  difference is far below what opus_compare allows (quality 99.8-99.9 %,
+  the ideal 100). CELT's concealment is libopus's too and as good as its,
+  though not the same to the last bit: it picks a pitch by comparisons of
+  float sums.
+- The output is 48 kHz always, as Ogg Opus asks; std_audio resamples to
+  the device as for the other files. Ogg Opus: OpusHead's pre-skip and
+  output gain, the last page's granule position for the end. Channel
+  mapping family 0 (mono, stereo); a file of more channels is refused with
+  a message. In-band FEC is read past, not used: a lost packet is
+  concealed. Soft clipping as libopus's opus_decode does it, so the
+  samples stay within -1 .. 1.
+- Seeking a stream (audio_seek) starts the decoder 80 ms before the frame
+  from the last page that ends there, as RFC 7845 asks; the frames after
+  it are within 30 dB of a decode from the start (the test asks that).
+- Raw packets: `opus_decoder(channels)` gives a decoder of its own, so a
+  voice chat decodes each speaker apart; eleven at once. The decoders, the
+  file's and four streams' share the globals and take turns: each keeps
+  its state in a block of the heap (ox_use), as std_vorbis's contexts do.
+- std_audio holds six refill hooks and six seek hooks now (std_vorbis,
+  std_mp3, std_video and std_opus took four of each; the seek hooks were
+  two, so std_video's stream could not be moved while a Vorbis and an MP3
+  one were open).
+- std_video's sound stream used std_vorbis's prefix (vs_): a program with
+  both did not compile (a global of the same name in two modules). It is
+  vds_ now. std_shader's tokenizer used std_task's (tk_): shk_ now.
+- The compiler: a global variable and a function of the same name are an
+  error now, at the second of the two, naming both modules. A name is
+  looked up as a variable first, so a function of that name taken as a
+  value was the variable's word: std_opus's hook took the name of a
+  global of std_opus_celt and the program crashed in audio_render calling
+  0. Found by the new check, besides: std_task's tk_next against
+  std_shader's. Test: `test_fnglobal_bad`.
+
+Test: `test_opus` (three Ogg Opus files made by libopus: the xor of every
+packet's final range and the lengths are libopus's, the energies within
+1e-6 of its 16-bit decode; two decoders taking turns, a lost packet,
+streaming, seeking, Opus with Vorbis and MP3 streams at once).
+
+## Training on the GPU (29-11-2026, Gerson)
+
+The list from the AI project: what phase 1b (training a network on the
+card) needs from the compiler and the standard library.
+
+- **KSL workgroups.** `compute(x, y, z) { }` sets the workgroup (256 runs
+  at most, z up to 64; 64 x 1 x 1 when not said): 256 is what WebGPU gives
+  without asking for more, and every Vulkan and Metal card has it.
+  `workgroup var name: [T; N];` (float, vec2, vec4, uint; 16384 bytes in
+  all, WebGPU's and Vulkan's least) is shared by the runs of a workgroup;
+  an index past its end is taken as its last item, as a buffer's is, so a
+  shader still reaches no memory outside what it declares. `barrier();`
+  is workgroupBarrier / threadgroup_barrier / OpControlBarrier (workgroup
+  scope, workgroup and buffer memory). It is refused inside an `if`:
+  every run of the workgroup has to reach it. The checker cannot see that
+  a loop's bounds are the same for every run; they are a uniform's or a
+  number's in practice.
+- **The runs past the count.** A shader without a barrier skips the runs
+  past `item_count` by itself, as before; one with a barrier cannot (the
+  skipped runs would never reach it), so it checks where it writes. The
+  test is now on the uint `item_count`, exact for any count.
+- **The uints of a run.** `item` (`(workgroup's number across the grid) *
+  runs a workgroup + lindex`: the same numbering for gpu_run and
+  gpu_dispatch), `gid_x/y/z`, `lid_x/y/z`, `group_x/y/z`, `lindex`. They
+  are found after the uniforms, so a uniform of one of those names still
+  wins. `index` stays the float it was (and equals item).
+- **Real loops.** `for i in a..b` with a bound that is not a plain number
+  is a loop on the card, its counter a uint (OpLoopMerge; `for` in WGSL
+  and MSL). With numbers it is repeated as before, its counter a float.
+  `discard` is not inside a real loop.
+- **16 buffers.** The Vulkan layout has 16 storage bindings (as many as the
+  card allows, maxPerStageDescriptorStorageBuffers), the textures at 16 ..
+  19; only the shader's own buffers and textures are written into a set.
+  WebGPU asks the adapter for up to 16 (`requiredLimits`); a browser that
+  gives fewer refuses a shader of more, with its own message.
+- **Dispatches and batches.** Every dispatch is recorded with its own
+  uniforms (a slot of 2048 bytes in one buffer) and its own descriptor
+  sets, followed by a barrier for what comes after (dispatches, copies,
+  draws, the program's reads). A run alone is a batch of one. A batch
+  holds 1024 dispatches; inside one the program does not make, read or
+  write anything on the card (refused), since its command buffer is the
+  batch's. WebGPU: one encoder, one compute pass a dispatch, submitted at
+  the end; Metal: one command buffer, an encoder a dispatch.
+- **Counts and workgroups.** gpu_run counts up to 4294967295 items; past
+  65535 workgroups the rest go in rows of y (the shaders count across the
+  grid). gpu_dispatch takes up to 65535 each way.
+- **Buffers in the card's memory.** `gpu_buffer` is DEVICE_LOCAL on Vulkan
+  and never mapped: the program moves it through one staging buffer, 64
+  MB at a time, each piece to its end. Metal keeps it shared (Apple's
+  memory is the card's); the web sends it to the browser directly, with
+  no copy kept here. put / get are refused on it on every system, so a
+  program behaves the same everywhere. Instance buffers go up to 2^28
+  floats (1 GB), card buffers to 2^30 (4 GB); a run checks each buffer
+  against the card's maxStorageBufferRange and says the limit when it is
+  over (`gpu_max_buffer_bytes`).
+- **Failures stop.** A check of std_gpu that fails now stops the function
+  that called it (a buffer that was never made, a read inside a batch);
+  before, several went on with buffer 0. The check helpers of the new
+  functions give 0 on a fail and their callers test it; `gpu_outside_frame`
+  is tested by every function that calls it.
+- **Halves (item 12).** Two 16-bit floats in a uint, `pack_half2` /
+  `unpack_half2` (pack2x16float, PackHalf2x16, as_type<half2>), and the
+  program's conversions in std_gpu (rounded to the nearest, ties to even).
+  This needs no extension on any card, unlike f16 arithmetic and 16-bit
+  storage (shaderFloat16, storageBuffer16BitAccess, WGSL's `enable f16`),
+  which many cards and browsers lack; a `half` type in KSL can come on top
+  later.
+- **Compute without a window.** `gpu_open_compute()` makes the device
+  without render pass, frame or read-back; on Vulkan it takes a queue that
+  computes and draws, else one that only computes (vk_has_gfx 0: no
+  textures, the barriers leave out the drawing stages). Drawing is refused
+  after it. Reopening resets the compute layouts and the staging buffer
+  (they belonged to the old device).
+- **slice<f32>.** `arena_slice_f32(a, n)`; v[i] lowers to slice_get_f32 /
+  slice_set_f32 (parser kind 7). Its header holds -(n + 1), so an i64
+  access fails as an index outside, and the other way round. The arenas
+  had gone back to one 64 MB pool in .bss (the 26-10-2026 change was
+  lost); each arena takes its own memory from the system again, up to 32
+  GB, the words above what was ever handed out still the system's zeros
+  (only those below are cleared for a new slice). `test_arena_big` is
+  back. `gpu_buffer_write_slice` / `gpu_buffer_read_slice` move a run of a
+  slice<f32> in one block (ar_f32_span checks it and gives its address to
+  std_gpu only).
+- **A function defined twice in one file** is the parser's error at the
+  second definition, with the file and the line (it was kasm's "label
+  defined twice", with no line of the program). Test: `test_fndup_bad`.
+- **Where modules are found.** After the program's folder and the name as
+  written: each `-I folder` / `-Ifolder` of the command line, the folders
+  of KRON_PATH (`;` between them), then the folder of kronc.exe. 16
+  folders at most.
+- **Not done here (item 11):** hoisting bounds checks out of loops and
+  automatic SIMD are optimizations of the code generator, a delivery of
+  their own: a loop has to be proved not to change the array or its index
+  bounds before the check can move. Until then the built-ins `vec4_load`,
+  `vec4_mul`, `vec4_sum` ... do four f32 at once by hand, and the work that matters for
+  training runs on the card.
+
+Tests: `gpu_train` (lavapipe: a 64 x 64 product in tiles, buffers in the
+card's memory from arrays and a slice<f32>, 16 buffers, a batch of 200
+dispatches with copies, 20 million items counted by an atomic, an item of a
+buffer of 300 million floats, halves, what is refused, reopened with
+gpu_open; WebGPU in Chromium: the product, the batch and the copies,
+checked through the frame it draws). `test_ksl` (+11 checks),
+`test_arena_big`, `test_slicef32`, `test_fndup_bad`. All the GPU tests of
+before pass on lavapipe and in Chromium as they did. Metal is written and
+not run here: MACTESTS shows it.

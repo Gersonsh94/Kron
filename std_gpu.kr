@@ -5,6 +5,7 @@ acquire_domain "std_shader.kr";
 acquire_domain "std_math3d.kr";
 acquire_domain "std_image.kr";
 acquire_domain "std_window.kr";
+acquire_domain "std_arena.kr";
 kron_definitions
 
 // =========================================================================
@@ -52,6 +53,26 @@ kron_definitions
 //                                       of instance buffers b0.. (0 for none
 //                                       after the last): GPU particles, the
 //                                       buffers then drawn as instances
+//     gpu_open_compute()                the card for compute only: no frame,
+//                                       and a card that does not draw will do
+//     gpu_buffer(max, floats_per_item)  a buffer in the card's own memory
+//     gpu_buffer_write(ib, addr, n)  gpu_buffer_read(ib, addr, n)
+//     gpu_buffer_write_at(ib, first, addr, n)  gpu_buffer_read_at(...)
+//                                       n floats in a block, from an [f32]
+//                                       or a [u32] array (its address)
+//     gpu_buffer_write_slice(ib, first, s, from, n)  gpu_buffer_read_slice
+//                                       the same from and into a slice<f32>
+//     gpu_buffer_write_half(ib, first, addr, n)  gpu_buffer_read_half
+//                                       reals as 16-bit floats, two a uint
+//     gpu_buffer_copy(dst, dfirst, src, sfirst, n)  copied by the card
+//     gpu_buffer_free(ib)  gpu_max_buffer_bytes()
+//     gpu_set_buffer(cs, k, ib)         buffer k (0 .. 15) of a compute shader
+//     gpu_set_texture(cs, k, tex)       texture k (0 .. 3)
+//     gpu_run_bound(cs, count)          count items on the buffers set
+//     gpu_dispatch(cs, gx, gy, gz)      a grid of workgroups (compute(16, 16))
+//     gpu_batch_begin()  gpu_batch_end()
+//                                       the runs and copies between, handed
+//                                       to the card at once, waited for once
 //     gpu_draw_instanced(prog, mesh, tex, ib, count)
 //                                       count copies in one draw; the shader
 //                                       reads each one's 'instance' inputs
@@ -77,6 +98,19 @@ kron_definitions
 //     gpu_set_uint(prog, "name", v)     uints: counts, indices, flags
 //     gpu_cull(on)  gpu_depth(on)  gpu_blend(on)   for the shaders made after;
 //                                       gpu_blend(2) adds (lights summed)
+//     gpu_wire(on)                      the shaders made after draw lines
+//     gpu_wire_mesh(vertices, nverts, fpv, indices, nindices)
+//                                       the edges of a mesh of triangles, as
+//                                       a mesh of lines (gpu_wire_mesh_lists)
+//     gpu_line_mesh(...)                a mesh of lines, two indices each
+//     gpu_more_textures(t4, t5, t6, t7) textures 4 to 7 of the draws after: a
+//                                       shader reads up to eight
+//     gpu_mesh_update(mesh, vertices, nverts)  gpu_mesh_update_list(mesh, list)
+//                                       new corners for a mesh, in place
+//     gpu_texture_update(tex, img)      new pixels for a texture, in place
+//     gpu_mesh_free(mesh)  gpu_texture_free(tex)
+//                                       their memory given back (a world
+//                                       loaded and dropped as it is crossed)
 //     gpu_pixel(x, y)  gpu_save_bmp(path)          the last frame
 //     gpu_close()
 //
@@ -89,6 +123,9 @@ kron_definitions
 const GPU_MAX_DRAWS: i64 = 8192;
 const GPU_UNIFORM_STEP: i64 = 256;   // every GPU accepts this alignment
 const GPU_MAX_UNIFORM: i64 = 2048;
+const GPU_CS_BUFFERS: i64 = 16;      // buffers a compute shader has at most
+const GPU_MAX_BATCH: i64 = 1024;     // dispatches in one gpu_batch_begin .. end
+const GPU_STAGE: i64 = 67108864;     // bytes moved at a time to the card's memory
 
 var gpu_on: i64;
 var gpu_kind: i64;        // 1 Vulkan, 2 Metal, 3 WebGPU
@@ -98,6 +135,7 @@ var gpu_cull_on: i64;
 var gpu_depth_on: i64;
 var gpu_blend_on: i64;
 var gpu_hdr_on: i64;      // shaders made now draw into RGBA16F (gpu_hdr)
+var gpu_wire_on: i64;     // shaders made now draw lines (gpu_wire)
 var gpu_names: text;
 var gpu_read: [u8; 8388608];          // the last frame, B G R A per pixel
 // programs: what the front keeps for each
@@ -108,6 +146,7 @@ var gp_istride: i64;      // bytes per instance it takes, 0 for none
 var gp_cs: i64;           // 1 for a compute shader
 var gp_ntex: i64;
 var gp_kind: i64;         // the passes it draws in: (hdr << 2) | (colours - 1)
+var gp_wire: i64;         // 1 when it draws lines
 var gp_pipe: i64;         // backend objects
 var gp_set: i64;
 var gp_ublock: [u8; 524288];          // each program's uniforms, 2 KB each
@@ -118,6 +157,8 @@ var gm_vmem: i64;
 var gm_imem: i64;
 var gm_count: i64;        // indices
 var gm_stride: i64;
+var gm_lines: i64;        // 1 for a mesh of lines (two indices each)
+var gm_vbytes: i64;       // the bytes of its corners, for gpu_mesh_update
 // textures
 var gt_img: i64;
 var gt_mem: i64;
@@ -126,6 +167,9 @@ var gt_w: i64;
 var gt_h: i64;
 var gpu_white: i64;
 var gt_lay: i64;          // the layout each texture is read in (Vulkan)
+var gt_plain: i64;        // by texture: 1 made by gpu_texture, 2 BC1, 0 a target's
+var gpu_dtex: [i64; 8];   // the textures of the draw being made
+var gpu_more_tex: [i64; 4]; // textures 4 to 7 of the draws (gpu_more_textures)
 // render targets: a picture drawn into, then read as a texture
 var gr_w: i64;
 var gr_h: i64;
@@ -160,6 +204,13 @@ var gpu_inst_count: i64;
 var gpu_ind_buf: i64;     // an indirect draw: the indices' buffer (0: the mesh's)
 var gpu_args_buf: i64;    // and the buffer its counts are in, 0 for a plain draw
 var gpu_run_tex: [i64; 4]; // the textures of the compute run being made
+var gi_dev: i64;         // by buffer: 1 in the card's own memory (gpu_buffer)
+var gp_bind: [i64; 4096]; // by compute shader: its 16 buffers (gpu_set_buffer), 0 none
+var gp_btex: [i64; 1024]; // and its 4 textures (gpu_set_texture)
+var gpu_in_batch: i64;    // 1 between gpu_batch_begin and gpu_batch_end
+var gpu_batch_n: i64;     // the dispatches recorded in it
+var gpu_cs_only: i64;     // 1 when opened with gpu_open_compute: no drawing
+var mt_batch_cb: i64;     // Metal: the command buffer of a batch, 0 outside one
 
 fn gpu_lists() -> i64 {
     gp_shader = list_new();
@@ -175,6 +226,7 @@ fn gpu_lists() -> i64 {
     gi_hi = list_new();
     gi_dirty = list_new();
     gi_lo = list_new();
+    gi_dev = list_new();
     gp_ntex = list_new();
     gp_kind = list_new();
     gp_pipe = list_new();
@@ -185,6 +237,14 @@ fn gpu_lists() -> i64 {
     gm_imem = list_new();
     gm_count = list_new();
     gm_stride = list_new();
+    gm_lines = list_new();
+    gm_vbytes = list_new();
+    gp_wire = list_new();
+    gt_plain = list_new();
+    gpu_more_tex[0] = 0;
+    gpu_more_tex[1] = 0;
+    gpu_more_tex[2] = 0;
+    gpu_more_tex[3] = 0;
     gt_img = list_new();
     gt_mem = list_new();
     gt_view = list_new();
@@ -268,6 +328,8 @@ extern "vulkan-1.dll", "libvulkan.so.1", "libvulkan.so" {
     fn vkCreateComputePipelines(dev: i64, cache: i64, count: u32, infos: i64, alloc: i64, out: i64) -> i32;
     fn vkCmdDispatch(cmd: i64, x: u32, y: u32, z: u32);
     fn vkCmdDrawIndexedIndirect(cmd: i64, buf: i64, off: u64, count: u32, stride: u32);
+    fn vkDestroyImage(dev: i64, img: i64, alloc: i64);
+    fn vkDestroyImageView(dev: i64, view: i64, alloc: i64);
 }
 
 var vk_inst: i64;
@@ -312,6 +374,13 @@ var vk_cs_layout: i64;
 var vk_cs_pool: i64;
 var vk_cs_ubo: i64;
 var vk_cs_ubo_map: i64;
+var vk_cs_nbuf: i64;      // the buffers a compute shader may have on this card
+var vk_has_gfx: i64;      // 1 when the queue draws too (gpu_open_compute may take one that does not)
+var vk_max_sbr: i64;      // the bytes of a buffer one shader may see
+var vk_stage: i64;        // the buffer moves to and from the card's memory go through
+var vk_stage_mem: i64;
+var vk_stage_map: i64;
+var vk_stage_size: i64;
 
 // a zeroed run of n bytes of vk_s, aligned to 8
 fn vs(n: i64) -> i64 {
@@ -529,8 +598,13 @@ fn vk_barrier(img: i64, old: i64, nl: i64, src_access: i64, dst_access: i64, src
     return 0;
 }
 
-fn vk_open(w: i64, h: i64) -> i64 {
+// the instance, the card, a queue, the device, commands and a fence. With
+// compute 1 the queue may be one that only computes (gpu_open_compute).
+fn vk_device(compute: i64) -> i64 {
     vk_sn = 0;
+    vk_cs_layout = 0;
+    vk_stage = 0;
+    vk_stage_size = 0;
     // the instance
     var app: i64 = vs(48);
     w32(app, 0, 0);
@@ -575,6 +649,11 @@ fn vk_open(w: i64, h: i64) -> i64 {
         gpu_names = text_from_bytes(props + 20, z);
         vkGetPhysicalDeviceMemoryProperties(vk_pd, &vk_memprops[0]);
     }
+    // its limits: the bytes of a storage buffer one shader sees, and how
+    // many storage buffers a shader may have
+    vk_max_sbr = r32(props, 296 + 28) & 4294967295;
+    vk_cs_nbuf = r32(props, 296 + 76) & 4294967295;
+    if vk_cs_nbuf > GPU_CS_BUFFERS { vk_cs_nbuf = GPU_CS_BUFFERS; }
     // a queue that draws
     var qn: i64 = vs(8);
     var qf: i64 = vs(24 * 32);
@@ -583,13 +662,28 @@ fn vk_open(w: i64, h: i64) -> i64 {
     vk_family = -1;
     i = 0;
     while i < r32(qn, 0) {
-        if (r32(qf, i * 24) & 1) == 1 && vk_family == -1 {
+        if (r32(qf, i * 24) & 3) == 3 && vk_family == -1 {
             vk_family = i;
         }
         i = i + 1;
     }
+    vk_has_gfx = 1;
+    if vk_family == -1 && compute == 1 {
+        // a card that computes only (a server's accelerator)
+        i = 0;
+        while i < r32(qn, 0) {
+            if (r32(qf, i * 24) & 2) == 2 && vk_family == -1 {
+                vk_family = i;
+            }
+            i = i + 1;
+        }
+        vk_has_gfx = 0;
+    }
     if vk_family == -1 {
-        fail "the graphics card has no queue that draws" hint "a compute-only device cannot show 3D";
+        if compute == 1 {
+            fail "the graphics card has no queue that computes" hint "update the GPU driver";
+        }
+        fail "the graphics card has no queue that draws" hint "a compute-only device cannot show 3D: gpu_open_compute uses it for compute shaders";
     }
     var prio: i64 = vs(8);
     wf32(prio, 0, 1.0);
@@ -637,6 +731,33 @@ fn vk_open(w: i64, h: i64) -> i64 {
     raw { vk_res = vkCreateFence(vk_dev, fi, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateFence") { return 0; }
     vk_fence = vk_got(0);
+    return 1;
+}
+
+// the sampler textures are read with
+fn vk_make_sampler() -> i64 {
+    var smi: i64 = vs(80);
+    w32(smi, 0, 31);
+    w32(smi, 20, 1);
+    w32(smi, 24, 1);
+    w32(smi, 28, 1);
+    wf32(smi, 52, 1.0);
+    wf32(smi, 68, 1000.0);
+    raw { vk_res = vkCreateSampler(vk_dev, smi, 0, vk_slot(0)); }
+    if !vk_check(vk_res, "vkCreateSampler") { return 0; }
+    vk_sampler = vk_got(0);
+    return 1;
+}
+
+// the card for compute only: no frame, no render pass
+fn vk_open_compute() -> i64 {
+    if vk_device(1) == 0 { return 0; }
+    return vk_make_sampler();
+}
+
+fn vk_open(w: i64, h: i64) -> i64 {
+    if vk_device(0) == 0 { return 0; }
+    var i: i64 = 0;
     // what the frame is drawn into, and where it is read back
     if vk_image(w, h, 44, 16 | 1) == 0 { return 0; }
     vk_color = vk_out[7];
@@ -716,7 +837,7 @@ fn vk_open(w: i64, h: i64) -> i64 {
     raw { vk_res = vkCreateFramebuffer(vk_dev, fbi, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateFramebuffer") { return 0; }
     vk_fb = vk_got(0);
-    // descriptor layouts: set 0 the uniforms, set 1 four textures
+    // descriptor layouts: set 0 the uniforms, set 1 eight textures
     var b0: i64 = vs(24);
     w32(b0, 0, 0);
     w32(b0, 4, 8);
@@ -729,9 +850,9 @@ fn vk_open(w: i64, h: i64) -> i64 {
     raw { vk_res = vkCreateDescriptorSetLayout(vk_dev, l0, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDescriptorSetLayout") { return 0; }
     vk_set0_layout = vk_got(0);
-    var b1: i64 = vs(24 * 4);
+    var b1: i64 = vs(24 * 8);
     i = 0;
-    while i < 4 {
+    while i < 8 {
         w32(b1, i * 24, i);
         w32(b1, i * 24 + 4, 1);
         w32(b1, i * 24 + 8, 1);
@@ -740,7 +861,7 @@ fn vk_open(w: i64, h: i64) -> i64 {
     }
     var l1: i64 = vs(32);
     w32(l1, 0, 32);
-    w32(l1, 20, 4);
+    w32(l1, 20, 8);
     w64(l1, 24, b1);
     raw { vk_res = vkCreateDescriptorSetLayout(vk_dev, l1, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDescriptorSetLayout") { return 0; }
@@ -769,7 +890,7 @@ fn vk_open(w: i64, h: i64) -> i64 {
     vk_dpool = vk_got(0);
     var ps1: i64 = vs(8);
     w32(ps1, 0, 1);
-    w32(ps1, 4, GPU_MAX_DRAWS * 4);
+    w32(ps1, 4, GPU_MAX_DRAWS * 8);
     var dp1: i64 = vs(40);
     w32(dp1, 0, 33);
     w32(dp1, 20, GPU_MAX_DRAWS);
@@ -778,17 +899,7 @@ fn vk_open(w: i64, h: i64) -> i64 {
     raw { vk_res = vkCreateDescriptorPool(vk_dev, dp1, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDescriptorPool") { return 0; }
     vk_fpool = vk_got(0);
-    var smi: i64 = vs(80);
-    w32(smi, 0, 31);
-    w32(smi, 20, 1);
-    w32(smi, 24, 1);
-    w32(smi, 28, 1);
-    wf32(smi, 52, 1.0);
-    wf32(smi, 68, 1000.0);
-    raw { vk_res = vkCreateSampler(vk_dev, smi, 0, vk_slot(0)); }
-    if !vk_check(vk_res, "vkCreateSampler") { return 0; }
-    vk_sampler = vk_got(0);
-    return 1;
+    return vk_make_sampler();
 }
 
 fn vk_module(words: i64) -> i64 {
@@ -881,7 +992,11 @@ fn vk_program(sh: i64, usize: i64, kind: i64) -> i64 {
     }
     var ias: i64 = vs(32);
     w32(ias, 0, 20);
-    w32(ias, 20, 3);
+    if gpu_wire_on == 1 {
+        w32(ias, 20, 1);                // a list of lines
+    } else {
+        w32(ias, 20, 3);
+    }
     var vps: i64 = vs(48);
     w32(vps, 0, 22);
     w32(vps, 20, 1);
@@ -1002,9 +1117,62 @@ fn vk_upload(src: i64, n: i64, usage: i64) -> i64 {
     w64(rg, 16, n);
     raw { vkCmdCopyBuffer(vk_cmd, sbuf, dbuf, 1, rg); }
     vk_once_end();
+    vk_staging_free(sbuf, smem);
     vk_out[2] = dbuf;
     vk_out[3] = dmem;
     return dbuf;
+}
+
+// a staging buffer, its copy done, given back
+fn vk_staging_free(buf: i64, mem: i64) -> i64 {
+    raw {
+        vkDestroyBuffer(vk_dev, buf, 0);
+        vkFreeMemory(vk_dev, mem, 0);
+    }
+    return 0;
+}
+
+// n bytes at src over the start of mesh m's corners
+fn vk_mesh_update(m: i64, src: i64, n: i64) -> i64 {
+    vk_sn = 0;
+    if vk_buffer(n, 1, 6) == 0 { return 0; }
+    var sbuf: i64 = vk_out[2];
+    var smem: i64 = vk_out[3];
+    var p: i64 = vk_map(smem);
+    if p == 0 { return 0; }
+    hp_copy(p, src, n);
+    vk_once_begin();
+    var rg: i64 = vs(24);
+    w64(rg, 16, n);
+    raw { vkCmdCopyBuffer(vk_cmd, sbuf, list_get(gm_vbuf, m), 1, rg); }
+    // what was written, for the draws after
+    var mb: i64 = vs(24);
+    w32(mb, 0, 46);
+    w32(mb, 16, 4096);
+    w32(mb, 20, 4);
+    raw { vkCmdPipelineBarrier(vk_cmd, 4096, 4, 0, 1, mb, 0, 0, 0, 0); }
+    var r: i64 = vk_once_end();
+    vk_staging_free(sbuf, smem);
+    return r;
+}
+
+fn vk_mesh_free(m: i64) -> i64 {
+    raw {
+        vkDestroyBuffer(vk_dev, list_get(gm_vbuf, m), 0);
+        vkFreeMemory(vk_dev, list_get(gm_vmem, m), 0);
+        vkDestroyBuffer(vk_dev, list_get(gm_ibuf, m), 0);
+        vkFreeMemory(vk_dev, list_get(gm_imem, m), 0);
+    }
+    return 1;
+}
+
+fn vk_texture_free(t: i64) -> i64 {
+    raw {
+        vkDestroyImageView(vk_dev, list_get(gt_view, t), 0);
+        vkDestroyImage(vk_dev, list_get(gt_img, t), 0);
+        vkFreeMemory(vk_dev, list_get(gt_mem, t), 0);
+    }
+    return 1;
 }
 
 fn vk_mesh(vsrc: i64, vbytes: i64, isrc: i64, ibytes: i64) -> i64 {
@@ -1061,7 +1229,17 @@ fn vk_blit_mip(img: i64, sw: i64, sh: i64, sm: i64, dw: i64, dh: i64, dm: i64) -
 // w x h pixels, B G R A, at src, with all its mip levels made on the card
 fn vk_texture(src: i64, w: i64, h: i64) -> i64 {
     vk_sn = 0;
-    var n: i64 = w * h * 4;
+    if vk_image_mips(w, h, 44, 1 | 2 | 4, vk_mip_levels(w, h)) == 0 { return 0; }
+    var img: i64 = vk_out[7];
+    list_add(gt_img, img);
+    list_add(gt_mem, vk_out[8]);
+    list_add(gt_view, vk_out[9]);
+    list_add(gt_lay, 5);
+    return vk_texture_fill(img, src, w, h, 0);
+}
+
+// the mip levels of a w x h picture, down to 1 x 1
+fn vk_mip_levels(w: i64, h: i64) -> i64 {
     var levels: i64 = 1;
     var big: i64 = w;
     if h > big { big = h; }
@@ -1069,19 +1247,27 @@ fn vk_texture(src: i64, w: i64, h: i64) -> i64 {
         big = big >> 1;
         levels = levels + 1;
     }
+    return levels;
+}
+
+// the pixels at src into image img, and its mip levels made from them; old
+// is the layout it is in: 0 new, 5 read by shaders (gpu_texture_update)
+fn vk_texture_fill(img: i64, src: i64, w: i64, h: i64, old: i64) -> i64 {
+    vk_sn = 0;
+    var n: i64 = w * h * 4;
+    var levels: i64 = vk_mip_levels(w, h);
     if vk_buffer(n, 1, 6) == 0 { return 0; }
     var sbuf: i64 = vk_out[2];
-    var p: i64 = vk_map(vk_out[3]);
+    var smem: i64 = vk_out[3];
+    var p: i64 = vk_map(smem);
     if p == 0 { return 0; }
     hp_copy(p, src, n);
-    if vk_image_mips(w, h, 44, 1 | 2 | 4, levels) == 0 { return 0; }
-    var img: i64 = vk_out[7];
-    list_add(gt_img, img);
-    list_add(gt_mem, vk_out[8]);
-    list_add(gt_view, vk_out[9]);
-    list_add(gt_lay, 5);
     vk_once_begin();
-    vk_barrier_lv(img, 0, levels, 0, 7, 0, 4096, 1, 4096);
+    if old == 0 {
+        vk_barrier_lv(img, 0, levels, 0, 7, 0, 4096, 1, 4096);
+    } else {
+        vk_barrier_lv(img, 0, levels, old, 7, 32, 4096, 128, 4096);
+    }
     var rg: i64 = vs(56);
     w32(rg, 16, 1);
     w32(rg, 28, 1);
@@ -1109,8 +1295,9 @@ fn vk_texture(src: i64, w: i64, h: i64) -> i64 {
         vk_barrier_lv(img, 0, levels - 1, 6, 5, 2048, 32, 4096, 128);
     }
     vk_barrier_lv(img, levels - 1, 1, 7, 5, 4096, 32, 4096, 128);
-    vk_once_end();
-    return 1;
+    var r: i64 = vk_once_end();
+    vk_staging_free(sbuf, smem);
+    return r;
 }
 
 // ------------------------------------------------ BC1 textures (Vulkan) ---
@@ -1312,7 +1499,8 @@ fn vk_texture_bc1(src: i64, w: i64, h: i64) -> i64 {
     }
     if vk_buffer(blocks, 1, 6) == 0 { return 0; }
     var sbuf: i64 = vk_out[2];
-    var p: i64 = vk_map(vk_out[3]);
+    var smem: i64 = vk_out[3];
+    var p: i64 = vk_map(smem);
     if p == 0 { return 0; }
     var rg: i64 = vs(56 * levels);
     var at: i64 = 0;
@@ -1367,6 +1555,7 @@ fn vk_texture_bc1(src: i64, w: i64, h: i64) -> i64 {
     raw { vkCmdCopyBufferToImage(vk_cmd, sbuf, img, 7, levels, rg); }
     vk_barrier_lv(img, 0, levels, 7, 5, 4096, 32, 4096, 128);
     vk_once_end();
+    vk_staging_free(sbuf, smem);
     if store != 0 { hp_release(store); }
     return 1;
 }
@@ -1429,15 +1618,11 @@ fn vk_draw(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
     raw { vk_res = vkAllocateDescriptorSets(vk_dev, dai, vk_slot(10)); }
     if !vk_check(vk_res, "vkAllocateDescriptorSets") { return 0; }
     var set1: i64 = vk_got(10);
-    var infos: i64 = vs(24 * 4);
-    var writes: i64 = vs(64 * 4);
+    var infos: i64 = vs(24 * 8);
+    var writes: i64 = vs(64 * 8);
     var k: i64 = 0;
-    while k < 4 {
-        var t: i64 = t0;
-        if k == 1 { t = t1; }
-        if k == 2 { t = t2; }
-        if k == 3 { t = t3; }
-        if t <= 0 || t > list_len(gt_view) { t = gpu_white; }
+    while k < 8 {
+        var t: i64 = gpu_dtex[k];
         w64(infos, k * 24, vk_sampler);
         w64(infos, k * 24 + 8, list_get(gt_view, t - 1));
         w32(infos, k * 24 + 16, list_get(gt_lay, t - 1));
@@ -1449,7 +1634,7 @@ fn vk_draw(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
         w64(writes, k * 64 + 40, infos + k * 24);
         k = k + 1;
     }
-    raw { vkUpdateDescriptorSets(vk_dev, 4, writes, 0, 0); }
+    raw { vkUpdateDescriptorSets(vk_dev, 8, writes, 0, 0); }
     var sets: i64 = vs(16);
     w64(sets, 0, list_get(gp_set, prog));
     w64(sets, 8, set1);
@@ -1709,7 +1894,8 @@ fn vk_end_target() -> i64 {
 
 // ---------------------------------------------------- Vulkan compute ---
 // made the first time a compute shader is: its layouts, a pool for the
-// sets of one run, and the buffer its uniforms go in
+// sets of one batch (a run alone is a batch of one), and the buffer the
+// uniforms of each dispatch of the batch go in, GPU_MAX_UNIFORM bytes each
 fn vk_compute_setup() -> i64 {
     if vk_cs_layout != 0 { return 1; }
     vk_sn = 0;
@@ -1725,23 +1911,28 @@ fn vk_compute_setup() -> i64 {
     raw { vk_res = vkCreateDescriptorSetLayout(vk_dev, l0, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDescriptorSetLayout") { return 0; }
     vk_cs_layout0 = vk_got(0);
-    // set 1: the four buffers at 0 .. 3, the four textures at 4 .. 7
-    var b1: i64 = vs(24 * 8);
+    // set 1: the buffers at 0 .. 15 (as many as the card lets a shader
+    // have), the four textures at 16 .. 19
+    var b1: i64 = vs(24 * 20);
+    var n: i64 = 0;
     var i: i64 = 0;
-    while i < 8 {
-        w32(b1, i * 24, i);
-        if i < 4 {
-            w32(b1, i * 24 + 4, 7);     // a storage buffer
-        } else {
-            w32(b1, i * 24 + 4, 1);     // a texture with its sampler
+    while i < 20 {
+        if i < vk_cs_nbuf || i >= GPU_CS_BUFFERS {
+            w32(b1, n * 24, i);
+            if i < GPU_CS_BUFFERS {
+                w32(b1, n * 24 + 4, 7);     // a storage buffer
+            } else {
+                w32(b1, n * 24 + 4, 1);     // a texture with its sampler
+            }
+            w32(b1, n * 24 + 8, 1);
+            w32(b1, n * 24 + 12, 32);
+            n = n + 1;
         }
-        w32(b1, i * 24 + 8, 1);
-        w32(b1, i * 24 + 12, 32);
         i = i + 1;
     }
     var l1: i64 = vs(32);
     w32(l1, 0, 32);
-    w32(l1, 20, 8);
+    w32(l1, 20, n);
     w64(l1, 24, b1);
     raw { vk_res = vkCreateDescriptorSetLayout(vk_dev, l1, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDescriptorSetLayout") { return 0; }
@@ -1758,20 +1949,20 @@ fn vk_compute_setup() -> i64 {
     vk_cs_layout = vk_got(0);
     var ps: i64 = vs(24);
     w32(ps, 0, 6);
-    w32(ps, 4, 1);
+    w32(ps, 4, GPU_MAX_BATCH);
     w32(ps, 8, 7);
-    w32(ps, 12, 4);
+    w32(ps, 12, GPU_MAX_BATCH * GPU_CS_BUFFERS);
     w32(ps, 16, 1);
-    w32(ps, 20, 4);
+    w32(ps, 20, GPU_MAX_BATCH * 4);
     var dp: i64 = vs(40);
     w32(dp, 0, 33);
-    w32(dp, 20, 2);
+    w32(dp, 20, GPU_MAX_BATCH * 2);
     w32(dp, 24, 3);
     w64(dp, 32, ps);
     raw { vk_res = vkCreateDescriptorPool(vk_dev, dp, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDescriptorPool") { return 0; }
     vk_cs_pool = vk_got(0);
-    if vk_buffer(GPU_MAX_UNIFORM, 16, 6) == 0 { return 0; }
+    if vk_buffer(GPU_MAX_UNIFORM * GPU_MAX_BATCH, 16, 6) == 0 { return 0; }
     vk_cs_ubo = vk_out[2];
     vk_cs_ubo_map = vk_map(vk_out[3]);
     if vk_cs_ubo_map == 0 { return 0; }
@@ -1780,6 +1971,13 @@ fn vk_compute_setup() -> i64 {
 
 fn vk_compute_program(sh: i64) -> i64 {
     if vk_compute_setup() == 0 { return 0; }
+    if shader_buffers(sh) > vk_cs_nbuf {
+        var m: text = "this card lets a compute shader have ";
+        text_add_int(m, vk_cs_nbuf);
+        text_add(m, " buffers");
+        say(m);
+        fail "the shader has more buffers than the card takes" hint "the line above says how many; use fewer";
+    }
     var cmod: i64 = vk_module(shader_spirv(sh, 2));
     if cmod == 0 { return 0; }
     vk_sn = 0;
@@ -1798,13 +1996,44 @@ fn vk_compute_program(sh: i64) -> i64 {
     return vk_got(0);
 }
 
-// the run, to its end: b0 .. b3 the buffers' places in the lists, -1 none;
-// the textures in gpu_run_tex (white where none)
-fn vk_run(prog: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64) -> i64 {
-    vk_sn = 0;
-    var size: i64 = list_get(gp_usize, prog);
-    raw { hp_copy(vk_cs_ubo_map, &gp_ublock[0] + prog * GPU_MAX_UNIFORM, size); }
+// a batch: one command buffer the dispatches and copies are recorded in,
+// one submit and one wait at its end
+fn vk_batch_begin() -> i64 {
+    if vk_compute_setup() == 0 { return 0; }
     raw { vk_res = vkResetDescriptorPool(vk_dev, vk_cs_pool, 0); }
+    return vk_once_begin();
+}
+
+fn vk_batch_end() -> i64 {
+    return vk_once_end();
+}
+
+// what a dispatch or a copy wrote, for every use after: the dispatches
+// and copies after it, and the draws (indirect counts, indices, vertex
+// inputs, shaders), and the program's reads
+fn vk_cs_barrier() -> i64 {
+    var mb: i64 = vs(24);
+    w32(mb, 0, 46);
+    w32(mb, 16, 64 | 4096);
+    var dst_access: i64 = 32 | 64 | 2048 | 4096 | 8192;
+    var dst_stage: i64 = 2048 | 4096 | 16384;
+    if vk_has_gfx == 1 {
+        dst_access = dst_access | 1 | 2 | 4;
+        dst_stage = dst_stage | 2 | 4;
+    }
+    w32(mb, 20, dst_access);
+    raw { vkCmdPipelineBarrier(vk_cmd, 2048 | 4096, dst_stage, 0, 1, mb, 0, 0, 0, 0); }
+    return 0;
+}
+
+// one dispatch of gx x gy x gz workgroups, recorded in the batch: its
+// uniforms as they are now, its buffers and textures as bound (gp_bind)
+fn vk_dispatch(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
+    vk_sn = 0;
+    var slot: i64 = gpu_batch_n;
+    var size: i64 = list_get(gp_usize, prog);
+    var uoff: i64 = slot * GPU_MAX_UNIFORM;
+    raw { hp_copy(vk_cs_ubo_map + uoff, &gp_ublock[0] + prog * GPU_MAX_UNIFORM, size); }
     var lays: i64 = vs(16);
     w64(lays, 0, vk_cs_layout0);
     w64(lays, 8, vk_cs_layout1);
@@ -1816,67 +2045,124 @@ fn vk_run(prog: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64) -> i64 {
     var sets: i64 = vs(16);
     raw { vk_res = vkAllocateDescriptorSets(vk_dev, dai, sets); }
     if !vk_check(vk_res, "vkAllocateDescriptorSets") { return 0; }
-    // the uniforms, then the four buffers (the first again where none)
-    var infos: i64 = vs(24 * 9);
-    var writes: i64 = vs(64 * 9);
+    var sh: i64 = list_get(gp_shader, prog);
+    var nb: i64 = shader_buffers(sh);
+    var nt: i64 = shader_textures(sh);
+    // the uniforms, then the shader's buffers, then its textures
+    var infos: i64 = vs(24 * 21);
+    var writes: i64 = vs(64 * 21);
     w64(infos, 0, vk_cs_ubo);
+    w64(infos, 8, uoff);
     w64(infos, 16, size);
     w32(writes, 0, 35);
     w64(writes, 16, r64(sets, 0));
     w32(writes, 32, 1);
     w32(writes, 36, 6);
     w64(writes, 48, infos);
-    var bs: [i64; 4];
-    bs[0] = b0; bs[1] = b1; bs[2] = b2; bs[3] = b3;
+    var nw: i64 = 1;
     var k: i64 = 0;
-    while k < 4 {
-        var b: i64 = bs[k];
-        if b < 0 { b = b0; }
-        var q: i64 = infos + (k + 1) * 24;
+    while k < nb {
+        var b: i64 = gp_bind[prog * GPU_CS_BUFFERS + k] - 1;
+        var q: i64 = infos + nw * 24;
         w64(q, 0, list_get(gi_buf, b));
         w64(q, 16, list_get(gi_cap, b) * list_get(gi_floats, b) * 4);
-        var wr: i64 = writes + (k + 1) * 64;
+        var wr: i64 = writes + nw * 64;
         w32(wr, 0, 35);
         w64(wr, 16, r64(sets, 8));
         w32(wr, 24, k);
         w32(wr, 32, 1);
         w32(wr, 36, 7);
         w64(wr, 48, q);
+        nw = nw + 1;
         k = k + 1;
     }
     k = 0;
-    while k < 4 {
-        var t: i64 = gpu_run_tex[k];
+    while k < nt {
+        var t: i64 = gp_btex[prog * 4 + k];
         if t <= 0 || t > list_len(gt_view) { t = gpu_white; }
-        var ti: i64 = infos + (k + 5) * 24;
+        var ti: i64 = infos + nw * 24;
         w64(ti, 0, vk_sampler);
         w64(ti, 8, list_get(gt_view, t - 1));
         w32(ti, 16, list_get(gt_lay, t - 1));
-        var tw: i64 = writes + (k + 5) * 64;
+        var tw: i64 = writes + nw * 64;
         w32(tw, 0, 35);
         w64(tw, 16, r64(sets, 8));
-        w32(tw, 24, 4 + k);
+        w32(tw, 24, GPU_CS_BUFFERS + k);
         w32(tw, 32, 1);
         w32(tw, 36, 1);
         w64(tw, 40, ti);
+        nw = nw + 1;
         k = k + 1;
     }
-    raw { vkUpdateDescriptorSets(vk_dev, 9, writes, 0, 0); }
-    if vk_once_begin() == 0 { return 0; }
-    var groups: i64 = (count + 63) / 64;
+    raw { vkUpdateDescriptorSets(vk_dev, nw, writes, 0, 0); }
     raw {
         vkCmdBindPipeline(vk_cmd, 1, list_get(gp_pipe, prog));
         vkCmdBindDescriptorSets(vk_cmd, 1, vk_cs_layout, 0, 2, sets, 0, 0);
-        vkCmdDispatch(vk_cmd, groups, 1, 1);
+        vkCmdDispatch(vk_cmd, gx, gy, gz);
     }
-    // what it wrote, for the draws, the runs and the program after
-    // (indirect counts, indices, vertex inputs, shaders and the program)
-    var mb: i64 = vs(24);
-    w32(mb, 0, 46);
-    w32(mb, 16, 64);
-    w32(mb, 20, 1 | 2 | 4 | 32 | 64 | 8192);
-    raw { vkCmdPipelineBarrier(vk_cmd, 2048, 2 | 4 | 2048 | 16384, 0, 1, mb, 0, 0, 0, 0); }
-    return vk_once_end();
+    vk_cs_barrier();
+    return 1;
+}
+
+// a copy of bytes between two buffers, recorded where commands are now
+fn vk_copy_cmd(src: i64, soff: i64, dst: i64, doff: i64, bytes: i64) -> i64 {
+    var rg: i64 = vs(24);
+    w64(rg, 0, soff);
+    w64(rg, 8, doff);
+    w64(rg, 16, bytes);
+    raw { vkCmdCopyBuffer(vk_cmd, src, dst, 1, rg); }
+    vk_cs_barrier();
+    return 1;
+}
+
+// the buffer between the program and a buffer in the card's own memory:
+// host-visible, GPU_STAGE bytes at most, made as large as asked
+fn vk_stage_for(bytes: i64) -> i64 {
+    if vk_stage_size >= bytes { return 1; }
+    if vk_stage != 0 {
+        raw {
+            vkDestroyBuffer(vk_dev, vk_stage, 0);
+            vkFreeMemory(vk_dev, vk_stage_mem, 0);
+        }
+    }
+    var size: i64 = bytes;
+    if size < 1048576 { size = 1048576; }
+    vk_sn = 0;
+    if vk_buffer(size, 1 | 2, 6) == 0 { return 0; }
+    vk_stage = vk_out[2];
+    vk_stage_mem = vk_out[3];
+    vk_stage_map = vk_map(vk_stage_mem);
+    if vk_stage_map == 0 { return 0; }
+    vk_stage_size = size;
+    return 1;
+}
+
+// bytes of a buffer in the card's memory written from (way 0) or read into
+// (way 1) the program's memory at p, from byte off of the buffer; in
+// pieces of GPU_STAGE bytes, each to its end before the next
+fn vk_stage_move(buf: i64, off: i64, p: i64, bytes: i64, way: i64) -> i64 {
+    var done: i64 = 0;
+    while done < bytes {
+        var part: i64 = bytes - done;
+        if part > GPU_STAGE { part = GPU_STAGE; }
+        if vk_stage_for(part) == 0 { return 0; }
+        if way == 0 {
+            raw { hp_copy(vk_stage_map, p + done, part); }
+        }
+        if vk_once_begin() == 0 { return 0; }
+        vk_sn = 0;
+        if way == 0 {
+            vk_copy_cmd(vk_stage, 0, buf, off + done, part);
+        } else {
+            vk_copy_cmd(buf, off + done, vk_stage, 0, part);
+        }
+        if vk_once_end() == 0 { return 0; }
+        if way == 1 {
+            raw { hp_copy(p + done, vk_stage_map, part); }
+        }
+        done = done + part;
+    }
+    return 1;
 }
 
 fn vk_close() -> i64 {
@@ -1905,6 +2191,8 @@ fn gpu_open(width: i64, height: i64) -> i64 {
     gpu_blend_on = 1;
     gpu_names = text_new();
     gpu_kind = gpu_backend();
+    gpu_cs_only = 0;
+    gpu_in_batch = 0;
     var ok: i64 = 0;
     if gpu_kind == 1 {
         ok = vk_open(width, height);
@@ -1921,6 +2209,43 @@ fn gpu_open(width: i64, height: i64) -> i64 {
     var t: i64 = 0;
     raw { t = gpu_texture_bgra(&white[0], 1, 1); }
     gpu_white = t;
+    return 1;
+}
+
+// the card for compute shaders only: no frame and no window, and a queue
+// that computes is enough (a server's card that does not draw). gpu_compute,
+// gpu_run, buffers and batches work as after gpu_open; drawing is refused.
+fn gpu_open_compute() -> i64 {
+    if gpu_on == 1 {
+        fail "the GPU is open already" hint "gpu_close first";
+    }
+    gpu_lists();
+    gpu_w = 0;
+    gpu_h = 0;
+    gpu_names = text_new();
+    gpu_kind = gpu_backend();
+    gpu_white = 0;
+    var ok: i64 = 0;
+    if gpu_kind == 1 {
+        ok = vk_open_compute();
+    } else if gpu_kind == 3 {
+        ok = wg_open(1, 1);
+    } else {
+        ok = mt_open(1, 1);
+    }
+    if ok == 0 { return 0; }
+    gpu_on = 1;
+    gpu_cs_only = 1;
+    gpu_in_batch = 0;
+    // a white picture for the textures of runs that give none, when the
+    // card can hold pictures
+    if gpu_kind != 1 || vk_has_gfx == 1 {
+        var white: [u8; 16];
+        raw { poke32(&white[0], 0 - 1); }
+        var t: i64 = 0;
+        raw { t = gpu_texture_bgra(&white[0], 1, 1); }
+        gpu_white = t;
+    }
     return 1;
 }
 
@@ -1941,6 +2266,27 @@ fn gpu_blend(on: i64) -> i64 {
     return on;
 }
 
+// the shaders made after draw lines, not triangles: the edges of a mesh
+// made by gpu_wire_mesh, or the lines of a gpu_line_mesh (a wireframe
+// view, a gizmo, a grid). One pixel wide.
+fn gpu_wire(on: i64) -> i64 {
+    if on != 0 && on != 1 {
+        fail "gpu_wire takes 0 or 1" hint "1: the shaders made after draw lines";
+    }
+    gpu_wire_on = on;
+    return on;
+}
+
+// textures 4 to 7 of the draws made after, for a shader with more than
+// four texture declarations (0 for none: white). They stay until changed.
+fn gpu_more_textures(t4: i64, t5: i64, t6: i64, t7: i64) -> i64 {
+    gpu_more_tex[0] = t4;
+    gpu_more_tex[1] = t5;
+    gpu_more_tex[2] = t6;
+    gpu_more_tex[3] = t7;
+    return 1;
+}
+
 // the shaders made after draw into targets of 16-bit floats a channel
 // (gpu_target_ex with hdr 1): light above 1.0, normals, depths kept as
 // they are. The frame itself is 8 bits a channel: an hdr shader draws
@@ -1953,14 +2299,37 @@ fn gpu_outside_frame() -> i64 {
     if gpu_in_frame == 1 {
         fail "a mesh, shader, texture or target cannot be made while a frame or a target is begun" hint "make it before gpu_begin and gpu_begin_target, or after gpu_end and gpu_end_target";
     }
-    return 0;
+    if gpu_in_batch == 1 {
+        fail "a mesh, shader, texture, target or buffer cannot be made inside a batch" hint "make it before gpu_batch_begin, or after gpu_batch_end";
+    }
+    return 1;
 }
 
-fn gpu_shader(source: i64) -> i64 {
+// runs and copies are outside a frame: they use the commands it is filling
+fn gpu_frame_check() -> i64 {
+    if gpu_in_frame == 1 {
+        fail "compute shaders run outside a frame or a target" hint "before gpu_begin and gpu_begin_target, or after gpu_end and gpu_end_target";
+    }
+    return 1;
+}
+
+// drawing needs gpu_open: gpu_open_compute opens the card for computing
+fn gpu_draws_ok() -> i64 {
     if gpu_on == 0 {
         fail "the GPU is not open" hint "gpu_open first";
     }
-    gpu_outside_frame();
+    if gpu_cs_only == 1 {
+        fail "the GPU was opened for compute only" hint "gpu_open(width, height) draws";
+    }
+    if gpu_in_batch == 1 {
+        fail "a frame or a target is not begun inside a batch" hint "gpu_batch_end first";
+    }
+    return 1;
+}
+
+fn gpu_shader(source: i64) -> i64 {
+    if gpu_draws_ok() == 0 { return 0; }
+    if gpu_outside_frame() == 0 { return 0; }
     if list_len(gp_shader) >= 256 {
         fail "too many shaders" hint "256 at most";
     }
@@ -1992,6 +2361,7 @@ fn gpu_shader(source: i64) -> i64 {
     list_add(gp_ntex, shader_textures(sh));
     list_add(gp_istride, istride);
     list_add(gp_kind, kind);
+    list_add(gp_wire, gpu_wire_on);
     var ok: i64 = 0;
     if gpu_kind == 1 {
         ok = vk_program(sh, usize, kind);
@@ -2075,12 +2445,59 @@ fn gpu_set_float(p: i64, name: i64, x: f64) -> i64 {
 
 // a mesh: nverts corners of fpv floats at vertices, nindices u32 indices
 fn gpu_mesh(vertices: i64, nverts: i64, fpv: i64, indices: i64, nindices: i64) -> i64 {
+    if nindices % 3 != 0 {
+        fail "a mesh needs corners and triangles" hint "three indices a triangle";
+    }
+    return gpu_mesh_make(vertices, nverts, fpv, indices, nindices, 0);
+}
+
+// a mesh of lines: two indices a line. Drawn by a shader made after
+// gpu_wire(1).
+fn gpu_line_mesh(vertices: i64, nverts: i64, fpv: i64, indices: i64, nindices: i64) -> i64 {
+    if nindices % 2 != 0 {
+        fail "a mesh of lines needs two indices a line" hint "an even number of indices";
+    }
+    return gpu_mesh_make(vertices, nverts, fpv, indices, nindices, 1);
+}
+
+// the edges of a mesh of triangles, as a mesh of lines: the same corners
+// and indices gpu_mesh takes, three lines a triangle
+fn gpu_wire_mesh(vertices: i64, nverts: i64, fpv: i64, indices: i64, nindices: i64) -> i64 {
+    if nindices <= 0 || nindices % 3 != 0 {
+        fail "a mesh needs corners and triangles" hint "three indices a triangle";
+    }
+    var eb: i64 = hp_alloc(nindices * 8 + 8);
+    if eb == 0 {
+        fail "no memory for the mesh" hint "a smaller mesh";
+    }
+    var i: i64 = 0;
+    raw {
+        while i < nindices {
+            var a: i64 = peek32(indices + i * 4);
+            var b: i64 = peek32(indices + i * 4 + 4);
+            var c: i64 = peek32(indices + i * 4 + 8);
+            var q: i64 = eb + i * 8;
+            poke32(q, a);
+            poke32(q + 4, b);
+            poke32(q + 8, b);
+            poke32(q + 12, c);
+            poke32(q + 16, c);
+            poke32(q + 20, a);
+            i = i + 3;
+        }
+    }
+    var m: i64 = gpu_mesh_make(vertices, nverts, fpv, eb, nindices * 2, 1);
+    hp_release(eb);
+    return m;
+}
+
+fn gpu_mesh_make(vertices: i64, nverts: i64, fpv: i64, indices: i64, nindices: i64, lines: i64) -> i64 {
     if gpu_on == 0 {
         fail "the GPU is not open" hint "gpu_open first";
     }
-    gpu_outside_frame();
-    if nverts <= 0 || fpv <= 0 || nindices <= 0 || nindices % 3 != 0 {
-        fail "a mesh needs corners and triangles" hint "three indices a triangle";
+    if gpu_outside_frame() == 0 { return 0; }
+    if nverts <= 0 || fpv <= 0 || nindices <= 0 {
+        fail "a mesh needs corners and indices" hint "three indices a triangle, two a line";
     }
     var ok: i64 = 0;
     if gpu_kind == 1 {
@@ -2093,7 +2510,110 @@ fn gpu_mesh(vertices: i64, nverts: i64, fpv: i64, indices: i64, nindices: i64) -
     if ok == 0 { return 0; }
     list_add(gm_count, nindices);
     list_add(gm_stride, fpv * 4);
+    list_add(gm_lines, lines);
+    list_add(gm_vbytes, nverts * fpv * 4);
     return list_len(gm_count);
+}
+
+// a mesh given by gpu_mesh and not freed: its place in the lists
+fn gpu_mesh_live(mesh: i64) -> i64 {
+    if mesh < 1 || mesh > list_len(gm_count) {
+        fail "no such mesh" hint "use what gpu_mesh gave";
+    }
+    if list_get(gm_count, mesh - 1) == 0 {
+        fail "this mesh was freed" hint "gpu_mesh makes another";
+    }
+    return mesh - 1;
+}
+
+// the mesh's memory on the card given back; its number is no use after.
+// Outside a frame. For worlds that load and drop their geometry as the
+// camera moves.
+fn gpu_mesh_free(mesh: i64) -> i64 {
+    var m: i64 = gpu_mesh_live(mesh);
+    if gpu_outside_frame() == 0 { return 0; }
+    if gpu_kind == 1 {
+        vk_mesh_free(m);
+    } else if gpu_kind == 3 {
+        raw { syscall(1224, list_get(gm_vbuf, m)); }
+    } else {
+        oc0(list_get(gm_vbuf, m), "release");
+        oc0(list_get(gm_ibuf, m), "release");
+    }
+    list_set(gm_count, m, 0);
+    list_set(gm_vbuf, m, 0);
+    list_set(gm_ibuf, m, 0);
+    return 1;
+}
+
+// new values for the mesh's corners: nverts corners at vertices, as
+// gpu_mesh takes them, from its first corner on; as many as it was made
+// with at most. Its indices stay. Outside a frame. (A model being edited,
+// colours painted on its corners.)
+fn gpu_mesh_update(mesh: i64, vertices: i64, nverts: i64) -> i64 {
+    var m: i64 = gpu_mesh_live(mesh);
+    if gpu_outside_frame() == 0 { return 0; }
+    var n: i64 = nverts * list_get(gm_stride, m);
+    if nverts <= 0 || n > list_get(gm_vbytes, m) {
+        fail "more corners than the mesh was made with" hint "gpu_mesh makes a larger one";
+    }
+    if gpu_kind == 1 {
+        return vk_mesh_update(m, vertices, n);
+    }
+    if gpu_kind == 3 {
+        raw { syscall(1225, list_get(gm_vbuf, m), vertices, n); }
+        return 1;
+    }
+    hp_copy(oc0(list_get(gm_vbuf, m), "contents"), vertices, n);
+    return 1;
+}
+
+// gpu_mesh_update from a list<f64> of the corners' floats
+fn gpu_mesh_update_list(mesh: i64, vertices: i64) -> i64 {
+    var m: i64 = gpu_mesh_live(mesh);
+    var nv: i64 = list_len(vertices);
+    var fpv: i64 = list_get(gm_stride, m) / 4;
+    var vb: i64 = hp_alloc(nv * 4 + 8);
+    if vb == 0 {
+        fail "no memory for the mesh" hint "a smaller mesh";
+    }
+    var a: [f32; 1];
+    var i: i64 = 0;
+    while i < nv {
+        a[0] = list_get_real(vertices, i);
+        raw { poke32(vb + i * 4, peek32(&a)); }
+        i = i + 1;
+    }
+    var r: i64 = gpu_mesh_update(mesh, vb, nv / fpv);
+    hp_release(vb);
+    return r;
+}
+
+// gpu_wire_mesh from lists, as gpu_mesh_lists
+fn gpu_wire_mesh_lists(vertices: i64, fpv: i64, indices: i64) -> i64 {
+    var nv: i64 = list_len(vertices);
+    var ni: i64 = list_len(indices);
+    var vb: i64 = hp_alloc(nv * 4 + 8);
+    var ib: i64 = hp_alloc(ni * 4 + 8);
+    if vb == 0 || ib == 0 {
+        fail "no memory for the mesh" hint "a smaller mesh";
+    }
+    var a: [f32; 1];
+    var i: i64 = 0;
+    while i < nv {
+        a[0] = list_get_real(vertices, i);
+        raw { poke32(vb + i * 4, peek32(&a)); }
+        i = i + 1;
+    }
+    i = 0;
+    while i < ni {
+        raw { poke32(ib + i * 4, list_get(indices, i)); }
+        i = i + 1;
+    }
+    var m: i64 = gpu_wire_mesh(vb, nv / fpv, fpv, ib, ni);
+    hp_release(vb);
+    hp_release(ib);
+    return m;
 }
 
 // a mesh from lists: the floats (list<f64>) and the indices (list<i64>)
@@ -2127,7 +2647,10 @@ fn gpu_texture_bgra(pixels: i64, w: i64, h: i64) -> i64 {
     if gpu_on == 0 && gpu_kind == 0 {
         fail "the GPU is not open" hint "gpu_open first";
     }
-    gpu_outside_frame();
+    if gpu_outside_frame() == 0 { return 0; }
+    if gpu_kind == 1 && vk_has_gfx == 0 {
+        fail "this card computes only: it holds no textures" hint "buffers are what its compute shaders read";
+    }
     var ok: i64 = 0;
     if gpu_kind == 1 {
         ok = vk_texture(pixels, w, h);
@@ -2139,7 +2662,76 @@ fn gpu_texture_bgra(pixels: i64, w: i64, h: i64) -> i64 {
     if ok == 0 { return 0; }
     list_add(gt_w, w);
     list_add(gt_h, h);
+    gpu_tex_mark(list_len(gt_w), 1);
     return list_len(gt_w);
+}
+
+// texture number t is of a kind: 1 made by gpu_texture, 2 BC1 (a target's
+// stay 0)
+fn gpu_tex_mark(t: i64, kind: i64) -> i64 {
+    while list_len(gt_plain) < t {
+        list_add(gt_plain, 0);
+    }
+    list_set(gt_plain, t - 1, kind);
+    return 0;
+}
+
+// a texture made by gpu_texture and not freed: its place in the lists
+fn gpu_tex_own(tex: i64) -> i64 {
+    if tex < 1 || tex > list_len(gt_w) {
+        fail "no such texture" hint "use what gpu_texture gave";
+    }
+    if tex > list_len(gt_plain) || list_get(gt_plain, tex - 1) == 0 || tex == gpu_white {
+        fail "this texture is a target's" hint "only what gpu_texture gave is freed or updated";
+    }
+    if list_get(gt_w, tex - 1) == 0 {
+        fail "this texture was freed" hint "gpu_texture makes another";
+    }
+    return tex - 1;
+}
+
+// the texture's memory on the card given back; its number is no use after.
+// Outside a frame.
+fn gpu_texture_free(tex: i64) -> i64 {
+    var t: i64 = gpu_tex_own(tex);
+    if gpu_outside_frame() == 0 { return 0; }
+    if gpu_kind == 1 {
+        vk_texture_free(t);
+    } else if gpu_kind == 3 {
+        raw { syscall(1226, list_get(gt_view, t)); }
+    } else {
+        oc0(list_get(gt_view, t), "release");
+    }
+    list_set(gt_w, t, 0);
+    list_set(gt_h, t, 0);
+    return 1;
+}
+
+// the texture takes the picture img, of the size it was made with: its
+// pixels and its mip levels made again. Outside a frame. (A picture being
+// painted on.)
+fn gpu_texture_update(tex: i64, img: i64) -> i64 {
+    var t: i64 = gpu_tex_own(tex);
+    if gpu_outside_frame() == 0 { return 0; }
+    if list_get(gt_plain, t) != 1 {
+        fail "a compressed texture is not updated" hint "make it with gpu_texture";
+    }
+    if image_width(img) != list_get(gt_w, t) || image_height(img) != list_get(gt_h, t) {
+        fail "the picture is not of the texture's size" hint "the size it was made with";
+    }
+    var w: i64 = list_get(gt_w, t);
+    var h: i64 = list_get(gt_h, t);
+    lock_take(HP_LOCK);
+    var q: i64 = im_pixels(img);
+    lock_give(HP_LOCK);
+    if gpu_kind == 1 {
+        return vk_texture_fill(list_get(gt_img, t), q + 16, w, h, 5);
+    }
+    if gpu_kind == 3 {
+        raw { syscall(1227, list_get(gt_view, t), q + 16, w, h); }
+        return 1;
+    }
+    return mt_texture_fill(list_get(gt_view, t), q + 16, w, h);
 }
 
 // a picture of std_image, on the card
@@ -2172,20 +2764,19 @@ fn gpu_texture_bc1(img: i64) -> i64 {
     if gpu_bc_on == 0 {
         fail "this graphics card has no BC textures" hint "use gpu_texture";
     }
-    gpu_outside_frame();
+    if gpu_outside_frame() == 0 { return 0; }
     lock_take(HP_LOCK);
     var q: i64 = im_pixels(img);
     lock_give(HP_LOCK);
     if vk_texture_bc1(q + 16, w, h) == 0 { return 0; }
     list_add(gt_w, w);
     list_add(gt_h, h);
+    gpu_tex_mark(list_len(gt_w), 2);
     return list_len(gt_w);
 }
 
 fn gpu_begin(clear: Vec4) -> i64 {
-    if gpu_on == 0 {
-        fail "the GPU is not open" hint "gpu_open first";
-    }
+    if gpu_draws_ok() == 0 { return 0; }
     if gpu_in_target == 1 {
         fail "a render target is begun" hint "gpu_end_target first";
     }
@@ -2210,6 +2801,34 @@ fn gpu_draw_textures(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -
     }
     if mesh < 1 || mesh > list_len(gm_count) {
         fail "no such mesh" hint "use what gpu_mesh gave";
+    }
+    if list_get(gm_count, mesh - 1) == 0 {
+        fail "this mesh was freed" hint "gpu_mesh makes another";
+    }
+    if list_get(gm_lines, mesh - 1) != list_get(gp_wire, p - 1) {
+        if list_get(gm_lines, mesh - 1) == 1 {
+            fail "a mesh of lines is drawn by a shader made after gpu_wire(1)" hint "gpu_wire(1), gpu_shader, gpu_wire(0)";
+        }
+        fail "this shader draws lines, and the mesh is of triangles" hint "gpu_wire_mesh makes the mesh of its edges";
+    }
+    // the eight textures of the draw: four given, four of gpu_more_textures
+    gpu_dtex[0] = t0;
+    gpu_dtex[1] = t1;
+    gpu_dtex[2] = t2;
+    gpu_dtex[3] = t3;
+    gpu_dtex[4] = gpu_more_tex[0];
+    gpu_dtex[5] = gpu_more_tex[1];
+    gpu_dtex[6] = gpu_more_tex[2];
+    gpu_dtex[7] = gpu_more_tex[3];
+    var tk: i64 = 0;
+    while tk < 8 {
+        var tn: i64 = gpu_dtex[tk];
+        if tn <= 0 || tn > list_len(gt_w) {
+            gpu_dtex[tk] = gpu_white;
+        } else if list_get(gt_w, tn - 1) == 0 {
+            fail "a texture of this draw was freed" hint "gpu_texture makes another";
+        }
+        tk = tk + 1;
     }
     if list_get(gp_istride, p - 1) > 0 && gpu_inst_buf == 0 {
         fail "this shader takes instances" hint "draw it with gpu_draw_instanced";
@@ -2242,54 +2861,15 @@ fn gpu_draw_textures(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -
 // the card reads the memory they are written in; WebGPU is sent what was
 // written before the first draw after.
 fn gpu_instances(max: i64, floats_per_instance: i64) -> i64 {
-    if gpu_on == 0 {
-        fail "the GPU is not open" hint "gpu_open first";
-    }
-    gpu_outside_frame();
-    if max < 1 || floats_per_instance < 1 || floats_per_instance > 64 || max * floats_per_instance > 16777216 {
-        fail "an instance buffer of this size cannot be made" hint "1 to 64 floats an instance, 16M floats at most";
-    }
-    var bytes: i64 = max * floats_per_instance * 4;
-    var buf: i64 = 0;
-    var mem: i64 = 0;
-    var map: i64 = 0;
-    if gpu_kind == 1 {
-        vk_sn = 0;
-        // vertex inputs, storage, indices and indirect counts
-        if vk_buffer(bytes, 128 | 32 | 64 | 256, 6) == 0 { return 0; }
-        buf = vk_out[2];
-        mem = vk_out[3];
-        map = vk_map(mem);
-    } else if gpu_kind == 3 {
-        map = hp_alloc(bytes + 8);
-        raw { buf = syscall(1208, bytes); }
-        if buf <= 0 {
-            fail "the browser refused the instance buffer" hint "its console says why";
-        }
-    } else {
-        buf = mt_buffer_new(bytes);
-        if buf == 0 {
-            fail "Metal refused the instance buffer" hint "a smaller one";
-        }
-        map = oc0(buf, "contents");
-    }
-    if map == 0 { return 0; }
-    hp_zero(map, bytes);
-    list_add(gi_buf, buf);
-    list_add(gi_mem, mem);
-    list_add(gi_map, map);
-    list_add(gi_cap, max);
-    list_add(gi_floats, floats_per_instance);
-    list_add(gi_hi, 0);
-    list_add(gi_dirty, 0);
-    list_add(gi_lo, 0);
-    return list_len(gi_buf);
+    return gpu_buf_make(max, floats_per_instance, 0);
 }
 
 // the buffer's memory, on the card and here, given back; its number is no
 // use after. Outside a frame: the frames before are drawn by then.
 fn gpu_instances_free(ib: i64) -> i64 {
-    var k: i64 = gpu_inst_check(ib);
+    var k1: i64 = gpu_ib(ib, 1);
+    if k1 == 0 { return 0; }
+    var k: i64 = k1 - 1;
     var buf: i64 = list_get(gi_buf, k);
     if gpu_kind == 1 {
         var mem: i64 = list_get(gi_mem, k);
@@ -2298,8 +2878,10 @@ fn gpu_instances_free(ib: i64) -> i64 {
             vkFreeMemory(vk_dev, mem, 0);
         }
     } else if gpu_kind == 3 {
-        raw { syscall(1210, buf); }
-        hp_release(list_get(gi_map, k));
+        raw { syscall(1220, buf); }
+        if list_get(gi_map, k) != 0 {
+            hp_release(list_get(gi_map, k));
+        }
     } else {
         oc0(buf, "release");
     }
@@ -2326,12 +2908,41 @@ fn gpu_inst_check(ib: i64) -> i64 {
     if gpu_in_frame == 1 {
         fail "instances are written outside a frame" hint "before gpu_begin: the frame's draws read them when it ends";
     }
+    if gpu_in_batch == 1 {
+        fail "buffers are written and read outside a batch" hint "before gpu_batch_begin or after gpu_batch_end: the card runs the batch at its end";
+    }
     return ib - 1;
+}
+
+// buffer ib checked, how 0: made and not freed; 1: and outside a frame and
+// a batch; 2: and one the program writes with put and reads with get (not
+// in the card's memory). ib again, or 0 after a fail.
+fn gpu_ib(ib: i64, how: i64) -> i64 {
+    if ib < 1 || ib > list_len(gi_buf) {
+        fail "no such buffer" hint "use what gpu_instances or gpu_buffer gave";
+    }
+    if list_get(gi_cap, ib - 1) == 0 {
+        fail "this buffer was freed" hint "gpu_instances or gpu_buffer makes another";
+    }
+    if how >= 1 {
+        if gpu_in_frame == 1 {
+            fail "buffers are written and read outside a frame" hint "before gpu_begin: the frame's draws read them when it ends";
+        }
+        if gpu_in_batch == 1 {
+            fail "buffers are written and read outside a batch" hint "before gpu_batch_begin or after gpu_batch_end: the card runs the batch at its end";
+        }
+    }
+    if how == 2 && list_get(gi_dev, ib - 1) == 1 {
+        fail "this buffer is in the card's memory" hint "gpu_buffer_write and gpu_buffer_read move it, in blocks";
+    }
+    return ib;
 }
 
 // instance i's first four floats (as many as it has)
 fn gpu_instance_put(ib: i64, i: i64, x: f64, y: f64, z: f64, w: f64) -> i64 {
-    var k: i64 = gpu_inst_check(ib);
+    var k1: i64 = gpu_ib(ib, 2);
+    if k1 == 0 { return 0; }
+    var k: i64 = k1 - 1;
     if i < 0 || i >= list_get(gi_cap, k) {
         fail "no such instance" hint "from 0 to the buffer's size minus one";
     }
@@ -2348,7 +2959,9 @@ fn gpu_instance_put(ib: i64, i: i64, x: f64, y: f64, z: f64, w: f64) -> i64 {
 // float k of instance i written as a uint (0 .. 4294967295), for a shader's
 // uint buffer: counts, indices, flags. The same 4 bytes as a float.
 fn gpu_instance_put_uint(ib: i64, i: i64, k: i64, v: i64) -> i64 {
-    var b: i64 = gpu_inst_check(ib);
+    var b1: i64 = gpu_ib(ib, 2);
+    if b1 == 0 { return 0; }
+    var b: i64 = b1 - 1;
     if i < 0 || i >= list_get(gi_cap, b) || k < 0 || k >= list_get(gi_floats, b) {
         fail "no such instance or float" hint "from 0 to the buffer's size minus one, and to its floats minus one";
     }
@@ -2363,7 +2976,9 @@ fn gpu_instance_put_uint(ib: i64, i: i64, k: i64, v: i64) -> i64 {
 
 // float k of instance i read as a uint, as the card left it (Vulkan, Metal)
 fn gpu_instance_get_uint(ib: i64, i: i64, k: i64) -> i64 {
-    var b: i64 = gpu_inst_check(ib);
+    var b1: i64 = gpu_ib(ib, 2);
+    if b1 == 0 { return 0; }
+    var b: i64 = b1 - 1;
     if gpu_kind == 3 {
         fail "on the web a buffer is read by the card only" hint "draw it, or read it on Vulkan or Metal";
     }
@@ -2378,7 +2993,9 @@ fn gpu_instance_get_uint(ib: i64, i: i64, k: i64) -> i64 {
 
 // the reals of a list<f64>, from instance 0 on: floats_per_instance a one
 fn gpu_instance_list(ib: i64, values: i64) -> i64 {
-    var k: i64 = gpu_inst_check(ib);
+    var k1: i64 = gpu_ib(ib, 2);
+    if k1 == 0 { return 0; }
+    var k: i64 = k1 - 1;
     var n: i64 = list_len(values);
     if n > list_get(gi_cap, k) * list_get(gi_floats, k) {
         fail "more values than the instance buffer holds" hint "make it larger with gpu_instances";
@@ -2424,7 +3041,9 @@ fn wg_inst_sync(k: i64) -> i64 {
 // Vulkan and Metal: the card and the program share the memory; the browser
 // keeps WebGPU's on the card.
 fn gpu_instance_get(ib: i64, i: i64, k: i64) -> f64 {
-    var b: i64 = gpu_inst_check(ib);
+    var b1: i64 = gpu_ib(ib, 2);
+    if b1 == 0 { return 0.0; }
+    var b: i64 = b1 - 1;
     if gpu_kind == 3 {
         fail "on the web a buffer is read by the card only" hint "draw it, or read it on Vulkan or Metal";
     }
@@ -2439,13 +3058,15 @@ fn gpu_instance_get(ib: i64, i: i64, k: i64) -> f64 {
 
 // ---------------------------------------------------------- compute ---
 // A compute shader (std_shader.kr: buffer, compute { }) runs on the card
-// once an item, 64 at a time, on instance buffers: a buffer it writes is
-// drawn by gpu_draw_instanced after, without coming back to the program.
+// once an item, a workgroup of them at a time (64 when the shader does not
+// say: compute(16, 16) { }), on buffers: instance buffers (gpu_instances),
+// which a draw reads after without them coming back to the program, and
+// buffers in the card's own memory (gpu_buffer).
 fn gpu_compute(source: i64) -> i64 {
     if gpu_on == 0 {
         fail "the GPU is not open" hint "gpu_open first";
     }
-    gpu_outside_frame();
+    if gpu_outside_frame() == 0 { return 0; }
     if list_len(gp_shader) >= 256 {
         fail "too many shaders" hint "256 at most";
     }
@@ -2461,14 +3082,29 @@ fn gpu_compute(source: i64) -> i64 {
     if usize > GPU_MAX_UNIFORM {
         fail "the shader's uniforms take more than 2048 bytes" hint "use fewer, or a buffer for big tables";
     }
+    if shader_textures(sh) > 0 && gpu_white == 0 {
+        fail "this card computes only: a compute shader reads no textures on it" hint "use buffers";
+    }
     list_add(gp_shader, sh);
     list_add(gp_cs, 1);
     list_add(gp_usize, usize);
     list_add(gp_ntex, shader_textures(sh));
     list_add(gp_kind, 0);
+    list_add(gp_wire, 0);
     list_add(gp_istride, 0);
     list_add(gp_stride, 0 - 1);
     list_add(gp_set, 0);
+    var p: i64 = list_len(gp_shader) - 1;
+    var k: i64 = 0;
+    while k < GPU_CS_BUFFERS {
+        gp_bind[p * GPU_CS_BUFFERS + k] = 0;
+        k = k + 1;
+    }
+    k = 0;
+    while k < 4 {
+        gp_btex[p * 4 + k] = 0;
+        k = k + 1;
+    }
     var pipe: i64 = 0;
     if gpu_kind == 1 {
         pipe = vk_compute_program(sh);
@@ -2482,9 +3118,55 @@ fn gpu_compute(source: i64) -> i64 {
     return list_len(gp_shader);
 }
 
+// a compute shader's place in the lists, after checking it is one; -1
+// after a fail
+fn gpu_cs(cs: i64) -> i64 {
+    var p: i64 = gpu_cs_num(cs);
+    return p - 1;
+}
+
+fn gpu_cs_num(cs: i64) -> i64 {
+    var p: i64 = gpu_prog(cs);
+    if p == 0 { return 0; }
+    if list_get(gp_cs, p - 1) == 0 {
+        fail "this shader draws" hint "gpu_draw draws it; gpu_run runs a compute shader";
+    }
+    return p;
+}
+
+// buffer k of compute shader cs (its k-th buffer declaration, from 0, up
+// to 15) is ib, for the runs after: gpu_run_bound, gpu_dispatch, and the
+// buffers gpu_run is not given (it sets 0 .. 3)
+fn gpu_set_buffer(cs: i64, k: i64, ib: i64) -> i64 {
+    var p: i64 = gpu_cs(cs);
+    if p < 0 { return 0; }
+    if k < 0 || k >= shader_buffers(list_get(gp_shader, p)) {
+        fail "the shader has no buffer of this number" hint "from 0 to its buffer declarations minus one";
+    }
+    if gpu_ib(ib, 0) == 0 { return 0; }
+    gp_bind[p * GPU_CS_BUFFERS + k] = ib;
+    return 1;
+}
+
+// texture k (0 .. 3) of compute shader cs, for the runs after; 0: white
+fn gpu_set_texture(cs: i64, k: i64, tex: i64) -> i64 {
+    var p: i64 = gpu_cs(cs);
+    if p < 0 { return 0; }
+    if k < 0 || k > 3 {
+        fail "a compute shader reads textures 0 to 3" hint "its texture declarations, in their order";
+    }
+    if tex < 0 || tex > list_len(gt_w) {
+        fail "no such texture" hint "what gpu_texture or gpu_target_texture gave, 0 for none";
+    }
+    gp_btex[p * 4 + k] = tex;
+    return 1;
+}
+
 // count runs of compute shader cs, each on its item of the buffers b0 ..
-// b3 (the shader's buffers, in their order; 0 for those it has not). The
-// card is done when this returns (on the web: before the next frame).
+// b3 (the shader's buffers, in their order; 0 for those it has not, or
+// for those set with gpu_set_buffer). count goes up to 4294967295. The
+// card is done when this returns (on the web: before the next frame);
+// inside a batch, at gpu_batch_end.
 fn gpu_run(cs: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64) -> i64 {
     return gpu_run_textures(cs, count, b0, b1, b2, b3, 0, 0, 0, 0);
 }
@@ -2493,66 +3175,530 @@ fn gpu_run(cs: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64) -> i64 {
 // declarations, in their order; 0 for those it has not): sample_level and
 // load read them, a target's colours and depth among them
 fn gpu_run_textures(cs: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
-    var p: i64 = gpu_prog(cs);
-    if list_get(gp_cs, p - 1) == 0 {
-        fail "this shader draws" hint "gpu_draw draws it; gpu_run runs a compute shader";
-    }
-    gpu_outside_frame();
-    var sh: i64 = list_get(gp_shader, p - 1);
+    var p: i64 = gpu_cs(cs);
+    if p < 0 { return 0; }
+    var sh: i64 = list_get(gp_shader, p);
     var nb: i64 = shader_buffers(sh);
-    if count < 0 || count > 16777216 {
-        fail "a run is for 0 to 16M items" hint "count is how many";
-    }
     var bufs: [i64; 4];
     bufs[0] = b0; bufs[1] = b1; bufs[2] = b2; bufs[3] = b3;
     var k: i64 = 0;
     while k < 4 {
-        if k < nb {
-            if bufs[k] == 0 {
-                fail "the shader has more buffers than were given" hint "one instance buffer for each of its buffer declarations";
-            }
-            var b: i64 = gpu_inst_check(bufs[k]);
-            if list_get(gi_floats, b) != sh_item_floats(shader_buffer_type(sh, k)) {
-                fail "a buffer's floats an item are not what the shader declares" hint "1 for a float or a uint, 2 a vec2, 4 a vec4";
-            }
-            // its items, for the shader: an index past the last is taken as
-            // the last
-            var lname: text = text_new();
-            text_add(lname, "len");
-            text_add_int(lname, k);
-            text_add(lname, "_");
-            var lo: i64 = (p - 1) * GPU_MAX_UNIFORM + shader_uniform_offset(sh, lname);
-            raw { poke32(&gp_ublock[0] + lo, list_get(gi_cap, b)); }
-            bufs[k] = b;
-        } else {
-            if bufs[k] != 0 {
+        if bufs[k] != 0 {
+            if k >= nb {
                 fail "more buffers were given than the shader has" hint "0 for those after its last";
             }
-            bufs[k] = 0 - 1;
+            if gpu_ib(bufs[k], 0) == 0 { return 0; }
+            gp_bind[p * GPU_CS_BUFFERS + k] = bufs[k];
         }
         k = k + 1;
     }
-    gpu_run_tex[0] = t0;
-    gpu_run_tex[1] = t1;
-    gpu_run_tex[2] = t2;
-    gpu_run_tex[3] = t3;
+    var ts: [i64; 4];
+    ts[0] = t0; ts[1] = t1; ts[2] = t2; ts[3] = t3;
     k = 0;
     while k < 4 {
-        var tk: i64 = gpu_run_tex[k];
-        if tk < 0 || tk > list_len(gt_w) {
+        if ts[k] < 0 || ts[k] > list_len(gt_w) {
             fail "no such texture" hint "what gpu_texture or gpu_target_texture gave, 0 for none";
+        }
+        if ts[k] != 0 {
+            gp_btex[p * 4 + k] = ts[k];
         }
         k = k + 1;
     }
-    if count == 0 { return 1; }
-    // count, in the uniforms of its own the shader has
-    var off: i64 = (p - 1) * GPU_MAX_UNIFORM + shader_uniform_offset(sh, "count");
+    return gpu_run_bound(cs, count);
+}
+
+// count runs of cs on the buffers and textures set with gpu_set_buffer and
+// gpu_set_texture (or by the gpu_run before)
+fn gpu_run_bound(cs: i64, count: i64) -> i64 {
+    var p: i64 = gpu_cs(cs);
+    if p < 0 { return 0; }
+    if count < 0 || count > 4294967295 {
+        fail "a run is for 0 to 4294967295 items" hint "count is how many";
+    }
+    if count == 0 {
+        if gpu_cs_ready(p, 0) == 0 { return 0; }
+        return 1;
+    }
+    var ws: i64 = shader_workgroup_runs(list_get(gp_shader, p));
+    var groups: i64 = (count + ws - 1) / ws;
+    // past 65535 workgroups in x, the rest in rows of y
+    var gx: i64 = groups;
+    var gy: i64 = 1;
+    if groups > 65535 {
+        gx = 65535;
+        gy = (groups + 65534) / 65535;
+    }
+    return gpu_cs_go(p, count, gx, gy, 1);
+}
+
+// gx x gy x gz workgroups of cs, each of the runs its compute(x, y, z)
+// says: a grid of them (a matrix in tiles of 16 x 16). item_count and
+// count are every run's; gid_x, gid_y say which run a run is.
+fn gpu_dispatch(cs: i64, gx: i64, gy: i64, gz: i64) -> i64 {
+    var p: i64 = gpu_cs(cs);
+    if p < 0 { return 0; }
+    if gx < 0 || gy < 0 || gz < 0 || gx > 65535 || gy > 65535 || gz > 65535 {
+        fail "a dispatch has 0 to 65535 workgroups each way" hint "split it in more dispatches";
+    }
+    var n: i64 = gx * gy * gz * shader_workgroup_runs(list_get(gp_shader, p));
+    if n > 4294967295 { n = 4294967295; }
+    if n == 0 { return gpu_cs_ready(p, 0); }
+    return gpu_cs_go(p, n, gx, gy, gz);
+}
+
+// every buffer of the shader set, of the size it declares: each one's
+// length, count and item_count in the uniforms of its own
+fn gpu_cs_ready(p: i64, count: i64) -> i64 {
+    if gpu_frame_check() == 0 { return 0; }
+    var sh: i64 = list_get(gp_shader, p);
+    var nb: i64 = shader_buffers(sh);
+    var k: i64 = 0;
+    while k < nb {
+        var ib: i64 = gp_bind[p * GPU_CS_BUFFERS + k];
+        if ib == 0 {
+            fail "a buffer of the shader was not given" hint "one buffer for each of its buffer declarations: gpu_run or gpu_set_buffer";
+        }
+        if gpu_ib(ib, 0) == 0 { return 0; }
+        var b: i64 = ib - 1;
+        if list_get(gi_floats, b) != sh_item_floats(shader_buffer_type(sh, k)) {
+            fail "a buffer's floats an item are not what the shader declares" hint "1 for a float or a uint, 2 a vec2, 4 a vec4";
+        }
+        var bytes: i64 = list_get(gi_cap, b) * list_get(gi_floats, b) * 4;
+        if gpu_kind == 1 && bytes > vk_max_sbr {
+            var m: text = "this card lets a shader see ";
+            text_add_int(m, vk_max_sbr);
+            text_add(m, " bytes of a buffer");
+            say(m);
+            fail "a buffer is larger than the card lets a shader see" hint "the line above says how much; split it in more buffers";
+        }
+        // its items, for the shader: an index past the last is taken as
+        // the last
+        var lname: text = text_new();
+        text_add(lname, "len");
+        text_add_int(lname, k);
+        text_add(lname, "_");
+        var lo: i64 = p * GPU_MAX_UNIFORM + shader_uniform_offset(sh, lname);
+        raw { poke32(&gp_ublock[0] + lo, list_get(gi_cap, b)); }
+        if gpu_kind == 3 { wg_inst_sync(b); }
+        k = k + 1;
+    }
+    var nt: i64 = shader_textures(sh);
+    k = 0;
+    while k < nt {
+        var tk: i64 = gp_btex[p * 4 + k];
+        if tk > 0 && list_get(gt_w, tk - 1) == 0 {
+            fail "a texture of this run was freed" hint "gpu_texture makes another";
+        }
+        k = k + 1;
+    }
+    // count (a float) and item_count (a uint), in the uniforms of its own
+    var off: i64 = p * GPU_MAX_UNIFORM + shader_uniform_offset(sh, "count");
     var c: [f32; 1];
     c[0] = count as f64;
     raw { poke32(&gp_ublock[0] + off, peek32(&c)); }
-    if gpu_kind == 1 { return vk_run(p - 1, count, bufs[0], bufs[1], bufs[2], bufs[3]); }
-    if gpu_kind == 3 { return wg_run(p - 1, count, bufs[0], bufs[1], bufs[2], bufs[3]); }
-    return mt_run(p - 1, count, bufs[0], bufs[1], bufs[2], bufs[3]);
+    off = p * GPU_MAX_UNIFORM + shader_uniform_offset(sh, "item_count");
+    raw { poke32(&gp_ublock[0] + off, count); }
+    return 1;
+}
+
+// the dispatch: alone, to its end; in a batch, recorded
+fn gpu_cs_go(p: i64, count: i64, gx: i64, gy: i64, gz: i64) -> i64 {
+    if gpu_cs_ready(p, count) == 0 { return 0; }
+    if gpu_in_batch == 1 && gpu_batch_n >= GPU_MAX_BATCH {
+        fail "a batch holds 1024 dispatches" hint "gpu_batch_end, then another batch";
+    }
+    if gpu_kind == 1 {
+        if gpu_in_batch == 0 {
+            if vk_batch_begin() == 0 { return 0; }
+            gpu_batch_n = 0;
+        }
+        if vk_dispatch(p, gx, gy, gz) == 0 { return 0; }
+        gpu_batch_n = gpu_batch_n + 1;
+        if gpu_in_batch == 0 { return vk_batch_end(); }
+        return 1;
+    }
+    gpu_batch_n = gpu_batch_n + 1;
+    if gpu_kind == 3 { return wg_run(p, gx, gy, gz); }
+    return mt_run(p, gx, gy, gz);
+}
+
+// ------------------------------------------------------------ batches ---
+// gpu_batch_begin(); gpu_run ... gpu_dispatch ... gpu_buffer_copy ...
+// gpu_batch_end(): the card is handed every step at once and waited for
+// once. Each dispatch keeps the uniforms it had when it was asked for; each
+// step sees what the steps before it wrote. Between begin and end the
+// program does not read or write buffers (gpu_buffer_read, put, get).
+fn gpu_batch_begin() -> i64 {
+    if gpu_on == 0 {
+        fail "the GPU is not open" hint "gpu_open first";
+    }
+    if gpu_frame_check() == 0 { return 0; }
+    if gpu_in_batch == 1 {
+        fail "a batch is begun already" hint "gpu_batch_end first";
+    }
+    gpu_batch_n = 0;
+    if gpu_kind == 1 {
+        if vk_batch_begin() == 0 { return 0; }
+    } else if gpu_kind == 3 {
+        raw { syscall(1228); }
+    } else {
+        mt_batch_cb = mt_new_cb();
+    }
+    gpu_in_batch = 1;
+    return 1;
+}
+
+// the batch handed to the card, and waited for: the number of dispatches
+fn gpu_batch_end() -> i64 {
+    if gpu_in_batch == 0 {
+        fail "no batch is begun" hint "gpu_batch_begin first";
+    }
+    gpu_in_batch = 0;
+    if gpu_kind == 1 {
+        if vk_batch_end() == 0 { return 0; }
+    } else if gpu_kind == 3 {
+        raw { syscall(1229); }
+    } else {
+        oc0(mt_batch_cb, "commit");
+        oc0(mt_batch_cb, "waitUntilCompleted");
+        mt_batch_cb = 0;
+    }
+    return gpu_batch_n;
+}
+
+// ------------------------------------------------ buffers on the card ---
+// A buffer of max items, floats_per_item floats each (1 to 64), in the
+// card's own memory: the fastest for compute shaders, never mapped. It is
+// a buffer of gpu_run like an instance buffer; the program writes and reads
+// it with gpu_buffer_write / gpu_buffer_read, in blocks. Up to 2^30 floats
+// (4 GB), as much as the card has; gpu_max_buffer_bytes() says how much one
+// shader can see of one.
+fn gpu_buffer(max: i64, floats_per_item: i64) -> i64 {
+    return gpu_buf_make(max, floats_per_item, 1);
+}
+
+// an instance buffer (dev 0: memory the program and the card share) or a
+// buffer in the card's memory (dev 1)
+fn gpu_buf_make(max: i64, floats_per_instance: i64, dev: i64) -> i64 {
+    if gpu_on == 0 {
+        fail "the GPU is not open" hint "gpu_open first";
+    }
+    if gpu_outside_frame() == 0 { return 0; }
+    var most: i64 = 268435456;
+    if dev == 1 { most = 1073741824; }
+    if max < 1 || floats_per_instance < 1 || floats_per_instance > 64 || max * floats_per_instance > most {
+        if dev == 1 {
+            fail "a buffer of this size cannot be made" hint "1 to 64 floats an item, 2^30 floats (4 GB) at most";
+        }
+        fail "an instance buffer of this size cannot be made" hint "1 to 64 floats an instance, 2^28 floats (1 GB) at most; gpu_buffer for more";
+    }
+    var bytes: i64 = max * floats_per_instance * 4;
+    var buf: i64 = 0;
+    var mem: i64 = 0;
+    var map: i64 = 0;
+    if gpu_kind == 1 {
+        vk_sn = 0;
+        // vertex inputs, storage, indices, indirect counts, copies
+        if dev == 1 {
+            if vk_buffer(bytes, 128 | 32 | 64 | 256 | 1 | 2, 1) == 0 { return 0; }
+        } else {
+            if vk_buffer(bytes, 128 | 32 | 64 | 256 | 1 | 2, 6) == 0 { return 0; }
+        }
+        buf = vk_out[2];
+        mem = vk_out[3];
+        if dev == 0 {
+            map = vk_map(mem);
+            if map == 0 { return 0; }
+            hp_zero(map, bytes);
+        } else {
+            // zeroed through the stage, as the shared ones are
+            if gpu_buf_zero(buf, bytes) == 0 { return 0; }
+        }
+    } else if gpu_kind == 3 {
+        // the web: the browser keeps the buffer; an instance buffer keeps
+        // a copy here too, sent as it is written
+        if dev == 0 {
+            map = hp_alloc(bytes + 8);
+            if map == 0 { return 0; }
+            hp_zero(map, bytes);
+        }
+        raw { buf = syscall(1208, bytes); }
+        if buf <= 0 {
+            fail "the browser refused the buffer" hint "its console says why";
+        }
+    } else {
+        // Metal: shared memory, the card's own on Apple chips
+        buf = mt_buffer_new(bytes);
+        if buf == 0 {
+            fail "Metal refused the buffer" hint "a smaller one";
+        }
+        map = oc0(buf, "contents");
+        if map == 0 { return 0; }
+        hp_zero(map, bytes);
+    }
+    list_add(gi_buf, buf);
+    list_add(gi_mem, mem);
+    list_add(gi_map, map);
+    list_add(gi_cap, max);
+    list_add(gi_floats, floats_per_instance);
+    list_add(gi_hi, 0);
+    list_add(gi_dirty, 0);
+    list_add(gi_lo, 0);
+    list_add(gi_dev, dev);
+    return list_len(gi_buf);
+}
+
+// a buffer of the card's memory set to zeros: a zeroed stage copied over it
+fn gpu_buf_zero(buf: i64, bytes: i64) -> i64 {
+    var done: i64 = 0;
+    var part: i64 = bytes;
+    if part > GPU_STAGE { part = GPU_STAGE; }
+    if vk_stage_for(part) == 0 { return 0; }
+    hp_zero(vk_stage_map, part);
+    while done < bytes {
+        part = bytes - done;
+        if part > GPU_STAGE { part = GPU_STAGE; }
+        if vk_once_begin() == 0 { return 0; }
+        vk_sn = 0;
+        vk_copy_cmd(vk_stage, 0, buf, done, part);
+        if vk_once_end() == 0 { return 0; }
+        done = done + part;
+    }
+    return 1;
+}
+
+fn gpu_buffer_free(ib: i64) -> i64 {
+    return gpu_instances_free(ib);
+}
+
+// the bytes of a buffer one shader can see on this card (Vulkan; on Metal
+// and the web, 0: what the system lets)
+fn gpu_max_buffer_bytes() -> i64 {
+    if gpu_kind == 1 { return vk_max_sbr; }
+    return 0;
+}
+
+// a buffer and a run of its floats, checked: ib again, 0 after a fail
+fn gpu_buf_span(ib: i64, first: i64, n: i64) -> i64 {
+    if gpu_ib(ib, 1) == 0 { return 0; }
+    var b: i64 = ib - 1;
+    if first < 0 || n < 0 || first + n > list_get(gi_cap, b) * list_get(gi_floats, b) {
+        fail "outside the buffer" hint "from float 0 to its items times its floats an item";
+    }
+    return ib;
+}
+
+// n floats (4 bytes each: an [f32] or a [u32] array's) from address p into
+// buffer ib, from its float first on
+fn gpu_buffer_write_at(ib: i64, first: i64, p: i64, n: i64) -> i64 {
+    if gpu_buf_span(ib, first, n) == 0 { return 0; }
+    var b: i64 = ib - 1;
+    if n == 0 { return 1; }
+    var map: i64 = list_get(gi_map, b);
+    if map != 0 {
+        raw { hp_copy(map + first * 4, p, n * 4); }
+        if gpu_kind == 3 {
+            var nf: i64 = list_get(gi_floats, b);
+            gpu_inst_wrote(b, first / nf, (first + n + nf - 1) / nf);
+        }
+        return 1;
+    }
+    if gpu_kind == 3 {
+        raw { syscall(1209, list_get(gi_buf, b), p, n * 4, first * 4); }
+        return 1;
+    }
+    return vk_stage_move(list_get(gi_buf, b), first * 4, p, n * 4, 0);
+}
+
+fn gpu_buffer_write(ib: i64, p: i64, n: i64) -> i64 {
+    return gpu_buffer_write_at(ib, 0, p, n);
+}
+
+// n floats of buffer ib, from its float first on, into address p. On the
+// web the browser keeps the buffers: they are not read back.
+fn gpu_buffer_read_at(ib: i64, first: i64, p: i64, n: i64) -> i64 {
+    if gpu_buf_span(ib, first, n) == 0 { return 0; }
+    var b: i64 = ib - 1;
+    if gpu_kind == 3 {
+        fail "on the web a buffer is read by the card only" hint "draw it, or read it on Vulkan or Metal";
+    }
+    if n == 0 { return 1; }
+    var map: i64 = list_get(gi_map, b);
+    if map != 0 {
+        raw { hp_copy(p, map + first * 4, n * 4); }
+        return 1;
+    }
+    return vk_stage_move(list_get(gi_buf, b), first * 4, p, n * 4, 1);
+}
+
+fn gpu_buffer_read(ib: i64, p: i64, n: i64) -> i64 {
+    return gpu_buffer_read_at(ib, 0, p, n);
+}
+
+// n reals of a slice<f32> (std_arena), from its element from on, into
+// buffer ib from its float first; and back
+fn gpu_buffer_write_slice(ib: i64, first: i64, s: i64, from: i64, n: i64) -> i64 {
+    var p: i64 = ar_f32_span(s, from, n);
+    if failed() {
+        fail "outside the slice" hint "from + n up to slice_len";
+    }
+    return gpu_buffer_write_at(ib, first, p, n);
+}
+
+fn gpu_buffer_read_slice(ib: i64, first: i64, s: i64, from: i64, n: i64) -> i64 {
+    var p: i64 = ar_f32_span(s, from, n);
+    if failed() {
+        fail "outside the slice" hint "from + n up to slice_len";
+    }
+    return gpu_buffer_read_at(ib, first, p, n);
+}
+
+// ------------------------------------------------------------- halves ---
+// 16-bit floats, two in each uint of a buffer: half the memory and half
+// the traffic of floats. A shader reads them with unpack_half2(b[i]) (a
+// vec2) and writes them with pack_half2(v). The program moves them from
+// and into f32 arrays: n reals at address p, rounded to the nearest half,
+// into buffer ib from its half first on (first even: a uint's first half).
+var gpu_hbuf: [u32; 65536];
+
+fn gpu_buffer_write_half(ib: i64, first: i64, p: i64, n: i64) -> i64 {
+    if first < 0 || (first & 1) == 1 || n < 0 {
+        fail "halves are written from an even half" hint "first is 0, 2, 4 ..: the first half of a uint";
+    }
+    var done: i64 = 0;
+    while done < n {
+        var part: i64 = n - done;
+        if part > 131072 { part = 131072; }
+        var i: i64 = 0;
+        raw {
+            while i < part {
+                var lo: i64 = gpu_half_of(peek32(p + (done + i) * 4) & 4294967295);
+                var hi: i64 = 0;
+                if i + 1 < part {
+                    hi = gpu_half_of(peek32(p + (done + i + 1) * 4) & 4294967295);
+                }
+                poke32(&gpu_hbuf[0] + (i / 2) * 4, lo | (hi << 16));
+                i = i + 2;
+            }
+        }
+        var hb: i64 = 0;
+        raw { hb = &gpu_hbuf[0]; }
+        if gpu_buffer_write_at(ib, (first + done) / 2, hb, (part + 1) / 2) == 0 { return 0; }
+        done = done + part;
+    }
+    return 1;
+}
+
+// n halves of buffer ib, from its half first on (even), into n f32 at p
+fn gpu_buffer_read_half(ib: i64, first: i64, p: i64, n: i64) -> i64 {
+    if first < 0 || (first & 1) == 1 || n < 0 {
+        fail "halves are read from an even half" hint "first is 0, 2, 4 ..: the first half of a uint";
+    }
+    var done: i64 = 0;
+    while done < n {
+        var part: i64 = n - done;
+        if part > 131072 { part = 131072; }
+        var hb: i64 = 0;
+        raw { hb = &gpu_hbuf[0]; }
+        if gpu_buffer_read_at(ib, (first + done) / 2, hb, (part + 1) / 2) == 0 { return 0; }
+        var i: i64 = 0;
+        raw {
+            while i < part {
+                var w: i64 = peek32(&gpu_hbuf[0] + (i / 2) * 4) & 4294967295;
+                if (i & 1) == 1 { w = w >> 16; }
+                poke32(p + (done + i) * 4, gpu_float_of_half(w & 65535));
+                i = i + 1;
+            }
+        }
+        done = done + part;
+    }
+    return 1;
+}
+
+// the bits of an f32 as a half's, rounded to the nearest (ties to even)
+fn gpu_half_of(b: i64) -> i64 {
+    var sign: i64 = (b >> 16) & 32768;
+    var e: i64 = (b >> 23) & 255;
+    var m: i64 = b & 8388607;
+    if e == 255 {
+        if m != 0 { return sign | 31744 | 512; }
+        return sign | 31744;
+    }
+    var e2: i64 = e - 112;
+    if e2 >= 31 { return sign | 31744; }
+    if e2 <= 0 {
+        if e2 < -10 { return sign; }
+        m = m | 8388608;
+        var sh: i64 = 14 - e2;
+        var h: i64 = m >> sh;
+        var rem: i64 = m & ((1 << sh) - 1);
+        var half: i64 = 1 << (sh - 1);
+        if rem > half || (rem == half && (h & 1) == 1) { h = h + 1; }
+        return sign | h;
+    }
+    var hn: i64 = (e2 << 10) | (m >> 13);
+    var r: i64 = m & 8191;
+    if r > 4096 || (r == 4096 && (hn & 1) == 1) { hn = hn + 1; }
+    return sign | hn;
+}
+
+// a half's bits as an f32's
+fn gpu_float_of_half(h: i64) -> i64 {
+    var sign: i64 = (h & 32768) << 16;
+    var e: i64 = (h >> 10) & 31;
+    var m: i64 = h & 1023;
+    if e == 0 {
+        if m == 0 { return sign; }
+        e = 1;
+        while (m & 1024) == 0 {
+            m = m << 1;
+            e = e - 1;
+        }
+        m = m & 1023;
+        return sign | ((e + 112) << 23) | (m << 13);
+    }
+    if e == 31 { return sign | 2139095040 | (m << 13); }
+    return sign | ((e + 112) << 23) | (m << 13);
+}
+
+// n floats of buffer src, from its float sfirst, copied by the card into
+// buffer dst from its float dfirst (any two buffers, of either memory). In
+// a batch it is a step of it.
+fn gpu_buffer_copy(dst: i64, dfirst: i64, src: i64, sfirst: i64, n: i64) -> i64 {
+    if gpu_frame_check() == 0 { return 0; }
+    if gpu_ib(dst, 0) == 0 || gpu_ib(src, 0) == 0 { return 0; }
+    var d: i64 = dst - 1;
+    var sb: i64 = src - 1;
+    if dfirst < 0 || sfirst < 0 || n < 0 || dfirst + n > list_get(gi_cap, d) * list_get(gi_floats, d) || sfirst + n > list_get(gi_cap, sb) * list_get(gi_floats, sb) {
+        fail "outside a buffer" hint "from float 0 to its items times its floats an item";
+    }
+    if n == 0 { return 1; }
+    if gpu_kind == 1 {
+        vk_sn = 0;
+        if gpu_in_batch == 1 {
+            return vk_copy_cmd(list_get(gi_buf, sb), sfirst * 4, list_get(gi_buf, d), dfirst * 4, n * 4);
+        }
+        if vk_once_begin() == 0 { return 0; }
+        vk_sn = 0;
+        vk_copy_cmd(list_get(gi_buf, sb), sfirst * 4, list_get(gi_buf, d), dfirst * 4, n * 4);
+        return vk_once_end();
+    }
+    if gpu_kind == 3 {
+        wg_inst_sync(sb);
+        wg_inst_sync(d);
+        raw { syscall(1230, list_get(gi_buf, d), dfirst * 4, list_get(gi_buf, sb), sfirst * 4, n * 4); }
+        return 1;
+    }
+    var cb: i64 = mt_batch_cb;
+    if cb == 0 { cb = mt_new_cb(); }
+    var be: i64 = oc0(cb, "blitCommandEncoder");
+    oc5(be, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", list_get(gi_buf, sb), sfirst * 4, list_get(gi_buf, d), dfirst * 4, n * 4);
+    oc0(be, "endEncoding");
+    if mt_batch_cb == 0 {
+        oc0(cb, "commit");
+        oc0(cb, "waitUntilCompleted");
+    }
+    return 1;
 }
 
 // count instances of mesh, each with its values from buffer ib
@@ -2675,10 +3821,8 @@ fn gpu_target(w: i64, h: i64) -> i64 {
 // color, color1 .. A shader draws into it when it writes as many colours
 // and was made with gpu_hdr as the target's hdr.
 fn gpu_target_ex(w: i64, h: i64, colors: i64, hdr: i64) -> i64 {
-    if gpu_on == 0 {
-        fail "the GPU is not open" hint "gpu_open first";
-    }
-    gpu_outside_frame();
+    if gpu_draws_ok() == 0 { return 0; }
+    if gpu_outside_frame() == 0 { return 0; }
     if w <= 0 || h <= 0 || w * h > 4194304 {
         fail "a target of this size cannot be made" hint "from 1 x 1 to 2048 x 2048";
     }
@@ -2757,9 +3901,7 @@ fn gpu_target_depth(t: i64) -> i64 {
 
 // the frame's draws go into the target, cleared to clear, until gpu_end_target
 fn gpu_begin_target(t: i64, clear: Vec4) -> i64 {
-    if gpu_on == 0 {
-        fail "the GPU is not open" hint "gpu_open first";
-    }
+    if gpu_draws_ok() == 0 { return 0; }
     if gpu_in_frame == 1 {
         fail "a frame is begun" hint "gpu_end it first, then draw the target";
     }
@@ -2942,7 +4084,7 @@ fn wg_program(sh: i64, usize: i64, kind: i64) -> i64 {
         off = off - sh_comps(shader_input_type(sh, i)) * 4;
         i = i + 1;
     }
-    var flags: i64 = gpu_cull_on | (gpu_depth_on << 1) | (gpu_blend_on << 2) | (ninst << 8) | (kind << 16);
+    var flags: i64 = gpu_cull_on | (gpu_depth_on << 1) | (gpu_blend_on << 2) | (gpu_wire_on << 4) | (ninst << 8) | (kind << 16);
     var r: i64 = 0;
     raw { r = syscall(1201, text_cstr(src), text_len(src), &fmts, nin, usize, flags); }
     if r <= 0 {
@@ -3003,7 +4145,7 @@ fn wg_begin_target(i: i64, clear: Vec4) -> i64 {
 // depth the one after them
 fn wg_target_make(w: i64, h: i64, kind: i64) -> i64 {
     var r: i64 = 0;
-    raw { r = syscall(1211, w, h, kind); }
+    raw { r = syscall(1221, w, h, kind); }
     if r <= 0 {
         fail "the browser refused the target" hint "its console says why";
     }
@@ -3018,11 +4160,15 @@ fn wg_target_make(w: i64, h: i64, kind: i64) -> i64 {
 }
 
 fn wg_draw(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
-    // the four textures, then the instances: their buffer (0 none), how
-    // many; for an indirect draw the indices' buffer (0 the mesh's) and the
-    // counts' (0 for a plain draw)
-    var tex: [i64; 8];
-    tex[0] = t0; tex[1] = t1; tex[2] = t2; tex[3] = t3;
+    // the first four textures, then the instances: their buffer (0 none),
+    // how many; for an indirect draw the indices' buffer (0 the mesh's) and
+    // the counts' (0 for a plain draw); then textures 4 to 7
+    var tex: [i64; 12];
+    tex[0] = gpu_dtex[0]; tex[1] = gpu_dtex[1]; tex[2] = gpu_dtex[2]; tex[3] = gpu_dtex[3];
+    tex[8] = list_get(gt_view, gpu_dtex[4] - 1);
+    tex[9] = list_get(gt_view, gpu_dtex[5] - 1);
+    tex[10] = list_get(gt_view, gpu_dtex[6] - 1);
+    tex[11] = list_get(gt_view, gpu_dtex[7] - 1);
     tex[4] = 0;
     tex[5] = 0;
     tex[6] = 0;
@@ -3043,7 +4189,6 @@ fn wg_draw(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
     }
     var k: i64 = 0;
     while k < 4 {
-        if tex[k] <= 0 || tex[k] > list_len(gt_view) { tex[k] = gpu_white; }
         tex[k] = list_get(gt_view, tex[k] - 1);
         k = k + 1;
     }
@@ -3063,32 +4208,39 @@ fn wg_end() -> i64 {
 fn wg_compute_program(sh: i64) -> i64 {
     var src: text = shader_wgsl(sh);
     var r: i64 = 0;
-    raw { r = syscall(1212, text_cstr(src), text_len(src), shader_buffers(sh) | (shader_textures(sh) << 8)); }
+    raw { r = syscall(1222, text_cstr(src), text_len(src), shader_buffers(sh) | (shader_textures(sh) << 8)); }
     if r <= 0 {
         fail "the browser refused the compute shader" hint "its console says why";
     }
     return r;
 }
 
-fn wg_run(prog: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64) -> i64 {
-    // the buffers, then the textures (white where none)
-    var ids: [i64; 8];
-    var bs: [i64; 4];
-    bs[0] = b0; bs[1] = b1; bs[2] = b2; bs[3] = b3;
+// a dispatch: the shader's buffers, its textures (white where none) and
+// the workgroups, in one block the page reads: 16 buffers, 4 textures, x y z
+fn wg_run(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
+    var ids: [i64; 24];
+    var sh: i64 = list_get(gp_shader, prog);
+    var nb: i64 = shader_buffers(sh);
     var k: i64 = 0;
-    while k < 4 {
+    while k < GPU_CS_BUFFERS {
         ids[k] = 0;
-        if bs[k] >= 0 {
-            wg_inst_sync(bs[k]);
-            ids[k] = list_get(gi_buf, bs[k]);
+        if k < nb {
+            ids[k] = list_get(gi_buf, gp_bind[prog * GPU_CS_BUFFERS + k] - 1);
         }
-        var t: i64 = gpu_run_tex[k];
-        if t <= 0 || t > list_len(gt_view) { t = gpu_white; }
-        ids[4 + k] = list_get(gt_view, t - 1);
         k = k + 1;
     }
+    k = 0;
+    while k < 4 {
+        var t: i64 = gp_btex[prog * 4 + k];
+        if t <= 0 || t > list_len(gt_view) { t = gpu_white; }
+        ids[GPU_CS_BUFFERS + k] = list_get(gt_view, t - 1);
+        k = k + 1;
+    }
+    ids[20] = gx;
+    ids[21] = gy;
+    ids[22] = gz;
     var size: i64 = list_get(gp_usize, prog);
-    raw { vk_res = syscall(1213, list_get(gp_pipe, prog), count, &gp_ublock[0] + prog * GPU_MAX_UNIFORM, size, &ids); }
+    raw { vk_res = syscall(1223, list_get(gp_pipe, prog), gx, &gp_ublock[0] + prog * GPU_MAX_UNIFORM, size, &ids); }
     return 1;
 }
 
@@ -3191,6 +4343,10 @@ fn mt_at(o: i64, name: i64, k: i64) -> i64 {
 }
 
 // a buffer of bytes the CPU and the card share (instances)
+fn mt_new_cb() -> i64 {
+    return oc0(mt_queue, "commandBuffer");
+}
+
 fn mt_buffer_new(bytes: i64) -> i64 {
     return oc2(mt_dev, "newBufferWithLength:options:", bytes, 0);
 }
@@ -3346,7 +4502,7 @@ fn mt_program(sh: i64, usize: i64, kind: i64) -> i64 {
         fail "Metal refused the pipeline" hint "the shader's inputs and the mesh must match";
     }
     list_add(mt_pipe, ps);
-    list_add(mt_flags, gpu_cull_on | (gpu_depth_on << 1));
+    list_add(mt_flags, gpu_cull_on | (gpu_depth_on << 1) | (gpu_wire_on << 2));
     list_add(gp_pipe, ps);
     list_add(gp_set, 0);
     list_add(gp_stride, off);
@@ -3371,19 +4527,25 @@ fn mt_texture(src: i64, w: i64, h: i64) -> i64 {
     if t == 0 {
         fail "Metal refused the picture" hint "at most 16384 pixels a side";
     }
+    mt_texture_fill(t, src, w, h);
+    list_add(gt_img, t);
+    list_add(gt_mem, 0);
+    list_add(gt_view, t);
+    return 1;
+}
+
+// the pixels at src into texture t, and its smaller levels made from them
+// by the card, as Vulkan's blits do
+fn mt_texture_fill(t: i64, src: i64, w: i64, h: i64) -> i64 {
     mt_region[0] = 0; mt_region[1] = 0; mt_region[2] = 0;
     mt_region[3] = w; mt_region[4] = h; mt_region[5] = 1;
     raw { oc4(t, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", &mt_region, 0, src, w * 4); }
-    // the smaller levels made from it by the card, as Vulkan's blits do
     var cb: i64 = oc0(mt_queue, "commandBuffer");
     var bl: i64 = oc0(cb, "blitCommandEncoder");
     oc1(bl, "generateMipmapsForTexture:", t);
     oc0(bl, "endEncoding");
     oc0(cb, "commit");
     oc0(cb, "waitUntilCompleted");
-    list_add(gt_img, t);
-    list_add(gt_mem, 0);
-    list_add(gt_view, t);
     return 1;
 }
 
@@ -3439,13 +4601,12 @@ fn mt_draw(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
         oc3(mt_enc, "setVertexBytes:length:atIndex:", u, size, 1);
         oc3(mt_enc, "setFragmentBytes:length:atIndex:", u, size, 1);
     }
+    // triangles, or lines for a shader made after gpu_wire(1)
+    var prim: i64 = 3;
+    if (flags & 4) == 4 { prim = 1; }
     var k: i64 = 0;
-    while k < 4 {
-        var t: i64 = t0;
-        if k == 1 { t = t1; }
-        if k == 2 { t = t2; }
-        if k == 3 { t = t3; }
-        if t <= 0 || t > list_len(gt_view) { t = gpu_white; }
+    while k < 8 {
+        var t: i64 = gpu_dtex[k];
         oc2(mt_enc, "setFragmentTexture:atIndex:", list_get(gt_view, t - 1), k);
         oc2(mt_enc, "setFragmentSamplerState:atIndex:", mt_sampler, k);
         oc2(mt_enc, "setVertexTexture:atIndex:", list_get(gt_view, t - 1), k);
@@ -3460,17 +4621,17 @@ fn mt_draw(prog: i64, mesh: i64, t0: i64, t1: i64, t2: i64, t3: i64) -> i64 {
         var ibuf: i64 = list_get(gm_ibuf, mesh);
         if gpu_ind_buf > 0 { ibuf = list_get(gi_buf, gpu_ind_buf - 1); }
         oc6(mt_enc, "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",
-            3, 1, ibuf, 0, list_get(gi_buf, gpu_args_buf - 1), 0);
+            prim, 1, ibuf, 0, list_get(gi_buf, gpu_args_buf - 1), 0);
         return 1;
     }
     if gpu_inst_buf > 0 {
         oc3(mt_enc, "setVertexBuffer:offset:atIndex:", list_get(gi_buf, gpu_inst_buf - 1), 0, 2);
         oc6(mt_enc, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:",
-            3, list_get(gm_count, mesh), 1, list_get(gm_ibuf, mesh), 0, gpu_inst_count);
+            prim, list_get(gm_count, mesh), 1, list_get(gm_ibuf, mesh), 0, gpu_inst_count);
         return 1;
     }
     oc5(mt_enc, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:",
-        3, list_get(gm_count, mesh), 1, list_get(gm_ibuf, mesh), 0);
+        prim, list_get(gm_count, mesh), 1, list_get(gm_ibuf, mesh), 0);
     return 1;
 }
 
@@ -3582,36 +4743,44 @@ fn mt_compute_program(sh: i64) -> i64 {
     return ps;
 }
 
-// the run, to its end. MTLSize is three words: past 16 bytes, ARM64 hands
-// a struct over by its address.
-fn mt_run(prog: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64) -> i64 {
-    var cb: i64 = oc0(mt_queue, "commandBuffer");
+// a dispatch, to its end (in a batch: encoded in the batch's command
+// buffer, run at gpu_batch_end). MTLSize is three words: past 16 bytes,
+// ARM64 hands a struct over by its address.
+fn mt_run(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
+    var cb: i64 = mt_batch_cb;
+    if cb == 0 { cb = oc0(mt_queue, "commandBuffer"); }
     var enc: i64 = oc0(cb, "computeCommandEncoder");
     oc1(enc, "setComputePipelineState:", list_get(gp_pipe, prog));
     var u: i64 = 0;
     raw { u = &gp_ublock[0] + prog * GPU_MAX_UNIFORM; }
     oc3(enc, "setBytes:length:atIndex:", u, list_get(gp_usize, prog), 0);
-    var bs: [i64; 4];
-    bs[0] = b0; bs[1] = b1; bs[2] = b2; bs[3] = b3;
+    var sh: i64 = list_get(gp_shader, prog);
+    var nb: i64 = shader_buffers(sh);
     var k: i64 = 0;
-    while k < 4 {
-        if bs[k] >= 0 {
-            oc3(enc, "setBuffer:offset:atIndex:", list_get(gi_buf, bs[k]), 0, k + 1);
-        }
-        var t: i64 = gpu_run_tex[k];
+    while k < nb {
+        oc3(enc, "setBuffer:offset:atIndex:", list_get(gi_buf, gp_bind[prog * GPU_CS_BUFFERS + k] - 1), 0, k + 1);
+        k = k + 1;
+    }
+    k = 0;
+    while k < shader_textures(sh) {
+        var t: i64 = gp_btex[prog * 4 + k];
         if t <= 0 || t > list_len(gt_view) { t = gpu_white; }
         oc2(enc, "setTexture:atIndex:", list_get(gt_view, t - 1), k);
         oc2(enc, "setSamplerState:atIndex:", mt_sampler, k);
         k = k + 1;
     }
     var groups: [i64; 3];
-    groups[0] = (count + 63) / 64; groups[1] = 1; groups[2] = 1;
+    groups[0] = gx; groups[1] = gy; groups[2] = gz;
     var each: [i64; 3];
-    each[0] = 64; each[1] = 1; each[2] = 1;
+    each[0] = shader_workgroup_size(sh, 0);
+    each[1] = shader_workgroup_size(sh, 1);
+    each[2] = shader_workgroup_size(sh, 2);
     raw { oc2(enc, "dispatchThreadgroups:threadsPerThreadgroup:", &groups, &each); }
     oc0(enc, "endEncoding");
-    oc0(cb, "commit");
-    oc0(cb, "waitUntilCompleted");
+    if mt_batch_cb == 0 {
+        oc0(cb, "commit");
+        oc0(cb, "waitUntilCompleted");
+    }
     return 1;
 }
 

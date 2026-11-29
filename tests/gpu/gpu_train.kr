@@ -1,0 +1,358 @@
+kron_program
+kron_domain gpu_train;
+kron_imports
+acquire_domain "std_gpu.kr";
+acquire_domain "std_arena.kr";
+kron_definitions
+
+// =========================================================================
+// GPU test: what training a network on the card needs.
+//
+//   - gpu_open_compute: the card for compute only, no frame, no window
+//   - a matrix product in tiles of 16 x 16: compute(16, 16), workgroup
+//     arrays, barrier(), a loop of bounds known when it runs, gid_x/gid_y,
+//     lid_x/lid_y, checked against the same sums made here
+//   - buffers in the card's own memory (gpu_buffer), written and read in
+//     blocks from [f32] arrays and from a slice<f32>
+//   - a shader of 16 buffers
+//   - a batch of 200 dispatches, each with uniforms of its own, and copies
+//     between buffers, handed to the card at once
+//   - item as a uint past 16M: a run of 20 million items counted with an
+//     atomic, and an item of a buffer of 300 million floats
+//   - what is refused: drawing after gpu_open_compute, reading inside a
+//     batch, put on a buffer of the card's memory
+//   - closed and opened again with gpu_open: compute and drawing as before
+//
+// Run by GPUTESTS.bat; the exit code is the number of checks that failed.
+// =========================================================================
+
+var failures: i64;
+const N: i64 = 64;                   // the matrices are N x N
+var ma: [f32; 4096];
+var mb: [f32; 4096];
+var mc: [f32; 4096];
+var back: [f32; 4096];
+var ones: [f32; 256];
+
+fn report(ok: i64, what: i64) -> i64 {
+    var t: text = text_new();
+    if ok {
+        text_add(t, "  ok    ");
+    } else {
+        text_add(t, "  FAIL  ");
+        failures = failures + 1;
+    }
+    text_add(t, what);
+    say(t);
+    return ok;
+}
+
+fn fabs(x: f64) -> f64 {
+    if x < 0.0 { return 0.0 - x; }
+    return x;
+}
+
+// the tiled product: each workgroup a 16 x 16 tile of c, the tiles of a
+// and b it needs brought into workgroup memory one after another
+fn matmul_source() -> text {
+    var s: text = "buffer a: float;\nbuffer b: float;\nbuffer c: float;\nuniform { n: uint; }\n";
+    s = s + "workgroup var ta: [float; 256];\nworkgroup var tb: [float; 256];\n";
+    s = s + "compute(16, 16) {\n    let row = gid_y;\n    let col = gid_x;\n    var acc: float = 0.0;\n";
+    s = s + "    for t in 0..(n / 16u) {\n";
+    s = s + "        ta[lid_y * 16u + lid_x] = a[row * n + t * 16u + lid_x];\n";
+    s = s + "        tb[lid_y * 16u + lid_x] = b[(t * 16u + lid_y) * n + col];\n";
+    s = s + "        barrier();\n";
+    s = s + "        for k in 0..16 {\n            acc += ta[lid_y * 16u + uint(k)] * tb[uint(k) * 16u + lid_x];\n        }\n";
+    s = s + "        barrier();\n    }\n";
+    s = s + "    if row < n && col < n {\n        c[row * n + col] = acc;\n    }\n}\n";
+    return s;
+}
+
+fn test_matmul() -> i64 {
+    var mm: i64 = gpu_compute(matmul_source());
+    report(mm > 0, "a tiled matrix product compiles: compute(16, 16), workgroup arrays, barrier()");
+    var i: i64 = 0;
+    while i < N * N {
+        ma[i] = ((i * 7) % 13) as f64 * 0.25 - 1.0;
+        mb[i] = ((i * 5) % 11) as f64 * 0.125 - 0.5;
+        i = i + 1;
+    }
+    var ba: i64 = gpu_buffer(N * N, 1);
+    var bb: i64 = gpu_buffer(N * N, 1);
+    var bc: i64 = gpu_buffer(N * N, 1);
+    gpu_buffer_write(ba, &ma[0], N * N);
+    gpu_buffer_write(bb, &mb[0], N * N);
+    gpu_set_uint(mm, "n", N);
+    gpu_set_buffer(mm, 0, ba);
+    gpu_set_buffer(mm, 1, bb);
+    gpu_set_buffer(mm, 2, bc);
+    gpu_dispatch(mm, N / 16, N / 16, 1);
+    gpu_buffer_read(bc, &back[0], N * N);
+    // the same sums here, in f32 as the card does them
+    var worst: f64 = 0.0;
+    var r: i64 = 0;
+    var acc: [f32; 1];
+    while r < N {
+        var c: i64 = 0;
+        while c < N {
+            acc[0] = 0.0;
+            var k: i64 = 0;
+            while k < N {
+                acc[0] = acc[0] + ma[r * N + k] * mb[k * N + c];
+                k = k + 1;
+            }
+            mc[r * N + c] = acc[0];
+            var d: f64 = fabs(back[r * N + c] - mc[r * N + c]);
+            if d > worst { worst = d; }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    report(worst < 0.001, "the 64 x 64 product on the card: what the same sums give here");
+    // and from a slice<f32>, back into another
+    var ar: i64 = arena_new(16384);
+    var sa: slice<f32> = arena_slice_f32(ar, N * N);
+    var sc: slice<f32> = arena_slice_f32(ar, N * N);
+    i = 0;
+    while i < N * N {
+        sa[i] = mb[i];
+        i = i + 1;
+    }
+    gpu_buffer_write_slice(ba, 0, sa, 0, N * N);     // now a = b
+    gpu_dispatch(mm, N / 16, N / 16, 1);
+    gpu_buffer_read_slice(bc, 0, sc, 0, N * N);
+    acc[0] = 0.0;
+    var k2: i64 = 0;
+    while k2 < N {
+        acc[0] = acc[0] + mb[5 * N + k2] * mb[k2 * N + 9];
+        k2 = k2 + 1;
+    }
+    report(fabs(sc[5 * N + 9] - acc[0]) < 0.001, "a slice<f32> written to the card and read back into another");
+    report(gpu_buffer_write_slice(ba, 0, sa, 4000, 200) == 0 && failed(), "a block past the slice's end is refused");
+    return 0;
+}
+
+// sixteen buffers: out = the sum of the other fifteen, item by item
+fn test_sixteen() -> i64 {
+    var src: text = "";
+    var k: i64 = 0;
+    while k < 15 {
+        src = src + "buffer b" + text_from_int(k) + ": float;\n";
+        k = k + 1;
+    }
+    src = src + "buffer o: float;\ncompute {\n    o[item] = b0[item]";
+    k = 1;
+    while k < 15 {
+        src = src + " + b" + text_from_int(k) + "[item]";
+        k = k + 1;
+    }
+    src = src + ";\n}\n";
+    var cs: i64 = gpu_compute(src);
+    report(cs > 0, "a compute shader of 16 buffers compiles");
+    var i: i64 = 0;
+    while i < 256 {
+        ones[i] = 1.0;
+        i = i + 1;
+    }
+    k = 0;
+    while k < 16 {
+        var b: i64 = gpu_buffer(256, 1);
+        if k < 15 {
+            ones[0] = (k + 1) as f64;
+            gpu_buffer_write(b, &ones[0], 256);
+        }
+        gpu_set_buffer(cs, k, b);
+        if k == 15 {
+            gpu_run_bound(cs, 256);
+            gpu_buffer_read(b, &back[0], 256);
+        }
+        k = k + 1;
+    }
+    report(back[0] == 120.0 && back[255] == 15.0, "16 buffers in one run: item 0 is 1 + 2 + .. + 15, item 255 is 15 ones");
+    return 0;
+}
+
+// 200 dispatches in one batch, each adding its own step: the uniforms are
+// kept per dispatch; a copy in the batch sees what the dispatches before it
+// wrote
+fn test_batch() -> i64 {
+    var add: i64 = gpu_compute("buffer v: float;\nuniform { step: float; }\ncompute {\n    v[item] = v[item] + step;\n}\n");
+    var v: i64 = gpu_buffer(1000, 1);
+    var keep: i64 = gpu_instances(1000, 1);
+    gpu_set_buffer(add, 0, v);
+    gpu_batch_begin();
+    var k: i64 = 0;
+    while k < 200 {
+        gpu_set_float(add, "step", (k + 1) as f64);
+        gpu_run_bound(add, 1000);
+        if k == 99 {
+            gpu_buffer_copy(keep, 0, v, 0, 1000);   // after 1 + .. + 100
+        }
+        k = k + 1;
+    }
+    report(gpu_buffer_read(v, &back[0], 10) == 0 && failed(), "a buffer is not read inside a batch");
+    var n: i64 = gpu_batch_end();
+    report(n == 200, "the batch held 200 dispatches");
+    gpu_buffer_read(v, &back[0], 1000);
+    report(back[0] == 20100.0 && back[999] == 20100.0, "each dispatch with its own uniform: 1 + 2 + .. + 200 = 20100");
+    report(gpu_instance_get(keep, 500, 0) == 5050.0, "a copy in the batch, between dispatches: 1 + .. + 100 = 5050");
+    gpu_buffer_copy(v, 10, keep, 0, 5);
+    gpu_buffer_read_at(v, 8, &back[0], 4);
+    report(back[0] == 20100.0 && back[2] == 5050.0, "a copy alone, to an offset");
+    return 0;
+}
+
+// item as a uint: 20 million items (more workgroups than 65535: a grid of
+// them) each counted once; an item of a buffer far past 16M floats
+fn test_big() -> i64 {
+    var cnt: i64 = gpu_compute("buffer c: uint;\ncompute {\n    atomic_add(c[0u], 1u);\n    if item == item_count - 1u {\n        c[1u] = item;\n    }\n}\n");
+    var c: i64 = gpu_instances(2, 1);
+    gpu_run(cnt, 20000000, c, 0, 0, 0);
+    report(gpu_instance_get_uint(c, 0, 0) == 20000000, "a run of 20 million items: each one counted once");
+    report(gpu_instance_get_uint(c, 1, 0) == 19999999, "the last item is 19999999, a uint");
+    var big: i64 = 300000000;
+    if gpu_max_buffer_bytes() > 0 && gpu_max_buffer_bytes() < big * 4 {
+        big = gpu_max_buffer_bytes() / 4;
+    }
+    var at: i64 = gpu_compute("buffer v: float;\nuniform { at: uint; }\ncompute {\n    v[at + item] = 7.0;\n}\n");
+    var bv: i64 = gpu_buffer(big, 1);
+    report(bv > 0, "a buffer of 300 million floats in the card's memory");
+    if bv > 0 {
+        gpu_set_uint(at, "at", big - 3);
+        gpu_run(at, 2, bv, 0, 0, 0);
+        gpu_buffer_read_at(bv, big - 4, &back[0], 4);
+        report(back[0] == 0.0 && back[1] == 7.0 && back[2] == 7.0 && back[3] == 0.0, "items near its end, written by the card and read back");
+        gpu_buffer_free(bv);
+    }
+    return 0;
+}
+
+// the web: the browser keeps the buffers, so the results are drawn: a
+// square whose colour is v[0] / 20100, keep[0] / 5050 and the product's
+// c[5][9] over what it is here, white when all three are right (checked
+// on the frame the page drew)
+fn web_part() -> i64 {
+    if gpu_open(16, 16) == 0 {
+        say("  FAIL  the GPU did not open (the reason follows)");
+        return 1;
+    }
+    var mm: i64 = gpu_compute(matmul_source());
+    var i: i64 = 0;
+    while i < N * N {
+        ma[i] = ((i * 7) % 13) as f64 * 0.25 - 1.0;
+        mb[i] = ((i * 5) % 11) as f64 * 0.125 - 0.5;
+        i = i + 1;
+    }
+    var ba: i64 = gpu_buffer(N * N, 1);
+    var bb: i64 = gpu_buffer(N * N, 1);
+    var bc: i64 = gpu_buffer(N * N, 1);
+    gpu_buffer_write(ba, &ma[0], N * N);
+    gpu_buffer_write(bb, &mb[0], N * N);
+    gpu_set_uint(mm, "n", N);
+    gpu_set_buffer(mm, 0, ba);
+    gpu_set_buffer(mm, 1, bb);
+    gpu_set_buffer(mm, 2, bc);
+    gpu_dispatch(mm, N / 16, N / 16, 1);
+    var acc: [f32; 1];
+    acc[0] = 0.0;
+    var k: i64 = 0;
+    while k < N {
+        acc[0] = acc[0] + ma[5 * N + k] * mb[k * N + 9];
+        k = k + 1;
+    }
+    var add: i64 = gpu_compute("buffer v: float;\nuniform { step: float; }\ncompute {\n    v[item] = v[item] + step;\n}\n");
+    var v: i64 = gpu_buffer(1000, 1);
+    var keep: i64 = gpu_buffer(1000, 1);
+    gpu_set_buffer(add, 0, v);
+    gpu_batch_begin();
+    k = 0;
+    while k < 200 {
+        gpu_set_float(add, "step", (k + 1) as f64);
+        gpu_run_bound(add, 1000);
+        if k == 99 {
+            gpu_buffer_copy(keep, 0, v, 0, 1000);
+        }
+        k = k + 1;
+    }
+    gpu_batch_end();
+    // the three values, then a scale for each
+    var show: i64 = gpu_instances(1, 4);
+    gpu_buffer_copy(show, 0, v, 0, 1);
+    gpu_buffer_copy(show, 1, keep, 0, 1);
+    gpu_buffer_copy(show, 2, bc, 5 * N + 9, 1);
+    var sq_src: text = "uniform { want: vec4; }\nin pos: vec3;\ninstance val: vec4;\nvar vc: vec4;\nvertex {\n    vc = vec4(val.x / want.x, val.y / want.y, val.z / want.z, 1.0);\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vc;\n}\n";
+    var prog: i64 = gpu_shader(sq_src);
+    var vl: i64 = list_new();
+    var ix: i64 = list_new();
+    list_add_real(vl, -1.0); list_add_real(vl, -1.0); list_add_real(vl, 0.5);
+    list_add_real(vl, 1.0); list_add_real(vl, -1.0); list_add_real(vl, 0.5);
+    list_add_real(vl, 1.0); list_add_real(vl, 1.0); list_add_real(vl, 0.5);
+    list_add_real(vl, -1.0); list_add_real(vl, 1.0); list_add_real(vl, 0.5);
+    list_add(ix, 0); list_add(ix, 1); list_add(ix, 2);
+    list_add(ix, 0); list_add(ix, 2); list_add(ix, 3);
+    var sq: i64 = gpu_mesh_lists(vl, 3, ix);
+    gpu_set_vec4(prog, "want", v4(20100.0, 5050.0, acc[0], 1.0));
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw_instanced(prog, sq, 0, show, 1);
+    gpu_end();
+    say("GPU training test: drawn in the page");
+    return 0;
+}
+
+// halves: 1000 reals written as 16-bit floats (500 uints), doubled by the
+// card through unpack_half2 / pack_half2, read back
+fn test_half() -> i64 {
+    var dbl: i64 = gpu_compute("buffer h: uint;\ncompute {\n    let v = unpack_half2(h[item]);\n    h[item] = pack_half2(v * 2.0);\n}\n");
+    var hb: i64 = gpu_buffer(500, 1);
+    var i: i64 = 0;
+    while i < 1000 {
+        mc[i] = (i - 500) as f64 * 0.25;
+        i = i + 1;
+    }
+    mc[999] = 0.1;                      // not a half: rounded to 0.0999755859375
+    gpu_buffer_write_half(hb, 0, &mc[0], 1000);
+    gpu_run(dbl, 500, hb, 0, 0, 0);
+    gpu_buffer_read_half(hb, 0, &back[0], 1000);
+    var ok: i64 = 1;
+    i = 0;
+    while i < 999 {
+        if back[i] != mc[i] * 2.0 { ok = 0; }
+        i = i + 1;
+    }
+    report(ok, "1000 halves written, doubled by the card, read back exactly");
+    report(fabs(back[999] - 0.199951171875) < 0.0000001, "0.1 rounded to the nearest half, then doubled");
+    return 0;
+}
+
+fn main() -> i64 {
+    say("GPU training test");
+    if gpu_backend() == 3 { return web_part(); }
+    if gpu_open_compute() == 0 {
+        say("  FAIL  the GPU did not open for compute (the reason follows)");
+        return 1;
+    }
+    report(1, "gpu_open_compute: the card, no frame");
+    test_matmul();
+    test_sixteen();
+    test_batch();
+    test_big();
+    test_half();
+    var dev: i64 = gpu_buffer(16, 1);
+    report(gpu_instance_put(dev, 0, 1.0, 0.0, 0.0, 0.0) == 0 && failed(), "put on a buffer of the card's memory is refused");
+    report(gpu_shader("in pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n") == 0 && failed(), "drawing is refused after gpu_open_compute");
+    gpu_close();
+    // the card again, to draw: compute as before
+    if gpu_open(16, 16) == 0 {
+        report(0, "gpu_open after gpu_close");
+        return failures;
+    }
+    var dbl: i64 = gpu_compute("buffer v: float;\ncompute {\n    v[index] = index * 2.0;\n}\n");
+    var ib: i64 = gpu_instances(100, 1);
+    gpu_run(dbl, 100, ib, 0, 0, 0);
+    report(gpu_instance_get(ib, 99, 0) == 198.0, "closed and opened with gpu_open: a run as before");
+    gpu_close();
+    if failures == 0 {
+        say("GPU training test: all passed");
+    }
+    return failures;
+}

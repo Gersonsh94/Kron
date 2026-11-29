@@ -1,0 +1,310 @@
+kron_program
+kron_domain std_opus_ec;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- the range decoder of Opus (RFC 6716, 4.1), and
+// the arithmetic both its layers share. Used by std_opus_silk.kr,
+// std_opus_celt.kr and std_opus.kr; a program uses std_opus.kr.
+//
+// One decoder at a time reads a packet: ec_init(p, n) on n bytes at p. A
+// redundant CELT frame inside a packet is read by a second one: ec_save
+// keeps the first while it is read, ec_load brings it back.
+//
+// The arithmetic follows libopus (github.com/xiph/opus, BSD licence; see
+// THIRD_PARTY.md) step by step: entdec.c, entcode.c.
+// =========================================================================
+
+const EC_CODE_TOP: i64 = 2147483648;     // 1 << 31
+const EC_CODE_BOT: i64 = 8388608;        // 1 << 23
+const EC_CODE_EXTRA: i64 = 7;
+const EC_UINT_BITS: i64 = 8;
+const EC_WINDOW_SIZE: i64 = 32;
+
+var ec_buf: i64;          // the bytes being read
+var ec_storage: i64;      // how many
+var ec_end_offs: i64;     // bytes taken from the end (raw bits)
+var ec_end_window: i64;
+var ec_nend_bits: i64;
+var ec_nbits_total: i64;
+var ec_offs: i64;         // bytes taken from the start
+var ec_rng: i64;
+var ec_val: i64;
+var ec_ext: i64;
+var ec_rem: i64;
+var ec_error: i64;
+var ec_keep: [i64; 12];   // a decoder kept by ec_save
+
+fn ec_byte_at(p: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek8(p) & 255; }
+    return v;
+}
+
+fn ec_read_byte() -> i64 {
+    if ec_offs < ec_storage {
+        var b: i64 = ec_byte_at(ec_buf + ec_offs);
+        ec_offs = ec_offs + 1;
+        return b;
+    }
+    return 0;
+}
+
+fn ec_read_byte_from_end() -> i64 {
+    if ec_end_offs < ec_storage {
+        ec_end_offs = ec_end_offs + 1;
+        return ec_byte_at(ec_buf + ec_storage - ec_end_offs);
+    }
+    return 0;
+}
+
+fn ec_normalize() -> i64 {
+    while ec_rng <= EC_CODE_BOT {
+        ec_nbits_total = ec_nbits_total + 8;
+        ec_rng = ec_rng << 8;
+        var sym: i64 = ec_rem;
+        ec_rem = ec_read_byte();
+        sym = ((sym << 8) | ec_rem) >> 1;
+        ec_val = ((ec_val << 8) + (255 & (~sym))) & (EC_CODE_TOP - 1);
+    }
+    return 0;
+}
+
+// a decoder on n bytes at p
+fn ec_init(p: i64, n: i64) -> i64 {
+    ec_buf = p;
+    ec_storage = n;
+    ec_end_offs = 0;
+    ec_end_window = 0;
+    ec_nend_bits = 0;
+    ec_nbits_total = 32 + 1 - ((32 - EC_CODE_EXTRA) / 8) * 8;
+    ec_offs = 0;
+    ec_rng = 1 << EC_CODE_EXTRA;
+    ec_rem = ec_read_byte();
+    ec_val = ec_rng - 1 - (ec_rem >> 1);
+    ec_error = 0;
+    ec_normalize();
+    return 0;
+}
+
+fn ec_save() -> i64 {
+    ec_keep[0] = ec_buf;
+    ec_keep[1] = ec_storage;
+    ec_keep[2] = ec_end_offs;
+    ec_keep[3] = ec_end_window;
+    ec_keep[4] = ec_nend_bits;
+    ec_keep[5] = ec_nbits_total;
+    ec_keep[6] = ec_offs;
+    ec_keep[7] = ec_rng;
+    ec_keep[8] = ec_val;
+    ec_keep[9] = ec_ext;
+    ec_keep[10] = ec_rem;
+    ec_keep[11] = ec_error;
+    return 0;
+}
+
+fn ec_load() -> i64 {
+    ec_buf = ec_keep[0];
+    ec_storage = ec_keep[1];
+    ec_end_offs = ec_keep[2];
+    ec_end_window = ec_keep[3];
+    ec_nend_bits = ec_keep[4];
+    ec_nbits_total = ec_keep[5];
+    ec_offs = ec_keep[6];
+    ec_rng = ec_keep[7];
+    ec_val = ec_keep[8];
+    ec_ext = ec_keep[9];
+    ec_rem = ec_keep[10];
+    ec_error = ec_keep[11];
+    return 0;
+}
+
+// the bits of x that count: 0 for 0, 1 for 1, 32 for 2^31
+fn ec_ilog(x: i64) -> i64 {
+    var n: i64 = 0;
+    var v: i64 = x;
+    while v > 0 {
+        n = n + 1;
+        v = v >> 1;
+    }
+    return n;
+}
+
+fn ec_decode(ft: i64) -> i64 {
+    ec_ext = ec_rng / ft;
+    var s: i64 = ec_val / ec_ext;
+    if s + 1 < ft { return ft - (s + 1); }
+    return 0;
+}
+
+fn ec_decode_bin(bits: i64) -> i64 {
+    ec_ext = ec_rng >> bits;
+    var s: i64 = ec_val / ec_ext;
+    var t: i64 = 1 << bits;
+    if s + 1 < t { return t - (s + 1); }
+    return 0;
+}
+
+fn ec_dec_update(fl: i64, fh: i64, ft: i64) -> i64 {
+    var s: i64 = ec_ext * (ft - fh);
+    ec_val = ec_val - s;
+    if fl > 0 {
+        ec_rng = ec_ext * (fh - fl);
+    } else {
+        ec_rng = ec_rng - s;
+    }
+    ec_normalize();
+    return 0;
+}
+
+fn ec_dec_bit_logp(logp: i64) -> i64 {
+    var r: i64 = ec_rng;
+    var d: i64 = ec_val;
+    var s: i64 = r >> logp;
+    var ret: i64 = 0;
+    if d < s { ret = 1; }
+    if ret == 0 { ec_val = d - s; }
+    if ret == 1 {
+        ec_rng = s;
+    } else {
+        ec_rng = r - s;
+    }
+    ec_normalize();
+    return ret;
+}
+
+// a symbol by an inverse cumulative table of bytes at icdf (an address), of
+// 2^ftb in all
+fn ec_dec_icdf(icdf: i64, ftb: i64) -> i64 {
+    var s: i64 = ec_rng;
+    var d: i64 = ec_val;
+    var r: i64 = s >> ftb;
+    var ret: i64 = -1;
+    var t: i64 = 0;
+    var going: i64 = 1;
+    while going == 1 {
+        t = s;
+        ret = ret + 1;
+        s = r * ec_byte_at(icdf + ret);
+        if d >= s { going = 0; }
+    }
+    ec_val = d - s;
+    ec_rng = t - s;
+    ec_normalize();
+    return ret;
+}
+
+fn ec_dec_bits(bits: i64) -> i64 {
+    var window: i64 = ec_end_window;
+    var available: i64 = ec_nend_bits;
+    if available < bits {
+        var going: i64 = 1;
+        while going == 1 {
+            window = window | (ec_read_byte_from_end() << available);
+            available = available + 8;
+            if available > EC_WINDOW_SIZE - 8 { going = 0; }
+        }
+    }
+    var ret: i64 = window & ((1 << bits) - 1);
+    window = window >> bits;
+    available = available - bits;
+    ec_end_window = window & 4294967295;
+    ec_nend_bits = available;
+    ec_nbits_total = ec_nbits_total + bits;
+    return ret;
+}
+
+fn ec_dec_uint(ft0: i64) -> i64 {
+    var ft1: i64 = ft0 - 1;
+    var ftb: i64 = ec_ilog(ft1);
+    if ftb > EC_UINT_BITS {
+        ftb = ftb - EC_UINT_BITS;
+        var ft: i64 = (ft1 >> ftb) + 1;
+        var s: i64 = ec_decode(ft);
+        ec_dec_update(s, s + 1, ft);
+        var t: i64 = (s << ftb) | ec_dec_bits(ftb);
+        if t <= ft1 { return t; }
+        ec_error = 1;
+        return ft1;
+    }
+    var s2: i64 = ec_decode(ft0);
+    ec_dec_update(s2, s2 + 1, ft0);
+    return s2;
+}
+
+fn ec_tell() -> i64 {
+    return ec_nbits_total - ec_ilog(ec_rng);
+}
+
+// the bits read so far, in eighths
+var ec_correction: [i64; 8] = [35733, 38967, 42495, 46340, 50535, 55109, 60097, 65535];
+
+fn ec_tell_frac() -> i64 {
+    var nbits: i64 = ec_nbits_total << 3;
+    var l: i64 = ec_ilog(ec_rng);
+    var r: i64 = ec_rng >> (l - 16);
+    var b: i64 = (r >> 12) - 8;
+    if r > ec_correction[b] { b = b + 1; }
+    l = (l << 3) + b;
+    return nbits - l;
+}
+
+// ---------------------------------------------- whole numbers of C's sizes ---
+// SILK computes in 16- and 32-bit integers and relies on how they wrap.
+
+// x as a signed 32-bit number (wrapped)
+fn ec_i32(x: i64) -> i64 {
+    var v: i64 = x & 4294967295;
+    if v >= 2147483648 { v = v - 4294967296; }
+    return v;
+}
+
+// x as a signed 16-bit number (wrapped)
+fn ec_i16(x: i64) -> i64 {
+    var v: i64 = x & 65535;
+    if v >= 32768 { v = v - 65536; }
+    return v;
+}
+
+// x limited to 16 bits
+fn ec_sat16(x: i64) -> i64 {
+    if x > 32767 { return 32767; }
+    if x < -32768 { return -32768; }
+    return x;
+}
+
+// x limited to 32 bits
+fn ec_sat32(x: i64) -> i64 {
+    if x > 2147483647 { return 2147483647; }
+    if x < -2147483648 { return -2147483648; }
+    return x;
+}
+
+// the leading zeros of x as a 32-bit number
+fn ec_clz32(x: i64) -> i64 {
+    var v: i64 = x & 4294967295;
+    if v == 0 { return 32; }
+    return 32 - ec_ilog(v);
+}
+
+// ------------------------------------------------- a decoder's state kept ---
+// n words of the array at arr to the block at at (dir 0), or back (dir 1):
+// where the next go. std_opus keeps each stream's decoder so.
+fn ec_xfer(at: i64, arr: i64, n: i64, dir: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        if dir == 0 {
+            while i < n {
+                poke(at + i * 8, peek(arr + i * 8));
+                i = i + 1;
+            }
+        } else {
+            while i < n {
+                poke(arr + i * 8, peek(at + i * 8));
+                i = i + 1;
+            }
+        }
+    }
+    return at + n * 8;
+}

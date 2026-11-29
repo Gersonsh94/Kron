@@ -1,0 +1,174 @@
+kron_program
+kron_domain test_opus;
+kron_imports
+acquire_domain "std_opus.kr";
+acquire_domain "std_vorbis.kr";
+acquire_domain "std_mp3.kr";
+kron_definitions
+
+// =========================================================================
+// Audio test: the Opus decoder. Three Ogg Opus files made by libopus 1.3.1:
+// stereo music in CELT at 48 kbit/s, mono speech in SILK (16 kHz inside),
+// and stereo that changes mode, bandwidth and rate every quarter of a
+// second (SILK, hybrid, CELT and the frames that join them), with an output
+// gain of -3 dB and its last 300 frames cut by the last page. For each:
+// channels, length, frames decoded, the xor of every packet's final range
+// (libopus gives the same), and each channel's energy and peak (within
+// 1e-5 of libopus's 16-bit decode). Then two raw decoders taking turns on
+// the same packets, a lost packet concealed, and the music as stereo i16
+// at 44100. tests/expected/test_opus.txt.
+// =========================================================================
+
+var buf: i64;
+
+fn side(i: i64, c: i64) -> i64 { return au_le16(buf + i * 4 + c * 2); }
+
+fn iabs(x: i64) -> i64 {
+    if x < 0 { return 0 - x; }
+    return x;
+}
+
+fn show(path: i64) -> i64 {
+    opus_open(path);
+    var ch: i64 = opus_channels();
+    var t: text = text_add(text_new(), path);
+    text_add(t, ": channels ");
+    text_add_int(t, ch);
+    text_add(t, " rate ");
+    text_add_int(t, opus_rate());
+    text_add(t, " length ");
+    text_add_int(t, opus_length());
+    say(t);
+    var energy: [f64; 2];
+    var peak: [f64; 2];
+    energy[0] = 0.0;
+    energy[1] = 0.0;
+    peak[0] = 0.0;
+    peak[1] = 0.0;
+    var frames: i64 = 0;
+    var ranges: i64 = 0;
+    var n: i64 = opus_next();
+    while n >= 0 {
+        ranges = ranges ^ op_final_range();
+        for var i: i64 = 0; i < n; i = i + 1 {
+            for var c: i64 = 0; c < ch; c = c + 1 {
+                var x: f64 = opus_sample(c, i);
+                energy[c] = energy[c] + x * x;
+                if x < 0.0 { x = 0.0 - x; }
+                if x > peak[c] { peak[c] = x; }
+            }
+        }
+        frames = frames + n;
+        n = opus_next();
+    }
+    var f: text = text_add(text_new(), "  frames ");
+    text_add_int(f, frames);
+    text_add(f, " ranges ");
+    text_add_int(f, ranges);
+    say(f);
+    for var c: i64 = 0; c < ch; c = c + 1 {
+        var e: text = text_add(text_new(), "  channel ");
+        text_add_int(e, c);
+        say(e);
+        print(energy[c]);
+        print(peak[c]);
+    }
+    return frames;
+}
+
+fn check(ok: i64, what: i64) -> i64 {
+    if ok == 1 {
+        say(text_add(text_add(text_new(), "ok    "), what));
+    } else {
+        say(text_add(text_add(text_new(), "FAIL  "), what));
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    say("Opus decode test");
+    show("tests/audio/opus_music.opus");
+    show("tests/audio/opus_speech.opus");
+    show("tests/audio/opus_mixed.opus");
+
+    // raw packets: two decoders on the mixed file's packets, taking turns
+    opus_open("tests/audio/opus_mixed.opus");
+    var a: i64 = opus_decoder(2);
+    var b: i64 = opus_decoder(2);
+    var same: i64 = 1;
+    var total: i64 = 0;
+    var k: i64 = 2;
+    while k < ou_count {
+        var p: i64 = ou_packet(k);
+        var len: i64 = list_get(ou_len, k);
+        var na: i64 = opus_decode(a, p, len);
+        var x: f64 = opus_decoded(1, na - 1);
+        var ra: i64 = opus_final_range(a);
+        var nb: i64 = opus_decode(b, p, len);
+        if nb != na || opus_decoded(1, nb - 1) != x || opus_final_range(b) != ra { same = 0; }
+        total = total + na;
+        k = k + 1;
+    }
+    check(same, "two decoders taking turns give the same samples and ranges");
+    var tt: text = text_add(text_new(), "samples of all the packets: ");
+    text_add_int(tt, total);
+    say(tt);
+    var lost: i64 = opus_decode(a, 0, 0);
+    check(lost == 480, "a lost packet: concealed for as long as the last one (10 ms)");
+    var big: f64 = 0.0;
+    for var i: i64 = 0; i < lost; i = i + 1 {
+        var y: f64 = opus_decoded(0, i);
+        if y < 0.0 { y = 0.0 - y; }
+        if y > big { big = y; }
+    }
+    check(big <= 1.0, "and its samples stay within -1 .. 1");
+    opus_decoder_free(a);
+    opus_decoder_free(b);
+
+    opus_open("tests/audio/opus_music.opus");
+    var q, frames = opus_to_stereo(44100);
+    var t: text = text_add(text_new(), "stereo at 44100: frames ");
+    text_add_int(t, frames);
+    say(t);
+
+    // streamed: the same frames as decoded whole
+    audio_open_silent(48000);
+    buf = hp_alloc(96000 * 4 + 8);
+    opus_open("tests/audio/opus_music.opus");
+    var whole, nwhole = opus_to_stereo(48000);
+    var v: i64 = audio_stream_opus("tests/audio/opus_music.opus", 1.0, 0);
+    audio_render(buf, 48000);
+    var worst: i64 = 0;
+    for var i: i64 = 0; i < 48000; i = i + 1 {
+        var d: i64 = iabs(side(i, 0) - au_le16(whole + i * 4)) + iabs(side(i, 1) - au_le16(whole + i * 4 + 2));
+        if d > worst { worst = d; }
+    }
+    check(worst == 0, "streamed, the same frames as decoded whole");
+    // moved: the decoder starts 80 ms before 1500 ms and has settled there
+    audio_seek(v, 1500);
+    check(audio_position(v) == 1500, "moved to 1500 ms");
+    audio_render(buf, 4800);
+    var loud: f64 = 0.0;
+    var err: f64 = 0.0;
+    for var i: i64 = 0; i < 4800; i = i + 1 {
+        var w: f64 = au_le16(whole + (72000 + i) * 4) as f64;
+        var e: f64 = (side(i, 0) as f64) - w;
+        loud = loud + w * w;
+        err = err + e * e;
+    }
+    check(err * 1000.0 < loud, "and plays what is there (the difference 30 dB below it)");
+    audio_render(buf, 48000);
+    check(audio_playing(v) == 0, "it ends where the file does");
+    // with an Ogg Vorbis and an MP3 stream at the same time
+    var sa: i64 = audio_stream_opus("tests/audio/opus_speech.opus", 1.0, 1);
+    var sb: i64 = audio_stream_ogg("tests/audio/vorbis_sine.ogg", 1.0, 1);
+    var sc: i64 = audio_stream_mp3("tests/audio/mp3_sine.mp3", 1.0, 1);
+    var sd: i64 = audio_stream_opus("tests/audio/opus_mixed.opus", 1.0, 1);
+    audio_render(buf, 96000);
+    audio_render(buf, 96000);
+    check(audio_playing(sa) == 1 && audio_playing(sb) == 1 && audio_playing(sc) == 1 && audio_playing(sd) == 1, "two Opus streams, an Ogg Vorbis and an MP3 at once, looping");
+    audio_seek(sd, 500);
+    check(audio_position(sd) == 500, "one of them moved");
+    audio_close();
+    return 0;
+}

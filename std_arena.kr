@@ -7,12 +7,14 @@ kron_definitions
 // Kron standard library -- arenas and slices.
 //
 // Dynamic memory without addresses in the caller's hands. An arena is a
-// block taken from a fixed pool; a slice is a run of i64 carved out of an
-// arena, used only through slice_get / slice_set, which check two things on
-// every access:
+// block of memory asked from the system (VirtualAlloc on Windows, mmap on
+// Linux, macOS and the web), whole pages, zeroed; a slice is a run of
+// elements carved out of an arena, used only through slice_get / slice_set
+// (or v[i], which the compiler lowers to them), which check on every access:
 //
 //   - the index is inside the slice            -> otherwise fail
 //   - the arena has not been freed since then  -> otherwise fail
+//   - the arena and the slice exist            -> otherwise fail
 //
 // arena_free does not give the memory back: it marks the arena empty and
 // bumps its generation. Every slice made before carries the old generation,
@@ -20,45 +22,73 @@ kron_definitions
 // something else. That is the whole point: no dangling slice can do harm.
 //
 // A slice is one i64 with three fields:
-//     bits  0..31   offset of its header inside the pool, in i64 units
+//     bits  0..31   offset of its header inside the arena, in i64 units
 //     bits 32..39   which arena (0..255)
 //     bits 40..62   the arena's generation when the slice was made
-// The header, just before the data, holds the length.
+// The header, just before the data, holds the length: n for a slice<i64>
+// or slice<f64> (one i64 word an element), -(n+1) for a slice<f32> (four
+// bytes an element, two in each word). So an i64 access to a slice<f32>
+// fails as an index outside the slice, and the other way round.
 //
-// This is step 1: plain functions. Step 2 is the compiler side -- the type
-// slice<i64> and v[i] -- which will lower to these same checks.
+// Limits: an arena holds at most 4294967295 words (32 GB), because the
+// offset has 32 bits; 256 arenas at once.
 // =========================================================================
 
 const AR_MAX: i64 = 256;            // arenas at the same time
-const AR_POOL: i64 = 8388608;       // i64 words in the pool: 64 MB
+const AR_WORDS: i64 = 4294967295;   // words in one arena at most: 32 GB
 
-var ar_pool: [i64; 8388608];        // all arena memory, in .bss
-var ar_base: [i64; 256];            // where each arena starts, in words
+var ar_base: [i64; 256];            // address of each arena, 0 if none
 var ar_cap: [i64; 256];             // its size, in words
 var ar_used: [i64; 256];            // how much of it is handed out
+var ar_high: [i64; 256];            // words ever handed out: above, still zero
 var ar_gen: [i64; 256];             // bumped by every arena_free
-var ar_live: [i64; 256];            // 1 while the arena exists
-var ar_top: i64;                    // first word of the pool not given out
+var ar_valloc: i64;                 // Windows: VirtualAlloc
+var ar_f: [f32; 1];                 // one f32, to turn four bytes into a real
+
+// ------------------------------------------------------------ the system ---
+
+fn ar_os_alloc(bytes: i64) -> i64 {
+    var p: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            if ar_valloc == 0 {
+                var k: i64 = dll_load("kernel32.dll");
+                ar_valloc = dll_proc(k, "VirtualAlloc");
+            }
+            p = call ar_valloc(0, bytes, 12288, 4);
+        } else {
+            p = syscall(9, 0, bytes, 3, 34, 0 - 1, 0);
+            if p < 0 {
+                p = 0;
+            }
+        }
+    }
+    return p;
+}
 
 // ------------------------------------------------------------------ arenas ---
 
-// A new arena of `words` i64. Returns its number, or fails when there is no
-// room in the pool or no free arena slot.
+// A new arena of `words` i64 (8 bytes each). Returns its number, or fails
+// when the system has no memory for it, it is over 32 GB, or no arena slot
+// is free.
 fn arena_new(words: i64) -> i64 {
     var a: i64 = 0;
     if words <= 0 {
         fail "arena of zero or negative size" hint "ask for at least one word";
     }
+    if words > AR_WORDS {
+        fail "arena too big" hint "an arena holds at most 4294967295 words (32 GB); use several arenas";
+    }
     while a < AR_MAX {
-        if ar_live[a] == 0 {
-            if ar_top + words > AR_POOL {
-                fail "no room left for the arena" hint "the pool holds 64 MB in total";
+        if ar_base[a] == 0 {
+            var p: i64 = ar_os_alloc(words * 8);
+            if p == 0 {
+                fail "the system has no memory for the arena" hint "ask for a smaller arena";
             }
-            ar_base[a] = ar_top;
+            ar_base[a] = p;
             ar_cap[a] = words;
             ar_used[a] = 0;
-            ar_live[a] = 1;
-            ar_top = ar_top + words;
+            ar_high[a] = 0;
             return a;
         }
         a = a + 1;
@@ -69,10 +99,10 @@ fn arena_new(words: i64) -> i64 {
 // Empty the arena. Every slice made from it becomes unusable: touching one
 // is a fail. The memory stays with the arena, ready for new slices.
 fn arena_free(a: i64) -> i64 {
-    if a < 0 {
+    if a < 0 || a >= AR_MAX {
         fail "no such arena" hint "use the number arena_new returned";
     }
-    if a >= AR_MAX {
+    if ar_base[a] == 0 {
         fail "no such arena" hint "use the number arena_new returned";
     }
     ar_used[a] = 0;
@@ -82,39 +112,75 @@ fn arena_free(a: i64) -> i64 {
 
 // Words still free in the arena.
 fn arena_room(a: i64) -> i64 {
+    if a < 0 || a >= AR_MAX {
+        fail "no such arena" hint "use the number arena_new returned";
+    }
     return ar_cap[a] - ar_used[a];
 }
 
 // ------------------------------------------------------------------ slices ---
 
-// A slice of `n` i64, zeroed, carved from arena `a`. Fails if it does not fit.
-fn arena_slice(a: i64, n: i64) -> i64 {
-    if a < 0 {
+// Carve `words` + 1 words (header first) from arena `a`, zero the data and
+// write `hdr` in the header. The words above ar_high were never handed out,
+// so they are still the system's zeros: only the part below is cleared.
+fn ar_carve(a: i64, words: i64, hdr: i64) -> i64 {
+    if a < 0 || a >= AR_MAX {
         fail "no such arena" hint "use the number arena_new returned";
     }
-    if a >= AR_MAX {
+    if ar_base[a] == 0 {
         fail "no such arena" hint "use the number arena_new returned";
     }
-    if n < 0 {
+    if words < 0 {
         fail "slice of negative size" hint "the size has to be 0 or more";
     }
-    if ar_used[a] + n + 1 > ar_cap[a] {
+    // written so that it cannot overflow, even for a size near 2^63
+    if words >= ar_cap[a] - ar_used[a] {
         fail "does not fit in the arena" hint "make the arena bigger or free slices with arena_free";
     }
-    var head: i64 = ar_base[a] + ar_used[a];
-    ar_pool[head] = n;
-    var i: i64 = 0;
-    while i < n {
-        ar_pool[head + 1 + i] = 0;
-        i = i + 1;
+    var head: i64 = ar_used[a];
+    var p: i64 = ar_base[a] + head * 8;
+    var end: i64 = head + 1 + words;
+    var clear: i64 = ar_high[a];
+    if clear > end {
+        clear = end;
     }
-    ar_used[a] = ar_used[a] + n + 1;
+    var i: i64 = head + 1;
+    raw {
+        poke(p, hdr);
+        while i < clear {
+            poke(ar_base[a] + i * 8, 0);
+            i = i + 1;
+        }
+    }
+    ar_used[a] = end;
+    if end > ar_high[a] {
+        ar_high[a] = end;
+    }
     return head + (a << 32) + (ar_gen[a] << 40);
 }
 
-// Every slice function checks, before touching anything, that the arena has
-// not been freed since the slice was made. The check is written out in each
-// one on purpose: a shared helper would have to report back through failed(),
+// A slice of `n` i64 (or f64), zeroed, carved from arena `a`. Fails if it
+// does not fit.
+fn arena_slice(a: i64, n: i64) -> i64 {
+    if n < 0 {
+        fail "slice of negative size" hint "the size has to be 0 or more";
+    }
+    return ar_carve(a, n, n);
+}
+
+// A slice<f32> of `n` reals, zeroed: four bytes each, so it takes half the
+// words of a slice<f64>. Up to 8589934588 reals in one arena.
+fn arena_slice_f32(a: i64, n: i64) -> i64 {
+    if n < 0 {
+        fail "slice of negative size" hint "the size has to be 0 or more";
+    }
+    return ar_carve(a, (n + 1) / 2, 0 - n - 1);
+}
+
+// Every slice function checks, before touching anything, that the arena
+// exists and has not been freed since the slice was made, and that the
+// header is one that was handed out. The check is written out in each one
+// on purpose: a shared helper would have to report back through failed(),
 // and failed() consumes the flag -- a fail the caller left unchecked earlier
 // would be taken for this one.
 
@@ -124,7 +190,21 @@ fn slice_len(s: i64) -> i64 {
     if (s >> 40) != ar_gen[a] {
         fail "slice of an arena already freed" hint "do not use a slice after arena_free";
     }
-    return ar_pool[s & 4294967295];
+    if ar_base[a] == 0 {
+        fail "no such arena" hint "use a slice that arena_slice returned";
+    }
+    var head: i64 = s & 4294967295;
+    if head >= ar_used[a] {
+        fail "no such slice" hint "use a slice that arena_slice returned";
+    }
+    var n: i64 = 0;
+    raw {
+        n = peek(ar_base[a] + head * 8);
+    }
+    if n < 0 {
+        return 0 - n - 1;
+    }
+    return n;
 }
 
 // Element i of the slice.
@@ -133,14 +213,45 @@ fn slice_get(s: i64, i: i64) -> i64 {
     if (s >> 40) != ar_gen[a] {
         fail "slice of an arena already freed" hint "do not use a slice after arena_free";
     }
+    if ar_base[a] == 0 {
+        fail "no such arena" hint "use a slice that arena_slice returned";
+    }
     var head: i64 = s & 4294967295;
-    if i < 0 {
-        fail "index outside the slice" hint "the index has to go from 0 to slice_len minus one";
+    if head >= ar_used[a] {
+        fail "no such slice" hint "use a slice that arena_slice returned";
     }
-    if i >= ar_pool[head] {
-        fail "index outside the slice" hint "the index has to go from 0 to slice_len minus one";
+    var p: i64 = ar_base[a] + head * 8;
+    var v: i64 = 0;
+    raw {
+        if i < 0 || i >= peek(p) {
+            fail "index outside the slice" hint "the index has to go from 0 to slice_len minus one";
+        }
+        v = peek(p + 8 + i * 8);
     }
-    return ar_pool[head + 1 + i];
+    return v;
+}
+
+// Set element i of the slice to v.
+fn slice_set(s: i64, i: i64, v: i64) -> i64 {
+    var a: i64 = (s >> 32) & 255;
+    if (s >> 40) != ar_gen[a] {
+        fail "slice of an arena already freed" hint "do not use a slice after arena_free";
+    }
+    if ar_base[a] == 0 {
+        fail "no such arena" hint "use a slice that arena_slice returned";
+    }
+    var head: i64 = s & 4294967295;
+    if head >= ar_used[a] {
+        fail "no such slice" hint "use a slice that arena_slice returned";
+    }
+    var p: i64 = ar_base[a] + head * 8;
+    raw {
+        if i < 0 || i >= peek(p) {
+            fail "index outside the slice" hint "the index has to go from 0 to slice_len minus one";
+        }
+        poke(p + 8 + i * 8, v);
+    }
+    return v;
 }
 
 // slice<f64>: the same slots, holding the bits of a real.
@@ -163,19 +274,95 @@ fn slice_set_real(s: i64, i: i64, x: f64) -> f64 {
     return x;
 }
 
-// Set element i of the slice to v.
-fn slice_set(s: i64, i: i64, v: i64) -> i64 {
+// slice<f32>: four bytes an element. The real is rounded to f32 when it is
+// stored, and comes back as an f64.
+fn slice_get_f32(s: i64, i: i64) -> f64 {
     var a: i64 = (s >> 32) & 255;
     if (s >> 40) != ar_gen[a] {
         fail "slice of an arena already freed" hint "do not use a slice after arena_free";
     }
+    if ar_base[a] == 0 {
+        fail "no such arena" hint "use a slice that arena_slice_f32 returned";
+    }
     var head: i64 = s & 4294967295;
-    if i < 0 {
+    if head >= ar_used[a] {
+        fail "no such slice" hint "use a slice that arena_slice_f32 returned";
+    }
+    var p: i64 = ar_base[a] + head * 8;
+    var n: i64 = 0;
+    raw {
+        n = peek(p);
+    }
+    if n >= 0 {
+        fail "not a slice<f32>" hint "make it with arena_slice_f32";
+    }
+    if i < 0 || i >= 0 - n - 1 {
         fail "index outside the slice" hint "the index has to go from 0 to slice_len minus one";
     }
-    if i >= ar_pool[head] {
+    p = p + 8 + i * 4;
+    raw {
+        poke32(&ar_f[0], peek32(p));
+    }
+    return ar_f[0];
+}
+
+fn slice_set_f32(s: i64, i: i64, x: f64) -> f64 {
+    var a: i64 = (s >> 32) & 255;
+    if (s >> 40) != ar_gen[a] {
+        fail "slice of an arena already freed" hint "do not use a slice after arena_free";
+    }
+    if ar_base[a] == 0 {
+        fail "no such arena" hint "use a slice that arena_slice_f32 returned";
+    }
+    var head: i64 = s & 4294967295;
+    if head >= ar_used[a] {
+        fail "no such slice" hint "use a slice that arena_slice_f32 returned";
+    }
+    var p: i64 = ar_base[a] + head * 8;
+    var n: i64 = 0;
+    raw {
+        n = peek(p);
+    }
+    if n >= 0 {
+        fail "not a slice<f32>" hint "make it with arena_slice_f32";
+    }
+    if i < 0 || i >= 0 - n - 1 {
         fail "index outside the slice" hint "the index has to go from 0 to slice_len minus one";
     }
-    ar_pool[head + 1 + i] = v;
-    return v;
+    p = p + 8 + i * 4;
+    ar_f[0] = x;
+    raw {
+        poke32(p, peek32(&ar_f[0]));
+    }
+    return x;
+}
+
+// The address of n reals of a slice<f32>, from element `from` on, after the
+// same checks as slice_get_f32 (and that the n fit): for std_gpu's block
+// copies between a slice and a buffer on the card. Fails, and gives 0, when
+// they are not all in the slice.
+fn ar_f32_span(s: i64, from: i64, n: i64) -> i64 {
+    var a: i64 = (s >> 32) & 255;
+    if (s >> 40) != ar_gen[a] {
+        fail "slice of an arena already freed" hint "do not use a slice after arena_free";
+    }
+    if ar_base[a] == 0 {
+        fail "no such arena" hint "use a slice that arena_slice_f32 returned";
+    }
+    var head: i64 = s & 4294967295;
+    if head >= ar_used[a] {
+        fail "no such slice" hint "use a slice that arena_slice_f32 returned";
+    }
+    var p: i64 = ar_base[a] + head * 8;
+    var hn: i64 = 0;
+    raw {
+        hn = peek(p);
+    }
+    if hn >= 0 {
+        fail "not a slice<f32>" hint "make it with arena_slice_f32";
+    }
+    if from < 0 || n < 0 || from > 0 - hn - 1 - n {
+        fail "outside the slice" hint "from + n up to slice_len";
+    }
+    return p + 8 + from * 4;
 }

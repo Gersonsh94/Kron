@@ -1,0 +1,254 @@
+kron_program
+kron_domain gpu_edit;
+kron_imports
+acquire_domain "std_gpu.kr";
+kron_definitions
+
+// =========================================================================
+// GPU test: what an editor and a streamed world need of the card. Lines
+// (gpu_wire, gpu_wire_mesh, gpu_line_mesh); a shader reading six textures
+// (gpu_more_textures); a mesh's corners changed in place and a texture
+// painted again (gpu_mesh_update, gpu_texture_update); meshes and textures
+// freed and made again, many times (gpu_mesh_free, gpu_texture_free). Run
+// by GPUTESTS.bat; the exit code is the number of checks that failed. (On
+// the web the frames stay in the page: the program only draws there.)
+// =========================================================================
+
+var failures: i64;
+var on_web: i64;
+const W: i64 = 64;
+const H: i64 = 64;
+
+fn report(ok: i64, what: i64) -> i64 {
+    var t: text = text_new();
+    if ok {
+        text_add(t, "  ok    ");
+    } else {
+        text_add(t, "  FAIL  ");
+        failures = failures + 1;
+    }
+    text_add(t, what);
+    say(t);
+    return ok;
+}
+
+fn iabs(x: i64) -> i64 {
+    if x < 0 { return 0 - x; }
+    return x;
+}
+
+fn channel(c: i64, k: i64) -> i64 { return (c >> (16 - k * 8)) & 255; }
+
+fn check_pixel(x: i64, y: i64, r: i64, g: i64, b: i64, what: i64) -> i64 {
+    if on_web == 1 { return 1; }
+    var c: i64 = gpu_pixel(x, y);
+    var ok: i64 = 1;
+    if iabs(channel(c, 0) - r) > 4 || iabs(channel(c, 1) - g) > 4 || iabs(channel(c, 2) - b) > 4 { ok = 0; }
+    var t: text = text_add(text_new(), what);
+    text_add(t, " (got ");
+    text_add_int(t, channel(c, 0));
+    text_add(t, ",");
+    text_add_int(t, channel(c, 1));
+    text_add(t, ",");
+    text_add_int(t, channel(c, 2));
+    text_add(t, ")");
+    return report(ok, t);
+}
+
+// the corners of a square from (x0, y0) to (x1, y1): pos (3), uv (2)
+fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> list<f64> {
+    var v: list<f64> = list_new();
+    list_add_real(v, x0); list_add_real(v, y0); list_add_real(v, 0.5); list_add_real(v, 0.0); list_add_real(v, 1.0);
+    list_add_real(v, x1); list_add_real(v, y0); list_add_real(v, 0.5); list_add_real(v, 1.0); list_add_real(v, 1.0);
+    list_add_real(v, x1); list_add_real(v, y1); list_add_real(v, 0.5); list_add_real(v, 1.0); list_add_real(v, 0.0);
+    list_add_real(v, x0); list_add_real(v, y1); list_add_real(v, 0.5); list_add_real(v, 0.0); list_add_real(v, 0.0);
+    return v;
+}
+
+fn two_triangles() -> list<i64> {
+    var i: list<i64> = list_new();
+    list_add(i, 0); list_add(i, 1); list_add(i, 2);
+    list_add(i, 0); list_add(i, 2); list_add(i, 3);
+    return i;
+}
+
+// a picture of one colour, 0xRRGGBB
+fn plain(w: i64, h: i64, rgb: i64) -> i64 {
+    var img: i64 = image_new(w, h);
+    var y: i64 = 0;
+    while y < h {
+        var x: i64 = 0;
+        while x < w {
+            image_set(img, x, y, 0 - 16777216 + rgb);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return img;
+}
+
+fn main() -> i64 {
+    say("GPU editing test");
+    if gpu_open(W, H) == 0 {
+        say("  FAIL  the GPU did not open (the reason follows)");
+        return 1;
+    }
+    if gpu_backend() == 3 { on_web = 1; }
+    var flat_src: text = "uniform { tint: vec4; }\nin pos: vec3;\nin uv: vec2;\nvertex {\n position = vec4(pos, 1.0);\n}\nfragment {\n color = tint;\n}\n";
+    var flat: i64 = gpu_shader(flat_src);
+    gpu_wire(1);
+    var lines: i64 = gpu_shader(flat_src);
+    gpu_wire(0);
+    report(flat > 0 && lines > 0, "the same shader, for triangles and for lines");
+
+    // 1. the edges of a square: its border and its diagonal, not its inside
+    var sq: i64 = gpu_mesh_lists(square(-0.5, -0.5, 0.5, 0.5), 5, two_triangles());
+    var edges: i64 = gpu_wire_mesh_lists(square(-0.5, -0.5, 0.5, 0.5), 5, two_triangles());
+    report(edges > 0, "gpu_wire_mesh makes the mesh of a mesh's edges");
+    gpu_set_vec4(lines, "tint", v4(0.0, 1.0, 0.0, 1.0));
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(lines, edges, 0);
+    gpu_end();
+    if on_web == 0 {
+        // a line is a pixel wide: looked for across its place
+        var hits: i64 = 0;
+        var x: i64 = 14;
+        while x <= 18 {
+            if channel(gpu_pixel(x, 32), 1) > 200 { hits = hits + 1; }
+            x = x + 1;
+        }
+        report(hits >= 1 && hits <= 2, "the left edge is a line a pixel wide");
+        hits = 0;
+        x = 30;
+        while x <= 34 {
+            if channel(gpu_pixel(x, 32), 1) > 200 { hits = hits + 1; }
+            x = x + 1;
+        }
+        report(hits >= 1, "the diagonal of its two triangles is drawn");
+    }
+    check_pixel(24, 40, 0, 0, 0, "and the inside is empty");
+    check_pixel(40, 22, 0, 0, 0, "on both sides of the diagonal");
+
+    // a mesh of lines of its own: one line across
+    var lv: list<f64> = list_new();
+    list_add_real(lv, -1.0); list_add_real(lv, 0.5); list_add_real(lv, 0.5); list_add_real(lv, 0.0); list_add_real(lv, 0.0);
+    list_add_real(lv, 1.0); list_add_real(lv, 0.5); list_add_real(lv, 0.5); list_add_real(lv, 1.0); list_add_real(lv, 0.0);
+    var lb: [f32; 10];
+    var li: [u32; 2];
+    var k: i64 = 0;
+    while k < 10 {
+        lb[k] = list_get_real(lv, k);
+        k = k + 1;
+    }
+    li[0] = 0;
+    li[1] = 1;
+    var across: i64 = 0;
+    raw { across = gpu_line_mesh(&lb, 2, 5, &li, 2); }
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(lines, across, 0);
+    gpu_end();
+    if on_web == 0 {
+        var found: i64 = 0;
+        var y: i64 = 13;
+        while y <= 18 {
+            if channel(gpu_pixel(40, y), 1) > 200 { found = found + 1; }
+            y = y + 1;
+        }
+        report(found >= 1 && found <= 2, "gpu_line_mesh: a line across, a pixel wide");
+    }
+    // the kind of the mesh is the shader's, or the draw is refused
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(flat, edges, 0);
+    report(failed(), "a mesh of lines is not drawn by a shader of triangles");
+    gpu_draw(lines, sq, 0);
+    report(failed(), "nor a mesh of triangles by a shader of lines");
+    gpu_end();
+
+    // 2. six textures in one draw: their colours added up
+    var six: i64 = gpu_shader("texture a;\ntexture b;\ntexture c;\ntexture d;\ntexture e;\ntexture f;\nin pos: vec3;\nin uv: vec2;\nvar vuv: vec2;\nvertex {\n vuv = uv;\n position = vec4(pos, 1.0);\n}\nfragment {\n let s = sample(a, vuv) + sample(b, vuv) + sample(c, vuv) + sample(d, vuv) + sample(e, vuv) + sample(f, vuv);\n color = vec4(s.rgb, 1.0);\n}\n");
+    report(six > 0, "a shader of six textures compiles");
+    var t1: i64 = gpu_texture(plain(2, 2, 2097152));        // red 32
+    var t2: i64 = gpu_texture(plain(2, 2, 4194304));        // red 64
+    var t3: i64 = gpu_texture(plain(2, 2, 8192));           // green 32
+    var t4: i64 = gpu_texture(plain(2, 2, 16384));          // green 64
+    var t5: i64 = gpu_texture(plain(2, 2, 32));             // blue 32
+    var t6: i64 = gpu_texture(plain(2, 2, 64));             // blue 64
+    var full: i64 = gpu_mesh_lists(square(-1.0, -1.0, 1.0, 1.0), 5, two_triangles());
+    gpu_more_textures(t5, t6, 0, 0);
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw_textures(six, full, t1, t2, t3, t4);
+    gpu_end();
+    check_pixel(32, 32, 96, 96, 96, "six textures summed: 32 + 64 of each colour");
+    gpu_more_textures(0, 0, 0, 0);
+
+    // 3. a mesh edited in place: the square moved to the right half
+    gpu_set_vec4(flat, "tint", v4(1.0, 0.0, 0.0, 1.0));
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(flat, sq, 0);
+    gpu_end();
+    check_pixel(24, 32, 255, 0, 0, "the square, where it was made");
+    gpu_mesh_update_list(sq, square(0.5, -0.5, 1.0, 0.5));
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(flat, sq, 0);
+    gpu_end();
+    check_pixel(24, 32, 0, 0, 0, "gpu_mesh_update: it left its place");
+    check_pixel(56, 32, 255, 0, 0, "and is where its new corners are");
+    gpu_mesh_update_list(sq, square(-1.0, -1.0, 1.0, 1.0));
+    var big: list<f64> = square(-1.0, -1.0, 1.0, 1.0);
+    list_add_real(big, 0.0);
+    list_add_real(big, 0.0); list_add_real(big, 0.0); list_add_real(big, 0.0); list_add_real(big, 0.0);
+    gpu_mesh_update_list(sq, big);
+    report(failed(), "more corners than the mesh was made with are refused");
+
+    // 4. a texture painted again
+    var pic: i64 = gpu_shader("texture a;\nin pos: vec3;\nin uv: vec2;\nvar vuv: vec2;\nvertex {\n vuv = uv;\n position = vec4(pos, 1.0);\n}\nfragment {\n color = sample(a, vuv);\n}\n");
+    var paint: i64 = gpu_texture(plain(8, 8, 255));
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(pic, full, paint);
+    gpu_end();
+    check_pixel(32, 32, 0, 0, 255, "a blue texture");
+    gpu_texture_update(paint, plain(8, 8, 16776960));
+    gpu_begin(color4(0, 0, 0, 255));
+    gpu_draw(pic, full, paint);
+    gpu_end();
+    check_pixel(32, 32, 255, 255, 0, "gpu_texture_update: yellow now");
+    gpu_texture_update(paint, plain(4, 4, 0));
+    report(failed(), "a picture of another size is refused");
+
+    // 5. a world streamed: 200 meshes and textures made, drawn and freed
+    var n: i64 = 0;
+    var bad: i64 = 0;
+    while n < 200 {
+        var m: i64 = gpu_mesh_lists(square(-1.0, -1.0, 1.0, 1.0), 5, two_triangles());
+        var tx: i64 = gpu_texture(plain(64, 64, (n + 40) * 65536));
+        gpu_begin(color4(0, 0, 0, 255));
+        gpu_draw(pic, m, tx);
+        gpu_end();
+        if on_web == 0 {
+            if iabs(channel(gpu_pixel(32, 32), 0) - (n + 40)) > 2 { bad = bad + 1; }
+        }
+        gpu_mesh_free(m);
+        gpu_texture_free(tx);
+        if n == 0 {
+            gpu_begin(color4(0, 0, 0, 255));
+            gpu_draw(pic, m, paint);
+            report(failed(), "a freed mesh is not drawn");
+            gpu_draw(pic, full, tx);
+            report(failed(), "nor a freed texture");
+            gpu_end();
+            gpu_mesh_free(m);
+            report(failed(), "and neither is freed twice");
+        }
+        n = n + 1;
+    }
+    report(bad == 0, "200 meshes and textures made, drawn and freed: each its own red");
+    gpu_texture_free(gpu_target_texture(gpu_target(8, 8)));
+    report(failed(), "a target's texture is not freed");
+
+    if failures == 0 {
+        say("GPU editing test: all passed");
+    } else {
+        say("GPU editing test: some checks failed");
+    }
+    return failures;
+}

@@ -87,7 +87,41 @@ fn main() -> i64 {
     refused("buffer a: uint;\ncompute {\n    vec4(1.0);\n}\n", "only an atomic_ call stands alone");
     refused("in pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n    let x = atomic_add(pos.x, 1u);\n}\nfragment {\n    color = vec4(1.0);\n}\n", "for compute shaders");
     refused("in id: uint;\nvertex {\n    position = vec4(1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n", "an input is a float or a vector");
-    refused("texture a;\ntexture b;\ntexture c;\ntexture d;\ntexture e;\nin pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n", "4 textures at most");
+    refused("texture a;\ntexture b;\ntexture c;\ntexture d;\ntexture e;\ntexture f;\ntexture g;\ntexture h;\ntexture i;\nin pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n", "8 textures at most");
+    refused("texture a;\ntexture b;\ntexture c;\ntexture d;\ntexture e;\nbuffer o: float;\ncompute {\n    o[index] = 1.0;\n}\n", "a compute shader reads 4 textures at most");
+    var eight: i64 = shader_compile("texture a;\ntexture b;\ntexture c;\ntexture d;\ntexture e;\ntexture f;\ntexture g;\ntexture h;\nin pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = sample(h, frag_coord.xy);\n}\n");
+    check(eight > 0 && shader_textures(eight) == 8 && has(shader_wgsl(eight), "@group(1) @binding(14) var t7: texture_2d<f32>") && has(shader_msl(eight), "t7 [[texture(7)]]"), "a shader of eight textures");
     refused("buffer a: uint;\ncompute {\n    a[index] = 4294967296u;\n}\n", "at most 4294967295");
+    // what training needs: workgroups of 16 x 16, workgroup arrays,
+    // barrier(), loops of bounds known when they run, the uint builtins,
+    // 16 buffers
+    var tile: text = "buffer a: float;\nbuffer c: float;\nuniform { n: uint; }\nworkgroup var ta: [float; 256];\ncompute(16, 16) {\n    ta[lid_y * 16u + lid_x] = a[gid_y * n + gid_x];\n    barrier();\n    var acc: float = 0.0;\n    for k in 0u..n {\n        acc += ta[(k % 16u) * 16u + lid_x];\n    }\n    if item < item_count {\n        c[item] = acc + float(lindex + group_x + group_y);\n    }\n}\n";
+    var ts: i64 = shader_compile(tile);
+    check(ts > 0 && shader_workgroup_runs(ts) == 256 && shader_workgroup_size(ts, 1) == 16, "compute(16, 16): a workgroup of 256 runs");
+    var tw: text = shader_wgsl(ts);
+    check(has(tw, "@workgroup_size(16, 16, 1)") && has(tw, "var<workgroup> ta_w: array<f32, 256>;") && has(tw, "workgroupBarrier();") && has(tw, "for (var k_: u32 = 0u; k_ < u.n; k_ = k_ + 1u)"), "WGSL: the workgroup's size, its array, the barrier, a real loop");
+    check(!has(tw, "if (item_ >= u.item_count) { return; }") && has(tw, "ta_w[min(u32("), "WGSL: no early return with a barrier; a workgroup item past the last taken as the last");
+    var tm: text = shader_msl(ts);
+    check(has(tm, "threadgroup float ta_w[256];") && has(tm, "threadgroup_barrier(") && has(tm, "uint3 lid_ [[thread_position_in_threadgroup]]"), "MSL: threadgroup memory, threadgroup_barrier, the local id");
+    var tv: i64 = shader_spirv(ts, 2);
+    check(has_op(tv, 224) == 1 && has_op(tv, 246) == 1 && has_op(tv, 28) == 1, "SPIR-V: OpControlBarrier, OpLoopMerge, a workgroup OpTypeArray");
+    var sixteen: text = "";
+    var k: i64 = 0;
+    while k < 16 {
+        sixteen = sixteen + "buffer b" + text_from_int(k) + ": float;\n";
+        k = k + 1;
+    }
+    var s16: i64 = shader_compile(sixteen + "compute {\n    b15[item] = b0[item];\n}\n");
+    check(s16 > 0 && shader_buffers(s16) == 16 && has(shader_wgsl(s16), "@group(1) @binding(15)") && has(shader_wgsl(s16), "if (item_ >= u.item_count) { return; }"), "a compute shader of 16 buffers; an early return without a barrier");
+    var hs: i64 = shader_compile("buffer h: uint;\ncompute {\n    h[item] = pack_half2(unpack_half2(h[item]) * 2.0);\n}\n");
+    check(hs > 0 && has(shader_wgsl(hs), "pack2x16float(") && has(shader_wgsl(hs), "unpack2x16float(") && has(shader_msl(hs), "as_type<half2>("), "halves: pack_half2 and unpack_half2 in WGSL and MSL");
+    refused("buffer h: uint;\ncompute {\n    h[item] = pack_half2(1.0);\n}\n", "takes a vec2");
+    refused(sixteen + "buffer b16: float;\ncompute {\n    b16[item] = 1.0;\n}\n", "16 buffers at most");
+    refused("buffer a: float;\ncompute {\n    if index > 1.0 {\n        barrier();\n    }\n}\n", "not inside an if");
+    refused("buffer a: float;\ncompute(32, 16) {\n    a[item] = 1.0;\n}\n", "1 to 256 runs");
+    refused("buffer a: float;\nworkgroup var t: [vec4; 2048];\ncompute {\n    a[item] = t[0u].x;\n}\n", "more than 16384 bytes");
+    refused("buffer a: float;\nuniform { m: float; }\ncompute {\n    for i in 0..m {\n        a[item] = 1.0;\n    }\n}\n", "counts in uints");
+    refused("buffer a: uint;\nworkgroup var t: [uint; 4];\ncompute {\n    atomic_add(t[0u], 1u);\n}\n", "an item of a uint buffer");
+    refused("in pos: vec3;\nworkgroup var t: [float; 4];\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n", "workgroup arrays are for compute shaders");
     return 0;
 }

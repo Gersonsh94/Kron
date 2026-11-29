@@ -50,12 +50,45 @@ kron_definitions
 //         }
 //     }
 //
+// A compute shader may have up to 16 buffers. compute(16, 16) { } gives
+// its workgroup's size (x, y, z; 256 runs at most, 64 x 1 x 1 when not
+// said); the runs of a workgroup share its workgroup arrays and meet at
+// barrier() -- a matrix product in tiles:
+//
+//     buffer a: float;  buffer b: float;  buffer c: float;
+//     uniform { n: uint; }
+//     workgroup var ta: [float; 256];  // memory the workgroup shares,
+//     workgroup var tb: [float; 256];  // 16384 bytes in all at most
+//     compute(16, 16) {
+//         var acc: float = 0.0;
+//         for t in 0..(n / 16u) {    // bounds known when it runs: a real
+//             ta[lid_y * 16u + lid_x] = a[gid_y * n + t * 16u + lid_x];
+//             tb[lid_y * 16u + lid_x] = b[(t * 16u + lid_y) * n + gid_x];
+//             barrier();              // loop, its counter a uint
+//             for k in 0..16 {        // numbers: the body repeated
+//                 acc += ta[lid_y * 16u + uint(k)] * tb[uint(k) * 16u + lid_x];
+//             }
+//             barrier();
+//         }
+//         if gid_y < n && gid_x < n { c[gid_y * n + gid_x] = acc; }
+//     }
+//
+// The uints of a run: item (its number, 0 .. item_count - 1, past 16M as
+// index cannot be), gid_x/y/z (its place in the whole grid), lid_x/y/z (in
+// its workgroup), group_x/y/z (its workgroup's), lindex (its number in the
+// workgroup); item_count (a uniform) is how many items the run was asked
+// for. barrier() is never inside an if: every run of the workgroup has to
+// reach it; a shader with one does not skip the runs past item_count by
+// itself (it checks item < item_count where it writes). pack_half2(v) and
+// unpack_half2(u) keep two 16-bit floats in a uint.
+//
 //     uniform {                      // values the program sets per draw
 //         mvp: mat4;
 //         light: vec3;
 //         tint: vec4;
 //     }
-//     texture albedo;                // pictures, read with sample()
+//     texture albedo;                // pictures, read with sample(): up to 8
+//                                    // (4 in a compute shader)
 //     in pos: vec3;                  // what each corner carries, in order
 //     in normal: vec3;
 //     in uv: vec2;
@@ -140,6 +173,8 @@ const NK_DISCARD: i64 = 26;
 const NK_FOR: i64 = 27;
 const NK_INDEX: i64 = 28;          // a buffer's item: name[e] (compute)
 const NK_EXPR: i64 = 29;           // a call standing alone: atomic_add(b[i], 1u);
+const NK_LOOP: i64 = 30;           // for i in a..b with bounds known when it runs: a real loop
+const NK_BARRIER: i64 = 31;        // barrier(); (compute)
 
 // what a name is
 const RS_UNI: i64 = 1;
@@ -152,6 +187,11 @@ const RS_FRAG: i64 = 7;
 const RS_TEX: i64 = 8;
 const RS_LOOP: i64 = 9;
 const RS_INDEX: i64 = 10;          // index (compute)
+const RS_ULOOP: i64 = 11;          // the uint counter of a real loop
+const RS_BUILTIN: i64 = 12;        // item, gid_x .. lindex (compute): which in nidx
+const RS_WG: i64 = 13;             // on an index node: an item of a workgroup array
+const SH_MAX_BUFFERS: i64 = 16;    // buffers a compute shader has at most
+const SH_WG_BYTES: i64 = 16384;    // workgroup memory a shader has at most
 
 // ---------------------------------------------------- compiler state ---
 var sh_src: i64;
@@ -190,6 +230,15 @@ var sh_cs: i64;        // the compute block, -1 for none
 var sh_vs: i64;        // the vertex block
 var sh_fs: i64;        // the fragment block
 var sh_stage: i64;     // 0 vertex, 1 fragment, while checking
+var sh_wx: i64;        // a compute shader's workgroup: sh_wx x sh_wy x sh_wz runs
+var sh_wy: i64;
+var sh_wz: i64;
+var wg_name: i64;      // its workgroup arrays: name, item type, items
+var wg_type: i64;
+var wg_len: i64;
+var sh_barrier: i64;   // 1 when the compute part has a barrier();
+var sh_if_depth: i64;  // while checking: inside how many ifs
+var sh_loop_depth: i64; // and how many real loops
 // scopes of the part being checked
 var sc_name: i64;
 var sc_decl: i64;
@@ -209,6 +258,7 @@ var pr_ntex: i64;
 var pr_cs: i64;        // 1 for a compute shader
 var pr_bftype: i64;    // its buffers' types
 var pr_nout: i64;      // the colours a drawing shader writes, 1 to 4
+var pr_wsize: i64;     // a compute shader's workgroup: x | y << 16 | z << 32
 var pr_ready: i64;
 
 fn sh_error() -> text {
@@ -340,38 +390,38 @@ fn sh_lex(src: i64) -> i64 {
 }
 
 // the current token
-fn tk_kind() -> i64 { return list_get(sh_tk, sh_p); }
-fn tk_text() -> i64 { return list_get(sh_tt, sh_p); }
-fn tk_is(s: i64) -> i64 {
+fn shk_kind() -> i64 { return list_get(sh_tk, sh_p); }
+fn shk_text() -> i64 { return list_get(sh_tt, sh_p); }
+fn shk_is(s: i64) -> i64 {
     if list_get(sh_tk, sh_p) == 0 { return 0; }
     return text_same(list_get(sh_tt, sh_p), s);
 }
-fn tk_next() -> i64 {
+fn shk_next() -> i64 {
     if list_get(sh_tk, sh_p) != 0 {
         sh_p = sh_p + 1;
     }
     return 0;
 }
-fn tk_expect(s: i64) -> i64 {
-    if tk_is(s) {
-        tk_next();
+fn shk_expect(s: i64) -> i64 {
+    if shk_is(s) {
+        shk_next();
         return 1;
     }
     var m: text = "expected '";
     text_add(m, s);
     text_add(m, "', found '");
-    text_add(m, tk_text());
+    text_add(m, shk_text());
     text_add(m, "'");
     sh_fail(m);
     return 0;
 }
-fn tk_name() -> i64 {
-    if tk_kind() != 1 {
+fn shk_name() -> i64 {
+    if shk_kind() != 1 {
         sh_fail("a name is expected here");
         return text_new();
     }
-    var t: i64 = tk_text();
-    tk_next();
+    var t: i64 = shk_text();
+    shk_next();
     return t;
 }
 
@@ -406,7 +456,7 @@ fn sh_type_named(t: i64) -> i64 {
 }
 
 fn sh_parse_type() -> i64 {
-    var t: i64 = tk_name();
+    var t: i64 = shk_name();
     var ty: i64 = sh_type_named(t);
     if ty == 0 && !sh_bad() {
         sh_fail("a type is expected: float, vec2, vec3, vec4, mat4, bool or uint");
@@ -417,8 +467,8 @@ fn sh_parse_type() -> i64 {
 // ---------------------------------------------------------- expressions ---
 fn sh_primary() -> i64 {
     if sh_bad() { return node(NK_NUM, -1, -1, -1, 0); }
-    if tk_kind() == 2 {
-        var lit: i64 = tk_text();
+    if shk_kind() == 2 {
+        var lit: i64 = shk_text();
         if text_at(lit, text_len(lit) - 1) == 117 {
             var un: i64 = node(NK_UNUM, -1, -1, -1, 0);
             var digits: i64 = text_part(lit, 0, text_len(lit) - 1);
@@ -434,28 +484,28 @@ fn sh_primary() -> i64 {
                 sh_fail("a uint is at most 4294967295");
             }
             list_set_real(nnum, un, uv as f64);
-            tk_next();
+            shk_next();
             return un;
         }
         var nd: i64 = node(NK_NUM, -1, -1, -1, 0);
         list_set_real(nnum, nd, text_to_real(lit));
-        tk_next();
+        shk_next();
         return nd;
     }
-    if tk_is("(") {
-        tk_next();
+    if shk_is("(") {
+        shk_next();
         var e: i64 = sh_expr();
-        tk_expect(")");
+        shk_expect(")");
         return e;
     }
-    if tk_kind() == 1 {
-        var name: i64 = tk_text();
-        tk_next();
-        if tk_is("(") {
-            tk_next();
+    if shk_kind() == 1 {
+        var name: i64 = shk_text();
+        shk_next();
+        if shk_is("(") {
+            shk_next();
             var first: i64 = -1;
             var last: i64 = -1;
-            while !tk_is(")") && !sh_bad() && tk_kind() != 0 {
+            while !shk_is(")") && !sh_bad() && shk_kind() != 0 {
                 var a: i64 = node(NK_ARG, sh_expr(), -1, -1, 0);
                 if first == -1 {
                     first = a;
@@ -463,43 +513,43 @@ fn sh_primary() -> i64 {
                     list_set(nb, last, a);
                 }
                 last = a;
-                if !tk_is(")") {
-                    tk_expect(",");
+                if !shk_is(")") {
+                    shk_expect(",");
                 }
             }
-            tk_expect(")");
+            shk_expect(")");
             return node(NK_CALL, first, -1, -1, name);
         }
         return node(NK_NAME, -1, -1, -1, name);
     }
     sh_fail("an expression is expected here");
-    tk_next();
+    shk_next();
     return node(NK_NUM, -1, -1, -1, 0);
 }
 
 fn sh_postfix() -> i64 {
     var e: i64 = sh_primary();
-    if tk_is("[") && list_get(nk, e) == NK_NAME && !sh_bad() {
-        tk_next();
+    if shk_is("[") && list_get(nk, e) == NK_NAME && !sh_bad() {
+        shk_next();
         var ix: i64 = sh_expr();
-        tk_expect("]");
+        shk_expect("]");
         e = node(NK_INDEX, ix, -1, -1, list_get(ntx, e));
     }
-    while tk_is(".") && !sh_bad() {
-        tk_next();
-        var s: i64 = tk_name();
+    while shk_is(".") && !sh_bad() {
+        shk_next();
+        var s: i64 = shk_name();
         e = node(NK_SWZ, e, -1, -1, s);
     }
     return e;
 }
 
 fn sh_unary() -> i64 {
-    if tk_is("-") {
-        tk_next();
+    if shk_is("-") {
+        shk_next();
         return node(NK_NEG, sh_unary(), -1, -1, 0);
     }
-    if tk_is("!") {
-        tk_next();
+    if shk_is("!") {
+        shk_next();
         return node(NK_NOT, sh_unary(), -1, -1, 0);
     }
     return sh_postfix();
@@ -507,9 +557,9 @@ fn sh_unary() -> i64 {
 
 fn sh_mul() -> i64 {
     var e: i64 = sh_unary();
-    while (tk_is("*") || tk_is("/") || tk_is("%")) && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while (shk_is("*") || shk_is("/") || shk_is("%")) && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_unary(), -1, op);
     }
     return e;
@@ -517,9 +567,9 @@ fn sh_mul() -> i64 {
 
 fn sh_add() -> i64 {
     var e: i64 = sh_mul();
-    while (tk_is("+") || tk_is("-")) && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while (shk_is("+") || shk_is("-")) && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_mul(), -1, op);
     }
     return e;
@@ -527,9 +577,9 @@ fn sh_add() -> i64 {
 
 fn sh_shift() -> i64 {
     var e: i64 = sh_add();
-    while (tk_is("<<") || tk_is(">>")) && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while (shk_is("<<") || shk_is(">>")) && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_add(), -1, op);
     }
     return e;
@@ -537,9 +587,9 @@ fn sh_shift() -> i64 {
 
 fn sh_cmp() -> i64 {
     var e: i64 = sh_shift();
-    while (tk_is("<") || tk_is(">") || tk_is("<=") || tk_is(">=") || tk_is("==") || tk_is("!=")) && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while (shk_is("<") || shk_is(">") || shk_is("<=") || shk_is(">=") || shk_is("==") || shk_is("!=")) && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_shift(), -1, op);
     }
     return e;
@@ -548,9 +598,9 @@ fn sh_cmp() -> i64 {
 // the bit operators, below the comparisons: & then ^ then |
 fn sh_bitand() -> i64 {
     var e: i64 = sh_cmp();
-    while tk_is("&") && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while shk_is("&") && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_cmp(), -1, op);
     }
     return e;
@@ -558,9 +608,9 @@ fn sh_bitand() -> i64 {
 
 fn sh_bitxor() -> i64 {
     var e: i64 = sh_bitand();
-    while tk_is("^") && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while shk_is("^") && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_bitand(), -1, op);
     }
     return e;
@@ -568,9 +618,9 @@ fn sh_bitxor() -> i64 {
 
 fn sh_bitor() -> i64 {
     var e: i64 = sh_bitxor();
-    while tk_is("|") && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while shk_is("|") && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_bitxor(), -1, op);
     }
     return e;
@@ -578,9 +628,9 @@ fn sh_bitor() -> i64 {
 
 fn sh_and() -> i64 {
     var e: i64 = sh_bitor();
-    while tk_is("&&") && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while shk_is("&&") && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_bitor(), -1, op);
     }
     return e;
@@ -588,9 +638,9 @@ fn sh_and() -> i64 {
 
 fn sh_expr() -> i64 {
     var e: i64 = sh_and();
-    while tk_is("||") && !sh_bad() {
-        var op: i64 = tk_text();
-        tk_next();
+    while shk_is("||") && !sh_bad() {
+        var op: i64 = shk_text();
+        shk_next();
         e = node(NK_BIN, e, sh_and(), -1, op);
     }
     return e;
@@ -598,10 +648,10 @@ fn sh_expr() -> i64 {
 
 // ----------------------------------------------------------- statements ---
 fn sh_block() -> i64 {
-    tk_expect("{");
+    shk_expect("{");
     var first: i64 = -1;
     var last: i64 = -1;
-    while !tk_is("}") && tk_kind() != 0 && !sh_bad() {
+    while !shk_is("}") && shk_kind() != 0 && !sh_bad() {
         var s: i64 = node(NK_LIST, sh_stmt(), -1, -1, 0);
         if first == -1 {
             first = s;
@@ -610,48 +660,48 @@ fn sh_block() -> i64 {
         }
         last = s;
     }
-    tk_expect("}");
+    shk_expect("}");
     return node(NK_BLOCK, first, -1, -1, 0);
 }
 
 fn sh_stmt() -> i64 {
-    if tk_is("let") {
-        tk_next();
-        var name: i64 = tk_name();
-        tk_expect("=");
+    if shk_is("let") {
+        shk_next();
+        var name: i64 = shk_name();
+        shk_expect("=");
         var e: i64 = sh_expr();
-        tk_expect(";");
+        shk_expect(";");
         return node(NK_LET, e, -1, -1, name);
     }
-    if tk_is("var") {
-        tk_next();
-        var vname: i64 = tk_name();
+    if shk_is("var") {
+        shk_next();
+        var vname: i64 = shk_name();
         var ty: i64 = 0;
-        if tk_is(":") {
-            tk_next();
+        if shk_is(":") {
+            shk_next();
             ty = sh_parse_type();
         }
         var init: i64 = -1;
-        if tk_is("=") {
-            tk_next();
+        if shk_is("=") {
+            shk_next();
             init = sh_expr();
         }
         if ty == 0 && init == -1 && !sh_bad() {
             sh_fail("a var needs a type or a value");
         }
-        tk_expect(";");
+        shk_expect(";");
         var v: i64 = node(NK_VAR, init, -1, -1, vname);
         list_set(nty, v, ty);
         return v;
     }
-    if tk_is("if") {
-        tk_next();
+    if shk_is("if") {
+        shk_next();
         var cond: i64 = sh_expr();
         var then_b: i64 = sh_block();
         var else_b: i64 = -1;
-        if tk_is("else") {
-            tk_next();
-            if tk_is("if") {
+        if shk_is("else") {
+            shk_next();
+            if shk_is("if") {
                 // else if: a block of one if
                 var inner: i64 = sh_stmt();
                 var l: i64 = node(NK_LIST, inner, -1, -1, 0);
@@ -662,63 +712,86 @@ fn sh_stmt() -> i64 {
         }
         return node(NK_IF, cond, then_b, else_b, 0);
     }
-    if tk_is("for") {
-        tk_next();
-        var lv: i64 = tk_name();
-        if !tk_is("in") {
+    if shk_is("for") {
+        shk_next();
+        var lv: i64 = shk_name();
+        if !shk_is("in") {
             sh_fail("for i in A..B { } is the only loop");
         }
-        tk_next();
+        shk_next();
+        // for i in 0..4: numbers, the body repeated (i a float); any other
+        // bound (a uniform, a uint, 0u..n): a real loop, i a uint
         var lo: i64 = 0;
         var hi: i64 = 0;
-        if tk_kind() == 2 {
-            lo = text_to_int(tk_text());
-            tk_next();
+        var lo_e: i64 = -1;
+        var hi_e: i64 = -1;
+        if sh_lit_bound() {
+            lo = text_to_int(shk_text());
+            shk_next();
         } else {
-            sh_fail("the loop's range is written in numbers: for i in 0..4");
+            lo_e = sh_add();
         }
-        tk_expect("..");
-        if tk_kind() == 2 {
-            hi = text_to_int(tk_text());
-            tk_next();
+        shk_expect("..");
+        if sh_lit_bound() && shk_is_after_block() {
+            hi = text_to_int(shk_text());
+            shk_next();
         } else {
-            sh_fail("the loop's range is written in numbers: for i in 0..4");
+            hi_e = sh_add();
+        }
+        if lo_e != -1 || hi_e != -1 {
+            if lo_e == -1 {
+                lo_e = node(NK_UNUM, -1, -1, -1, 0);
+                list_set_real(nnum, lo_e, lo as f64);
+            }
+            if hi_e == -1 {
+                hi_e = node(NK_UNUM, -1, -1, -1, 0);
+                list_set_real(nnum, hi_e, hi as f64);
+            }
+            var rbody: i64 = sh_block();
+            return node(NK_LOOP, lo_e, hi_e, rbody, lv);
         }
         var body: i64 = sh_block();
         var f: i64 = node(NK_FOR, lo, hi, body, lv);
         return f;
     }
-    if tk_is("discard") {
-        tk_next();
-        tk_expect(";");
+    if shk_is("discard") {
+        shk_next();
+        shk_expect(";");
         return node(NK_DISCARD, -1, -1, -1, 0);
     }
+    if shk_is("barrier") && sh_p + 1 < list_len(sh_tt) && text_same(list_get(sh_tt, sh_p + 1), "(") {
+        shk_next();
+        shk_expect("(");
+        shk_expect(")");
+        shk_expect(";");
+        return node(NK_BARRIER, -1, -1, -1, 0);
+    }
     // a call alone: atomic_add(counter[0u], 1u);
-    if tk_kind() == 1 && sh_p + 1 < list_len(sh_tt) && text_same(list_get(sh_tt, sh_p + 1), "(") {
+    if shk_kind() == 1 && sh_p + 1 < list_len(sh_tt) && text_same(list_get(sh_tt, sh_p + 1), "(") {
         var call: i64 = sh_expr();
-        tk_expect(";");
+        shk_expect(";");
         return node(NK_EXPR, call, -1, -1, 0);
     }
     // name = e;  name op= e;  buffer[i] = e;  buffer[i] op= e;
-    var target: i64 = tk_name();
+    var target: i64 = shk_name();
     var at: i64 = -1;
-    if tk_is("[") {
-        tk_next();
+    if shk_is("[") {
+        shk_next();
         at = sh_expr();
-        tk_expect("]");
+        shk_expect("]");
     }
     var op: i64 = 0;
-    if tk_is("+=") { op = "+"; }
-    if tk_is("-=") { op = "-"; }
-    if tk_is("*=") { op = "*"; }
-    if tk_is("/=") { op = "/"; }
+    if shk_is("+=") { op = "+"; }
+    if shk_is("-=") { op = "-"; }
+    if shk_is("*=") { op = "*"; }
+    if shk_is("/=") { op = "/"; }
     if op == 0 {
-        tk_expect("=");
+        shk_expect("=");
     } else {
-        tk_next();
+        shk_next();
     }
     var val: i64 = sh_expr();
-    tk_expect(";");
+    shk_expect(";");
     if op != 0 {
         var lhs: i64 = node(NK_NAME, -1, -1, -1, target);
         if at != -1 {
@@ -727,6 +800,24 @@ fn sh_stmt() -> i64 {
         val = node(NK_BIN, lhs, val, -1, op);
     }
     return node(NK_SET, val, -1, at, target);
+}
+
+// a loop bound written as a plain number (0, 4; not 4u, not 4.0)
+fn sh_lit_bound() -> i64 {
+    if shk_kind() != 2 { return 0; }
+    var t: i64 = shk_text();
+    var i: i64 = 0;
+    while i < text_len(t) {
+        if sh_is_digit(text_at(t, i)) == 0 { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// the token after this one opens the loop's body: the bound is the number alone
+fn shk_is_after_block() -> i64 {
+    if sh_p + 1 < list_len(sh_tt) && text_same(list_get(sh_tt, sh_p + 1), "{") { return 1; }
+    return 0;
 }
 
 fn sh_find_text(l: i64, t: i64) -> i64 {
@@ -756,15 +847,15 @@ fn sh_size(t: i64) -> i64 {
 
 fn sh_program() -> i64 {
     var off: i64 = 0;
-    while tk_kind() != 0 && !sh_bad() {
-        if tk_is("uniform") {
-            tk_next();
-            tk_expect("{");
-            while !tk_is("}") && tk_kind() != 0 && !sh_bad() {
-                var un: i64 = tk_name();
-                tk_expect(":");
+    while shk_kind() != 0 && !sh_bad() {
+        if shk_is("uniform") {
+            shk_next();
+            shk_expect("{");
+            while !shk_is("}") && shk_kind() != 0 && !sh_bad() {
+                var un: i64 = shk_name();
+                shk_expect(":");
                 var ut: i64 = sh_parse_type();
-                tk_expect(";");
+                shk_expect(";");
                 if ut == SH_BOOL && !sh_bad() {
                     sh_fail("a uniform is a number, a vector or a matrix");
                 }
@@ -775,72 +866,149 @@ fn sh_program() -> i64 {
                 list_add(u_off, off);
                 off = off + sh_size(ut);
             }
-            tk_expect("}");
-        } else if tk_is("texture") {
-            tk_next();
-            list_add(tx_name, tk_name());
-            tk_expect(";");
-            if list_len(tx_name) > 4 && !sh_bad() {
-                sh_fail("a shader reads 4 textures at most");
+            shk_expect("}");
+        } else if shk_is("texture") {
+            shk_next();
+            list_add(tx_name, shk_name());
+            shk_expect(";");
+            if list_len(tx_name) > 8 && !sh_bad() {
+                sh_fail("a shader reads 8 textures at most");
             }
-        } else if tk_is("in") || tk_is("instance") {
+        } else if shk_is("in") || shk_is("instance") {
             // 'instance' inputs change once an instance, not once a corner;
             // they come after the 'in' ones, at the next locations
             var per_inst: i64 = 0;
-            if tk_is("instance") { per_inst = 1; }
+            if shk_is("instance") { per_inst = 1; }
             if per_inst == 0 && in_ninst > 0 && !sh_bad() {
                 sh_fail("the 'in' inputs come before the 'instance' ones");
             }
             in_ninst = in_ninst + per_inst;
-            tk_next();
-            list_add(in_name, tk_name());
-            tk_expect(":");
+            shk_next();
+            list_add(in_name, shk_name());
+            shk_expect(":");
             var it: i64 = sh_parse_type();
             if it == SH_MAT4 || it == SH_BOOL || it == SH_UINT {
                 sh_fail("an input is a float or a vector");
             }
             list_add(in_type, it);
-            tk_expect(";");
-        } else if tk_is("var") {
-            tk_next();
-            list_add(vy_name, tk_name());
-            tk_expect(":");
+            shk_expect(";");
+        } else if shk_is("var") {
+            shk_next();
+            list_add(vy_name, shk_name());
+            shk_expect(":");
             var vt: i64 = sh_parse_type();
             if vt == SH_MAT4 || vt == SH_BOOL || vt == SH_UINT {
                 sh_fail("what the vertex part passes on is a float or a vector");
             }
             list_add(vy_type, vt);
-            tk_expect(";");
-        } else if tk_is("buffer") {
-            tk_next();
-            list_add(bf_name, tk_name());
-            tk_expect(":");
+            shk_expect(";");
+        } else if shk_is("buffer") {
+            shk_next();
+            list_add(bf_name, shk_name());
+            shk_expect(":");
             var bt: i64 = sh_parse_type();
             if bt != SH_FLOAT && bt != SH_VEC2 && bt != SH_VEC4 && bt != SH_UINT && !sh_bad() {
                 sh_fail("a buffer holds floats, vec2s, vec4s or uints");
             }
             list_add(bf_type, bt);
             list_add(bf_atomic, 0);
-            tk_expect(";");
-            if list_len(bf_name) > 4 && !sh_bad() {
-                sh_fail("a compute shader has 4 buffers at most");
+            shk_expect(";");
+            if list_len(bf_name) > SH_MAX_BUFFERS && !sh_bad() {
+                sh_fail("a compute shader has 16 buffers at most");
             }
-        } else if tk_is("compute") {
-            tk_next();
+        } else if shk_is("workgroup") {
+            // workgroup var tile: [float; 256];  memory the runs of one
+            // workgroup share (compute)
+            shk_next();
+            if !shk_is("var") && !sh_bad() {
+                sh_fail("workgroup var name: [type; items];");
+            }
+            shk_next();
+            var wn: i64 = shk_name();
+            shk_expect(":");
+            shk_expect("[");
+            var wt: i64 = sh_parse_type();
+            shk_expect(";");
+            var wl: i64 = 0;
+            if shk_kind() == 2 && !sh_bad() {
+                wl = text_to_int(shk_text());
+                if text_at(shk_text(), text_len(shk_text()) - 1) == 117 {
+                    wl = text_to_int(text_part(shk_text(), 0, text_len(shk_text()) - 1));
+                }
+                shk_next();
+            } else {
+                sh_fail("a workgroup array's items are a number: [float; 256]");
+            }
+            shk_expect("]");
+            shk_expect(";");
+            if wt != SH_FLOAT && wt != SH_VEC2 && wt != SH_VEC4 && wt != SH_UINT && !sh_bad() {
+                sh_fail("a workgroup array holds floats, vec2s, vec4s or uints");
+            }
+            if (wl < 1 || wl > 4096) && !sh_bad() {
+                sh_fail("a workgroup array has 1 to 4096 items");
+            }
+            if (sh_find_text(wg_name, wn) != -1 || sh_find_text(bf_name, wn) != -1) && !sh_bad() {
+                sh_fail("this name is declared twice");
+            }
+            list_add(wg_name, wn);
+            list_add(wg_type, wt);
+            list_add(wg_len, wl);
+        } else if shk_is("compute") {
+            shk_next();
+            // compute(16, 16) { }: the workgroup's size, 64 x 1 x 1 when not said
+            if shk_is("(") {
+                shk_next();
+                var dims: [i64; 3];
+                dims[0] = 1; dims[1] = 1; dims[2] = 1;
+                var nd: i64 = 0;
+                while nd < 3 && !sh_bad() {
+                    if shk_kind() != 2 {
+                        sh_fail("a workgroup's size is written in numbers: compute(16, 16)");
+                    } else {
+                        dims[nd] = text_to_int(shk_text());
+                        shk_next();
+                    }
+                    nd = nd + 1;
+                    if shk_is(",") {
+                        shk_next();
+                    } else {
+                        nd = 3;
+                    }
+                }
+                shk_expect(")");
+                sh_wx = dims[0];
+                sh_wy = dims[1];
+                sh_wz = dims[2];
+                if (sh_wx < 1 || sh_wy < 1 || sh_wz < 1 || sh_wz > 64 || sh_wx * sh_wy * sh_wz > 256) && !sh_bad() {
+                    sh_fail("a workgroup has 1 to 256 runs (x * y * z), z at most 64");
+                }
+            }
             sh_cs = sh_block();
-        } else if tk_is("vertex") {
-            tk_next();
+        } else if shk_is("vertex") {
+            shk_next();
             sh_vs = sh_block();
-        } else if tk_is("fragment") {
-            tk_next();
+        } else if shk_is("fragment") {
+            shk_next();
             sh_fs = sh_block();
         } else {
-            sh_fail("expected uniform, texture, in, instance, var, buffer, vertex, fragment or compute");
+            sh_fail("expected uniform, texture, in, instance, var, buffer, workgroup, vertex, fragment or compute");
         }
     }
     if sh_cs != -1 && !sh_bad() {
         if sh_vs != -1 || sh_fs != -1 || list_len(in_name) > 0 || list_len(vy_name) > 0 {
-            sh_fail("a compute shader has buffers, uniforms, textures and compute { } only");
+            sh_fail("a compute shader has buffers, uniforms, textures, workgroup arrays and compute { } only");
+        }
+        var wbytes: i64 = 0;
+        var wi: i64 = 0;
+        while wi < list_len(wg_name) {
+            wbytes = wbytes + list_get(wg_len, wi) * sh_size(list_get(wg_type, wi));
+            wi = wi + 1;
+        }
+        if wbytes > SH_WG_BYTES && !sh_bad() {
+            sh_fail("the workgroup arrays take more than 16384 bytes");
+        }
+        if list_len(tx_name) > 4 && !sh_bad() {
+            sh_fail("a compute shader reads 4 textures at most");
         }
         if list_len(bf_name) == 0 && !sh_bad() {
             sh_fail("a compute shader works on buffers: declare one, buffer name: vec4;");
@@ -849,6 +1017,11 @@ fn sh_program() -> i64 {
         off = (off + 3) / 4 * 4;
         list_add(u_name, "count");
         list_add(u_type, SH_FLOAT);
+        list_add(u_off, off);
+        off = off + 4;
+        // the same, as a uint: exact past 16M items
+        list_add(u_name, "item_count");
+        list_add(u_type, SH_UINT);
         list_add(u_off, off);
         off = off + 4;
         // and each buffer's items: an index past the last reads and writes
@@ -869,6 +1042,9 @@ fn sh_program() -> i64 {
     }
     if list_len(bf_name) > 0 && !sh_bad() {
         sh_fail("buffers are for compute shaders: compute { } is their part");
+    }
+    if list_len(wg_name) > 0 && !sh_bad() {
+        sh_fail("workgroup arrays are for compute shaders");
     }
     u_size = (off + 15) / 16 * 16;
     if sh_vs == -1 && !sh_bad() {
@@ -942,13 +1118,18 @@ fn sh_resolve(nd: i64, write: i64) -> i64 {
     var d: i64 = sc_find(t);
     if d != -1 {
         var dk: i64 = list_get(nk, d);
-        if dk == NK_FOR {
+        if dk == NK_FOR || dk == NK_LOOP {
             if write == 1 {
                 return sh_fail_at(nd, "a loop's counter cannot be written");
             }
-            list_set(nres, nd, RS_LOOP);
             list_set(nidx, nd, d);
-            list_set(nty, nd, SH_FLOAT);
+            if dk == NK_LOOP {
+                list_set(nres, nd, RS_ULOOP);
+                list_set(nty, nd, SH_UINT);
+            } else {
+                list_set(nres, nd, RS_LOOP);
+                list_set(nty, nd, SH_FLOAT);
+            }
             return 1;
         }
         if dk == NK_LET && write == 1 {
@@ -998,8 +1179,8 @@ fn sh_resolve(nd: i64, write: i64) -> i64 {
     if write == 1 {
         return sh_fail_at(nd, "this cannot be written: a var, position (vertex), color (fragment) or a buffer's item (compute) can");
     }
-    if sh_find_text(bf_name, t) != -1 {
-        return sh_fail_at(nd, "a buffer is read an item at a time: name[i]");
+    if sh_find_text(bf_name, t) != -1 || sh_find_text(wg_name, t) != -1 {
+        return sh_fail_at(nd, "a buffer or a workgroup array is read an item at a time: name[i]");
     }
     i = sh_find_text(u_name, t);
     if i != -1 {
@@ -1007,6 +1188,16 @@ fn sh_resolve(nd: i64, write: i64) -> i64 {
         list_set(nidx, nd, i);
         list_set(nty, nd, list_get(u_type, i));
         return 1;
+    }
+    // the compute part's uints: which run this is
+    if sh_stage == 2 {
+        var bk: i64 = sh_builtin_of(t);
+        if bk != -1 {
+            list_set(nres, nd, RS_BUILTIN);
+            list_set(nidx, nd, bk);
+            list_set(nty, nd, SH_UINT);
+            return 1;
+        }
     }
     i = sh_find_text(in_name, t);
     if i != -1 {
@@ -1033,6 +1224,22 @@ fn sh_resolve(nd: i64, write: i64) -> i64 {
     var m: text = "unknown name: ";
     text_add(m, t);
     return sh_fail_at(nd, m);
+}
+
+// item 0, gid_x .. gid_z 1-3, lid_x .. 4-6, group_x .. 7-9, lindex 10; -1 none
+fn sh_builtin_of(t: i64) -> i64 {
+    if text_same(t, "item") { return 0; }
+    if text_same(t, "gid_x") { return 1; }
+    if text_same(t, "gid_y") { return 2; }
+    if text_same(t, "gid_z") { return 3; }
+    if text_same(t, "lid_x") { return 4; }
+    if text_same(t, "lid_y") { return 5; }
+    if text_same(t, "lid_z") { return 6; }
+    if text_same(t, "group_x") { return 7; }
+    if text_same(t, "group_y") { return 8; }
+    if text_same(t, "group_z") { return 9; }
+    if text_same(t, "lindex") { return 10; }
+    return -1;
 }
 
 fn sh_arg(cn: i64, k: i64) -> i64 {
@@ -1158,7 +1365,7 @@ fn sh_check_call(nd: i64) -> i64 {
         if sh_stage != 2 {
             return sh_fail_at(nd, "atomic_ functions are for compute shaders");
         }
-        if n != 2 || list_get(nk, bn) != NK_INDEX || list_get(nty, bn) != SH_UINT || list_get(nty, sh_arg(nd, 1)) != SH_UINT {
+        if n != 2 || list_get(nk, bn) != NK_INDEX || list_get(nres, bn) == RS_WG || list_get(nty, bn) != SH_UINT || list_get(nty, sh_arg(nd, 1)) != SH_UINT {
             return sh_fail_at(nd, "atomic_add(buffer[i], value): an item of a uint buffer, and a uint");
         }
         list_set(bf_atomic, list_get(nidx, bn), 1);
@@ -1181,6 +1388,21 @@ fn sh_check_call(nd: i64) -> i64 {
             return sh_fail_at(nd, "this function takes one float or vector");
         }
         list_set(nty, nd, t0);
+        return 1;
+    }
+    // two 16-bit floats in a uint: half the memory of two floats
+    if text_same(f, "pack_half2") {
+        if n != 1 || t0 != SH_VEC2 {
+            return sh_fail_at(nd, "pack_half2(v) takes a vec2: two halves in a uint");
+        }
+        list_set(nty, nd, SH_UINT);
+        return 1;
+    }
+    if text_same(f, "unpack_half2") {
+        if n != 1 || t0 != SH_UINT {
+            return sh_fail_at(nd, "unpack_half2(u) takes a uint: its two halves as a vec2");
+        }
+        list_set(nty, nd, SH_VEC2);
         return 1;
     }
     if text_same(f, "length") {
@@ -1372,11 +1594,25 @@ fn sh_declare(name: i64, decl: i64) -> i64 {
     return 1;
 }
 
-// name[i]: an item of a buffer, i a float (the item's number)
+// name[i]: an item of a buffer or of a workgroup array, i a float or a
+// uint (the item's number)
 fn sh_check_index(nd: i64) -> i64 {
     var b: i64 = sh_find_text(bf_name, list_get(ntx, nd));
+    var wa: i64 = sh_find_text(wg_name, list_get(ntx, nd));
+    if wa != -1 {
+        sh_check_expr(list_get(na, nd));
+        if sh_bad() { return 0; }
+        var wt: i64 = list_get(nty, list_get(na, nd));
+        if wt != SH_FLOAT && wt != SH_UINT {
+            return sh_fail_at(nd, "an item's number is a float or a uint: name[index]");
+        }
+        list_set(nres, nd, RS_WG);
+        list_set(nidx, nd, wa);
+        list_set(nty, nd, list_get(wg_type, wa));
+        return 1;
+    }
     if b == -1 {
-        var m: text = "only a buffer is read as name[i], and this is none: ";
+        var m: text = "only a buffer or a workgroup array is read as name[i], and this is none: ";
         text_add(m, list_get(ntx, nd));
         return sh_fail_at(nd, m);
     }
@@ -1439,10 +1675,37 @@ fn sh_check_stmt(s: i64) -> i64 {
         if list_get(nty, list_get(na, s)) != SH_BOOL {
             return sh_fail_at(s, "if takes a condition");
         }
+        sh_if_depth = sh_if_depth + 1;
         sh_check_block(list_get(nb, s));
         if list_get(nc, s) != -1 {
             sh_check_block(list_get(nc, s));
         }
+        sh_if_depth = sh_if_depth - 1;
+        return 1;
+    }
+    if k == NK_LOOP {
+        sh_check_expr(list_get(na, s));
+        sh_check_expr(list_get(nb, s));
+        if sh_bad() { return 0; }
+        if list_get(nty, list_get(na, s)) != SH_UINT || list_get(nty, list_get(nb, s)) != SH_UINT {
+            return sh_fail_at(s, "a loop of bounds known when it runs counts in uints: for i in 0u..n (n a uint)");
+        }
+        sh_loop_depth = sh_loop_depth + 1;
+        sc_push();
+        sh_declare(list_get(ntx, s), s);
+        sh_check_block(list_get(nc, s));
+        sc_pop();
+        sh_loop_depth = sh_loop_depth - 1;
+        return 1;
+    }
+    if k == NK_BARRIER {
+        if sh_stage != 2 {
+            return sh_fail_at(s, "barrier() is for compute shaders");
+        }
+        if sh_if_depth > 0 {
+            return sh_fail_at(s, "barrier() is reached by every run of the workgroup: not inside an if");
+        }
+        sh_barrier = 1;
         return 1;
     }
     if k == NK_FOR {
@@ -1458,6 +1721,9 @@ fn sh_check_stmt(s: i64) -> i64 {
     if k == NK_DISCARD {
         if sh_stage != 1 {
             return sh_fail_at(s, "discard is for the fragment part");
+        }
+        if sh_loop_depth > 0 {
+            return sh_fail_at(s, "discard is not inside a loop of bounds known when it runs");
         }
         return 1;
     }
@@ -1536,6 +1802,19 @@ fn tb_arg_as(e: i64, t: i64) -> i64 {
 // taken as the last (len<k>_, set by gpu_run)
 fn tb_item(e: i64) -> i64 {
     text_add(sh_out, list_get(ntx, e));
+    if list_get(nres, e) == RS_WG {
+        // a workgroup array's item: past the last, the last
+        if sh_msl == 1 {
+            text_add(sh_out, "_w[min(uint(");
+        } else {
+            text_add(sh_out, "_w[min(u32(");
+        }
+        tb_expr(list_get(na, e));
+        text_add(sh_out, "), ");
+        text_add_int(sh_out, list_get(wg_len, list_get(nidx, e)) - 1);
+        text_add(sh_out, "u)]");
+        return 0;
+    }
     if sh_msl == 1 {
         text_add(sh_out, "_b[min(uint(");
     } else {
@@ -1587,6 +1866,14 @@ fn tb_expr(e: i64) -> i64 {
             tb_num(list_get_real(sh_loopv, list_get(nidx, e)));
         } else if r == RS_INDEX {
             text_add(sh_out, "kidx_");
+        } else if r == RS_BUILTIN {
+            var bk: i64 = list_get(nidx, e);
+            if bk == 0 { text_add(sh_out, "item_"); }
+            if bk >= 1 && bk <= 3 { text_add(sh_out, "gid_."); }
+            if bk >= 4 && bk <= 6 { text_add(sh_out, "lid_."); }
+            if bk >= 7 && bk <= 9 { text_add(sh_out, "wid_."); }
+            if bk >= 1 && bk <= 9 { text_add(sh_out, text_part("xyz", (bk - 1) % 3, 1)); }
+            if bk == 10 { text_add(sh_out, "lix_"); }
         } else {
             text_add(sh_out, t);
             text_add(sh_out, "_");
@@ -1607,7 +1894,10 @@ fn tb_expr(e: i64) -> i64 {
     }
     if k == NK_INDEX {
         // an item of a buffer atomic_ functions work on is read atomically
-        var atomic: i64 = list_get(bf_atomic, list_get(nidx, e));
+        var atomic: i64 = 0;
+        if list_get(nres, e) != RS_WG {
+            atomic = list_get(bf_atomic, list_get(nidx, e));
+        }
         if atomic == 1 {
             if sh_msl == 1 {
                 text_add(sh_out, "atomic_load_explicit(&");
@@ -1729,6 +2019,27 @@ fn tb_expr(e: i64) -> i64 {
             text_add(sh_out, ")");
             return 0;
         }
+        if text_same(f, "pack_half2") || text_same(f, "unpack_half2") {
+            var pk: i64 = text_same(f, "pack_half2");
+            if sh_msl == 1 {
+                if pk {
+                    text_add(sh_out, "as_type<uint>(half2(");
+                } else {
+                    text_add(sh_out, "float2(as_type<half2>(");
+                }
+                tb_expr(sh_arg(e, 0));
+                text_add(sh_out, "))");
+            } else {
+                if pk {
+                    text_add(sh_out, "pack2x16float(");
+                } else {
+                    text_add(sh_out, "unpack2x16float(");
+                }
+                tb_expr(sh_arg(e, 0));
+                text_add(sh_out, ")");
+            }
+            return 0;
+        }
         if text_same(f, "vec2") || text_same(f, "vec3") || text_same(f, "vec4") || text_same(f, "float") || text_same(f, "uint") {
             text_add(sh_out, tb_type(rt2));
         } else {
@@ -1839,7 +2150,7 @@ fn tb_stmt(s: i64) -> i64 {
     }
     if k == NK_SET {
         var tg: i64 = list_get(nb, s);
-        if list_get(nk, tg) == NK_INDEX && list_get(bf_atomic, list_get(nidx, tg)) == 1 {
+        if list_get(nk, tg) == NK_INDEX && list_get(nres, tg) != RS_WG && list_get(bf_atomic, list_get(nidx, tg)) == 1 {
             // an item of an atomic buffer is written atomically
             if sh_msl == 1 {
                 text_add(sh_out, "atomic_store_explicit(&");
@@ -1887,6 +2198,44 @@ fn tb_stmt(s: i64) -> i64 {
             text_add(sh_out, "}");
         }
         text_add(sh_out, "\n");
+        return 0;
+    }
+    if k == NK_LOOP {
+        var cv: i64 = list_get(ntx, s);
+        if sh_msl == 1 {
+            text_add(sh_out, "for (uint ");
+        } else {
+            text_add(sh_out, "for (var ");
+        }
+        text_add(sh_out, cv);
+        if sh_msl == 1 {
+            text_add(sh_out, "_ = ");
+        } else {
+            text_add(sh_out, "_: u32 = ");
+        }
+        tb_expr(list_get(na, s));
+        text_add(sh_out, "; ");
+        text_add(sh_out, cv);
+        text_add(sh_out, "_ < ");
+        tb_expr(list_get(nb, s));
+        text_add(sh_out, "; ");
+        text_add(sh_out, cv);
+        text_add(sh_out, "_ = ");
+        text_add(sh_out, cv);
+        text_add(sh_out, "_ + 1u) {\n");
+        sh_ind = sh_ind + 1;
+        tb_block(list_get(nc, s));
+        sh_ind = sh_ind - 1;
+        tb_indent();
+        text_add(sh_out, "}\n");
+        return 0;
+    }
+    if k == NK_BARRIER {
+        if sh_msl == 1 {
+            text_add(sh_out, "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);\n");
+        } else {
+            text_add(sh_out, "workgroupBarrier();\n");
+        }
         return 0;
     }
     if k == NK_DISCARD {
@@ -1981,8 +2330,19 @@ fn tb_fout_return() -> i64 {
     return 0;
 }
 
-// a compute shader in WGSL: 64 runs a group, one an item, those past count
-// doing nothing
+// the workgroup's size, as x, y, z
+fn sh_wsize_text() -> i64 {
+    text_add_int(sh_out, sh_wx);
+    text_add(sh_out, ", ");
+    text_add_int(sh_out, sh_wy);
+    text_add(sh_out, ", ");
+    text_add_int(sh_out, sh_wz);
+    return 0;
+}
+
+// a compute shader in WGSL: its workgroup's runs (64 when not said), one
+// an item, those past the count doing nothing (unless it has a barrier:
+// every run of a workgroup has to reach it)
 fn sh_gen_wgsl_cs() -> text {
     sh_msl = 0;
     sh_out = text_new();
@@ -2004,8 +2364,26 @@ fn sh_gen_wgsl_cs() -> text {
         i = i + 1;
     }
     sh_wgsl_textures(2);
-    text_add(sh_out, "@compute @workgroup_size(64)\nfn cs_main(@builtin(global_invocation_id) gid_: vec3<u32>) {\n");
-    text_add(sh_out, "    let kidx_: f32 = f32(gid_.x);\n    if (kidx_ >= u.count) { return; }\n");
+    i = 0;
+    while i < list_len(wg_name) {
+        text_add(sh_out, "var<workgroup> ");
+        text_add(sh_out, list_get(wg_name, i));
+        text_add(sh_out, "_w: array<");
+        text_add(sh_out, tb_type(list_get(wg_type, i)));
+        text_add(sh_out, ", ");
+        text_add_int(sh_out, list_get(wg_len, i));
+        text_add(sh_out, ">;\n");
+        i = i + 1;
+    }
+    text_add(sh_out, "@compute @workgroup_size(");
+    sh_wsize_text();
+    text_add(sh_out, ")\nfn cs_main(@builtin(global_invocation_id) gid_: vec3<u32>, @builtin(local_invocation_id) lid_: vec3<u32>, @builtin(workgroup_id) wid_: vec3<u32>, @builtin(num_workgroups) nwg_: vec3<u32>, @builtin(local_invocation_index) lix_: u32) {\n");
+    text_add(sh_out, "    let item_: u32 = (wid_.x + wid_.y * nwg_.x + wid_.z * nwg_.x * nwg_.y) * ");
+    text_add_int(sh_out, sh_wx * sh_wy * sh_wz);
+    text_add(sh_out, "u + lix_;\n    let kidx_: f32 = f32(item_);\n");
+    if sh_barrier == 0 {
+        text_add(sh_out, "    if (item_ >= u.item_count) { return; }\n");
+    }
     sh_stage = 2;
     tb_block(sh_cs);
     text_add(sh_out, "}\n");
@@ -2044,8 +2422,24 @@ fn sh_gen_msl_cs() -> text {
         i = i + 1;
     }
     sh_msl_textures();
-    text_add(sh_out, ", uint gid_ [[thread_position_in_grid]]) {\n");
-    text_add(sh_out, "    const float kidx_ = float(gid_);\n    if (kidx_ >= u.count) { return; }\n");
+    text_add(sh_out, ", uint3 gid_ [[thread_position_in_grid]], uint3 lid_ [[thread_position_in_threadgroup]], uint3 wid_ [[threadgroup_position_in_grid]], uint3 nwg_ [[threadgroups_per_grid]], uint lix_ [[thread_index_in_threadgroup]]) {\n");
+    i = 0;
+    while i < list_len(wg_name) {
+        text_add(sh_out, "    threadgroup ");
+        text_add(sh_out, tb_type(list_get(wg_type, i)));
+        text_add(sh_out, " ");
+        text_add(sh_out, list_get(wg_name, i));
+        text_add(sh_out, "_w[");
+        text_add_int(sh_out, list_get(wg_len, i));
+        text_add(sh_out, "];\n");
+        i = i + 1;
+    }
+    text_add(sh_out, "    const uint item_ = (wid_.x + wid_.y * nwg_.x + wid_.z * nwg_.x * nwg_.y) * ");
+    text_add_int(sh_out, sh_wx * sh_wy * sh_wz);
+    text_add(sh_out, "u + lix_;\n    const float kidx_ = float(item_);\n");
+    if sh_barrier == 0 {
+        text_add(sh_out, "    if (item_ >= u.item_count) { return; }\n");
+    }
     sh_stage = 2;
     tb_block(sh_cs);
     text_add(sh_out, "}\n");
@@ -2263,6 +2657,12 @@ var sv_term: i64;      // the current block ended (discard)
 var sv_declid: i64;    // a let's value or a var's variable, by node
 var sv_buf: i64;       // a compute shader's buffers' variables
 var sv_kidx: i64;      // its index, as a float
+var sv_item: i64;      // and as a uint: item
+var sv_bgid: i64;      // the loaded uvec3s of gid_, lid_, group_ and lindex
+var sv_blid: i64;
+var sv_bwid: i64;
+var sv_blix: i64;
+var sv_wg: i64;        // the workgroup arrays' variables
 
 fn sv_id() -> i64 {
     var i: i64 = sv_next;
@@ -2515,6 +2915,17 @@ fn sv_index_ptr(e: i64) -> i64 {
         ui = sv_id();
         sv_i3(sv_body, 109, sv_type(11), ui, fi);  // OpConvertFToU
     }
+    if list_get(nres, e) == RS_WG {
+        // a workgroup array's item: past the last, the last
+        var wk: i64 = list_get(nidx, e);
+        var wargs: i64 = list_new();
+        list_add(wargs, ui);
+        list_add(wargs, sv_uconst(list_get(wg_len, wk) - 1));
+        ui = sv_ext(SH_UINT, 38, wargs);           // UMin
+        var wac: i64 = sv_id();
+        sv_i4(sv_body, 65, sv_ptr(4, t), wac, list_get(sv_wg, wk), ui);
+        return wac;
+    }
     // past the last item: the last (len<k>_ - 1, set by gpu_run)
     var bk: i64 = list_get(nidx, e);
     var ln: text = "len";
@@ -2548,6 +2959,7 @@ fn sv_name_ptr(e: i64) -> i64 {
     if r == RS_COLOR { return list_get(sv_cols, i); }
     if r == RS_FRAG { return sv_frag; }
     if r == RS_LOCAL { return list_get(sv_declid, i); }
+    if r == RS_ULOOP { return list_get(sv_declid, i); }
     return 0;
 }
 
@@ -2570,6 +2982,17 @@ fn sv_expr(e: i64) -> i64 {
         }
         if r == RS_INDEX {
             return sv_kidx;
+        }
+        if r == RS_BUILTIN {
+            var bk: i64 = list_get(nidx, e);
+            if bk == 0 { return sv_item; }
+            if bk == 10 { return sv_blix; }
+            var vec: i64 = sv_bgid;
+            if bk >= 4 { vec = sv_blid; }
+            if bk >= 7 { vec = sv_bwid; }
+            var cid: i64 = sv_id();
+            sv_i4(sv_body, 81, sv_type(11), cid, vec, (bk - 1) % 3);
+            return cid;
         }
         if r == RS_UNI {
             var ac: i64 = sv_id();
@@ -2735,6 +3158,14 @@ fn sv_call(e: i64) -> i64 {
         list_add(sv_body, sv_iconst(0));
         return lid;
     }
+    if text_same(f, "pack_half2") || text_same(f, "unpack_half2") {
+        var hargs: i64 = list_new();
+        list_add(hargs, sv_expr(sh_arg(e, 0)));
+        if text_same(f, "pack_half2") {
+            return sv_ext(SH_UINT, 58, hargs);         // PackHalf2x16
+        }
+        return sv_ext(SH_VEC2, 62, hargs);             // UnpackHalf2x16
+    }
     if text_same(f, "atomic_add") || text_same(f, "atomic_min") || text_same(f, "atomic_max") {
         var aptr: i64 = sv_index_ptr(sh_arg(e, 0));
         var val: i64 = sv_expr(sh_arg(e, 1));
@@ -2885,6 +3316,41 @@ fn sv_stmt(s: i64) -> i64 {
         sv_expr(list_get(na, s));
         return 0;
     }
+    if k == NK_BARRIER {
+        // workgroup scope, for workgroup and buffer memory
+        sv_i3(sv_body, 224, sv_uconst(2), sv_uconst(2), sv_uconst(8 | 64 | 256));
+        return 0;
+    }
+    if k == NK_LOOP {
+        var cnt: i64 = sv_id();
+        sv_i3(sv_fvars, 59, sv_ptr(7, SH_UINT), cnt, 7);
+        list_set(sv_declid, s, cnt);
+        sv_i2(sv_body, 62, cnt, sv_expr(list_get(na, s)));
+        var hiv: i64 = sv_expr(list_get(nb, s));
+        var lhead: i64 = sv_id();
+        var lcond: i64 = sv_id();
+        var lbody: i64 = sv_id();
+        var lcont: i64 = sv_id();
+        var lmerge: i64 = sv_id();
+        sv_i1(sv_body, 249, lhead);
+        sv_label(lhead);
+        sv_i3(sv_body, 246, lmerge, lcont, 0);     // OpLoopMerge
+        sv_i1(sv_body, 249, lcond);
+        sv_label(lcond);
+        var cv: i64 = sv_load(SH_UINT, cnt);
+        var go: i64 = sv_bin(176, SH_BOOL, cv, hiv);
+        sv_i3(sv_body, 250, go, lbody, lmerge);
+        sv_label(lbody);
+        sv_block(list_get(nc, s));
+        sv_i1(sv_body, 249, lcont);
+        sv_label(lcont);
+        var c2: i64 = sv_load(SH_UINT, cnt);
+        var c3: i64 = sv_bin(128, SH_UINT, c2, sv_uconst(1));
+        sv_i2(sv_body, 62, cnt, c3);
+        sv_i1(sv_body, 249, lhead);
+        sv_label(lmerge);
+        return 0;
+    }
     if k == NK_FOR {
         var i: i64 = list_get(na, s);
         while i < list_get(nb, s) && sv_term == 0 {
@@ -2992,6 +3458,10 @@ fn sv_module(stage: i64) -> i64 {
     }
     sv_buf = list_new();
     var gid: i64 = 0;
+    var lidv: i64 = 0;
+    var widv: i64 = 0;
+    var nwgv: i64 = 0;
+    var lixv: i64 = 0;
     if stage == 2 {
         i = 0;
         while i < list_len(bf_name) {
@@ -3004,6 +3474,33 @@ fn sv_module(stage: i64) -> i64 {
         gid = sv_var(1, 12);
         list_add(sv_iface, gid);
         sv_i3(sv_deco, 71, gid, 11, 28);      // GlobalInvocationId
+        lidv = sv_var(1, 12);
+        list_add(sv_iface, lidv);
+        sv_i3(sv_deco, 71, lidv, 11, 27);     // LocalInvocationId
+        widv = sv_var(1, 12);
+        list_add(sv_iface, widv);
+        sv_i3(sv_deco, 71, widv, 11, 26);     // WorkgroupId
+        nwgv = sv_var(1, 12);
+        list_add(sv_iface, nwgv);
+        sv_i3(sv_deco, 71, nwgv, 11, 24);     // NumWorkgroups
+        lixv = sv_var(1, SH_UINT);
+        list_add(sv_iface, lixv);
+        sv_i3(sv_deco, 71, lixv, 11, 29);     // LocalInvocationIndex
+        // the workgroup arrays
+        sv_wg = list_new();
+        i = 0;
+        while i < list_len(wg_name) {
+            var aty: i64 = sv_id();
+            var lenc: i64 = sv_uconst(list_get(wg_len, i));
+            sv_i3(sv_types, 28, aty, sv_type(list_get(wg_type, i)), lenc);
+            var pty: i64 = sv_id();
+            sv_i3(sv_types, 32, pty, 4, aty);
+            var wv: i64 = sv_id();
+            sv_i3(sv_types, 59, pty, wv, 4);
+            list_add(sv_wg, wv);
+            sv_ptr(4, list_get(wg_type, i));
+            i = i + 1;
+        }
     }
     i = 0;
     while i < list_len(tx_name) {
@@ -3011,7 +3508,7 @@ fn sv_module(stage: i64) -> i64 {
         list_add(sv_tex, tv);
         sv_i3(sv_deco, 71, tv, 34, 1);
         if stage == 2 {
-            sv_i3(sv_deco, 71, tv, 33, 4 + i);    // after the four buffers
+            sv_i3(sv_deco, 71, tv, 33, SH_MAX_BUFFERS + i);    // after the 16 buffers
         } else {
             sv_i3(sv_deco, 71, tv, 33, i);
         }
@@ -3076,26 +3573,49 @@ fn sv_module(stage: i64) -> i64 {
         }
     }
     if stage == 2 {
-        // index = float(gid.x); the body runs when index < count
-        var g3: i64 = sv_load(12, gid);
-        var gx: i64 = sv_id();
-        sv_i4(sv_body, 81, sv_type(11), gx, g3, 0);
+        // item = the workgroup's number (across the grid of workgroups)
+        // times its runs, plus the run's place in it; index = float(item);
+        // the body runs when item < item_count (always, with a barrier)
+        sv_bgid = sv_load(12, gid);
+        sv_blid = sv_load(12, lidv);
+        sv_bwid = sv_load(12, widv);
+        var nwg3: i64 = sv_load(12, nwgv);
+        sv_blix = sv_load(SH_UINT, lixv);
+        var wx: i64 = sv_id();
+        sv_i4(sv_body, 81, sv_type(11), wx, sv_bwid, 0);
+        var wy: i64 = sv_id();
+        sv_i4(sv_body, 81, sv_type(11), wy, sv_bwid, 1);
+        var wz: i64 = sv_id();
+        sv_i4(sv_body, 81, sv_type(11), wz, sv_bwid, 2);
+        var nx: i64 = sv_id();
+        sv_i4(sv_body, 81, sv_type(11), nx, nwg3, 0);
+        var ny: i64 = sv_id();
+        sv_i4(sv_body, 81, sv_type(11), ny, nwg3, 1);
+        var nxy: i64 = sv_bin(132, SH_UINT, nx, ny);
+        var grp: i64 = sv_bin(128, SH_UINT, wx, sv_bin(132, SH_UINT, wy, nx));
+        grp = sv_bin(128, SH_UINT, grp, sv_bin(132, SH_UINT, wz, nxy));
+        sv_item = sv_bin(128, SH_UINT, sv_bin(132, SH_UINT, grp, sv_uconst(sh_wx * sh_wy * sh_wz)), sv_blix);
         sv_kidx = sv_id();
-        sv_i3(sv_body, 112, sv_type(SH_FLOAT), sv_kidx, gx);   // OpConvertUToF
-        var cn: i64 = sv_id();
-        var ci: i64 = sh_find_text(u_name, "count");
-        sv_i4(sv_body, 65, sv_ptr(2, SH_FLOAT), cn, sv_ubo, sv_iconst(ci));
-        var cv: i64 = sv_load(SH_FLOAT, cn);
-        var inside: i64 = sv_bin(184, SH_BOOL, sv_kidx, cv);
-        var lbody: i64 = sv_id();
-        var lend: i64 = sv_id();
-        sv_i2(sv_body, 247, lend, 0);
-        sv_i3(sv_body, 250, inside, lbody, lend);
-        sv_label(lbody);
-        sv_block(sh_cs);
-        sv_i1(sv_body, 249, lend);
-        sv_label(lend);
-        sv_op(sv_body, 253, 1);
+        sv_i3(sv_body, 112, sv_type(SH_FLOAT), sv_kidx, sv_item);   // OpConvertUToF
+        if sh_barrier == 1 {
+            sv_block(sh_cs);
+            sv_op(sv_body, 253, 1);
+        } else {
+            var cn: i64 = sv_id();
+            var ci: i64 = sh_find_text(u_name, "item_count");
+            sv_i4(sv_body, 65, sv_ptr(2, SH_UINT), cn, sv_ubo, sv_iconst(ci));
+            var cv: i64 = sv_load(SH_UINT, cn);
+            var inside: i64 = sv_bin(176, SH_BOOL, sv_item, cv);
+            var lbody: i64 = sv_id();
+            var lend: i64 = sv_id();
+            sv_i2(sv_body, 247, lend, 0);
+            sv_i3(sv_body, 250, inside, lbody, lend);
+            sv_label(lbody);
+            sv_block(sh_cs);
+            sv_i1(sv_body, 249, lend);
+            sv_label(lend);
+            sv_op(sv_body, 253, 1);
+        }
     } else {
         if stage == 0 {
             sv_block(sh_vs);
@@ -3134,7 +3654,7 @@ fn sv_module(stage: i64) -> i64 {
         sv_i2(m, 16, main_id, 7);     // OriginUpperLeft
     }
     if stage == 2 {
-        sv_i5(m, 16, main_id, 17, 64, 1, 1);    // LocalSize 64 1 1
+        sv_i5(m, 16, main_id, 17, sh_wx, sh_wy, sh_wz);    // LocalSize
     }
     sh_append(m, sv_deco);
     // the function's type before the function
@@ -3191,6 +3711,15 @@ fn sh_reset() -> i64 {
     bf_name = list_new();
     bf_type = list_new();
     bf_atomic = list_new();
+    wg_name = list_new();
+    wg_type = list_new();
+    wg_len = list_new();
+    sh_wx = 64;
+    sh_wy = 1;
+    sh_wz = 1;
+    sh_barrier = 0;
+    sh_if_depth = 0;
+    sh_loop_depth = 0;
     sh_nout = 1;
     sh_cs = -1;
     sh_vs = -1;
@@ -3210,6 +3739,7 @@ fn sh_reset() -> i64 {
         pr_cs = list_new();
         pr_bftype = list_new();
         pr_nout = list_new();
+        pr_wsize = list_new();
         pr_ready = 1;
     }
     return 0;
@@ -3266,6 +3796,7 @@ fn shader_compile(source: i64) -> i64 {
     }
     list_add(pr_bftype, bf_type);
     list_add(pr_nout, sh_nout);
+    list_add(pr_wsize, sh_wx | (sh_wy << 16) | (sh_wz << 32));
     list_add(pr_usize, u_size);
     list_add(pr_uname, u_name);
     list_add(pr_utype, u_type);
@@ -3377,6 +3908,21 @@ fn shader_outputs(s: i64) -> i64 {
     var i: i64 = sh_check(s) - 1;
     if i < 0 { return 0; }
     return list_get(pr_nout, i);
+}
+
+// the runs of a compute shader's workgroup: x * y * z of its compute(x, y, z)
+fn shader_workgroup_runs(s: i64) -> i64 {
+    var i: i64 = sh_check(s) - 1;
+    if i < 0 { return 0; }
+    var w: i64 = list_get(pr_wsize, i);
+    return (w & 65535) * ((w >> 16) & 65535) * ((w >> 32) & 65535);
+}
+
+// its size each way: k 0 x, 1 y, 2 z
+fn shader_workgroup_size(s: i64, k: i64) -> i64 {
+    var i: i64 = sh_check(s) - 1;
+    if i < 0 || k < 0 || k > 2 { return 0; }
+    return (list_get(pr_wsize, i) >> (k * 16)) & 65535;
 }
 
 // the floats an item of a buffer of type t takes in an instance buffer

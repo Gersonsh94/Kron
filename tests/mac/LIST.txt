@@ -66,6 +66,8 @@ test_break
 test_bounds3
 test_raw
 test_arena_lib
+test_arena_big
+test_slicef32
 test_slice
 test_args
 test_thread
@@ -92,6 +94,7 @@ test_fnvalues
 test_simd4
 test_audiobus
 test_mp3
+test_opus
 test_video
 test_touch
 test_failreal
@@ -126,3 +129,5 @@ gpu_inst
 gpu_compute
 gpu_mrt
 gpu_indirect
+gpu_edit
+gpu_train

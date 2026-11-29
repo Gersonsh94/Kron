@@ -28,7 +28,7 @@ var par_last_ptr_elem: i64;
 var par_last_ptr_tok: i64;         // ptr<S>: the name token of S, else 0
 var par_last_is_float: i64;
 var par_last_is_unsigned: i64;
-var par_last_is_slice: i64;        // 1 slice<T>, 2 slice of reals
+var par_last_is_slice: i64;        // 1 slice<T>, 2 slice of reals, 3 slice<f32>
 var par_last_vtag: i64;            // bits 0-3 1 text, 2 list, 3 map, 5 fn;
                                    // bits 4-7 the element
 var par_last_coll_stok: i64;       // list<S> just parsed: S, else 0
@@ -110,7 +110,7 @@ var par_lam_toks: [u8; 98304];     // __lambda_N
 var par_lam_names: [u8; 65536];
 
 // the tokens of names the parser writes itself: slice_get, list_len, 1...
-var prs_names: [u8; 432];
+var prs_names: [u8; 480];
 var prs_eof: [i64; 3];
 var prs_ready: i64;
 
@@ -139,6 +139,8 @@ const PT_LISTS_SET: i64 = 13;
 const PT_LIST_LEN: i64 = 14;
 const PT_ONE: i64 = 15;
 const PT_ZERO: i64 = 16;
+const PT_SLICEF_GET: i64 = 17;     // slice<f32>: 4 bytes an element
+const PT_SLICEF_SET: i64 = 18;
 
 // =========================================================================
 // generics and module names (parser_ng.kr)

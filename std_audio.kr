@@ -134,11 +134,13 @@ var au_st_write: [i64; 16];
 var au_st_end: [i64; 16];
 var au_st_n: i64;
 // what refills streams, called by audio_update and audio_render: std_vorbis,
-// std_mp3 (four at most)
+// std_mp3, std_video, std_opus (six at most)
 var au_hook: fn(i64) -> i64;
 var au_hook1: fn(i64) -> i64;
 var au_hook2: fn(i64) -> i64;
 var au_hook3: fn(i64) -> i64;
+var au_hook4: fn(i64) -> i64;
+var au_hook5: fn(i64) -> i64;
 var au_hook_on: i64;                     // how many are set
 var au_gen: i64;                         // audio_open's count: streams made before belong to an older one
 var au_noise: i64 = 22222;
@@ -168,10 +170,14 @@ var au_rv_len: [i64; 192];               // 24 filters a bus: 8 + 8 combs, 4 + 4
 var au_rv_at: [i64; 192];                // where each starts in au_rv_buf
 var au_rv_i: [i64; 192];
 var au_rv_st: [f64; 128];                // the combs' filter stores, 16 a bus
-// seeking: what std_vorbis does for its streams
+// seeking: what std_vorbis, std_mp3, std_video and std_opus do for their streams
 var au_st_base: [i64; 16];               // frames of the file before what the ring holds
 var au_seekhook: fn(i64, i64) -> i64;    // each answers 1 for a stream of its own
 var au_seekhook1: fn(i64, i64) -> i64;
+var au_seekhook2: fn(i64, i64) -> i64;
+var au_seekhook3: fn(i64, i64) -> i64;
+var au_seekhook4: fn(i64, i64) -> i64;
+var au_seekhook5: fn(i64, i64) -> i64;
 var au_seekhook_on: i64;
 // heads
 var au_hrtf: i64;
@@ -1166,8 +1172,24 @@ fn audio_seek(v: i64, ms: i64) -> i64 {
             var f1: fn(i64, i64) -> i64 = au_seekhook1;
             done = f1(st, frame);
         }
+        if done == 0 && au_seekhook_on > 2 {
+            var f2: fn(i64, i64) -> i64 = au_seekhook2;
+            done = f2(st, frame);
+        }
+        if done == 0 && au_seekhook_on > 3 {
+            var f3: fn(i64, i64) -> i64 = au_seekhook3;
+            done = f3(st, frame);
+        }
+        if done == 0 && au_seekhook_on > 4 {
+            var f4: fn(i64, i64) -> i64 = au_seekhook4;
+            done = f4(st, frame);
+        }
+        if done == 0 && au_seekhook_on > 5 {
+            var f5: fn(i64, i64) -> i64 = au_seekhook5;
+            done = f5(st, frame);
+        }
         if done == 0 {
-            fail "this stream cannot go back or ahead" hint "a stream of std_vorbis or std_mp3 can; one written by the program is the program's to move";
+            fail "this stream cannot go back or ahead" hint "a stream of std_vorbis, std_mp3, std_video or std_opus can; one written by the program is the program's to move";
         }
         return 1;
     }
@@ -1207,7 +1229,11 @@ fn au_stream_restart(s: i64, frame: i64) -> i64 {
 fn au_add_seekhook(f: fn(i64, i64) -> i64) -> i64 {
     if au_seekhook_on == 0 { au_seekhook = f; }
     if au_seekhook_on == 1 { au_seekhook1 = f; }
-    if au_seekhook_on < 2 { au_seekhook_on = au_seekhook_on + 1; }
+    if au_seekhook_on == 2 { au_seekhook2 = f; }
+    if au_seekhook_on == 3 { au_seekhook3 = f; }
+    if au_seekhook_on == 4 { au_seekhook4 = f; }
+    if au_seekhook_on == 5 { au_seekhook5 = f; }
+    if au_seekhook_on < 6 { au_seekhook_on = au_seekhook_on + 1; }
     return 0;
 }
 
@@ -1405,7 +1431,9 @@ fn au_add_hook(f: fn(i64) -> i64) -> i64 {
     if au_hook_on == 1 { au_hook1 = f; }
     if au_hook_on == 2 { au_hook2 = f; }
     if au_hook_on == 3 { au_hook3 = f; }
-    if au_hook_on < 4 { au_hook_on = au_hook_on + 1; }
+    if au_hook_on == 4 { au_hook4 = f; }
+    if au_hook_on == 5 { au_hook5 = f; }
+    if au_hook_on < 6 { au_hook_on = au_hook_on + 1; }
     return 0;
 }
 
@@ -1425,6 +1453,14 @@ fn au_run_hook() -> i64 {
     if au_hook_on > 3 {
         var f3: fn(i64) -> i64 = au_hook3;
         f3(0);
+    }
+    if au_hook_on > 4 {
+        var f4: fn(i64) -> i64 = au_hook4;
+        f4(0);
+    }
+    if au_hook_on > 5 {
+        var f5: fn(i64) -> i64 = au_hook5;
+        f5(0);
     }
     return 0;
 }

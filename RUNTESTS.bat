@@ -76,10 +76,10 @@ set RUNLIST=%RUNLIST% test_cache test_rawtypes
 set RUNLIST=%RUNLIST% test_compound test_switch
 REM  --- language fundamentals ---
 set RUNLIST=%RUNLIST% test_sparam test_unsigned test_rec test_bits test_cast
-set RUNLIST=%RUNLIST% test_aparam test_bool test_stream test_slit test_mat test_nest test_slitr test_manyp test_kwfield test_enum test_fail test_size test_ufield test_pcond test_simd test_load test_chain test_strlib test_bounds test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_slice test_thread test_chan test_tfail test_net test_args test_fneg test_dllcall test_longstr
+set RUNLIST=%RUNLIST% test_aparam test_bool test_stream test_slit test_mat test_nest test_slitr test_manyp test_kwfield test_enum test_fail test_size test_ufield test_pcond test_simd test_load test_chain test_strlib test_bounds test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big test_slice test_slicef32 test_thread test_chan test_tfail test_net test_args test_fneg test_dllcall test_longstr
 set RUNLIST=%RUNLIST% test_packed
 set RUNLIST=%RUNLIST% test_structarray
-set RUNLIST=%RUNLIST% test_ogg test_vorbis test_castdecl
+set RUNLIST=%RUNLIST% test_ogg test_vorbis test_opus test_castdecl
 set RUNLIST=%RUNLIST% test_udp test_task test_audiofx
 set RUNLIST=%RUNLIST% test_args7 test_listfield test_taskhooks test_udp_shared test_audiobus test_mp3 test_video test_touch test_failreal test_zerolocals test_softnames test_results6 test_callshape test_jobfile test_ksl test_taskclass test_taskexport
 set RUNLIST=%RUNLIST% test_bigreal test_fields
@@ -110,7 +110,7 @@ set BADLIST=%BADLIST% test_shared_bad test_shared_bad2 test_syscall_bad
 set BADLIST=%BADLIST% test_aw_bad test_list_bad test_listshow_bad test_nofn_bad test_fieldcall_bad test_stray_bad
 set BADLIST=%BADLIST% test_imports_many_bad test_fieldindex_bad
 set BADLIST=%BADLIST% test_extern_bad test_generic_bad test_modnames_bad test_garray_bad test_char_bad test_text_bad test_regname_bad test_realbits_bad
-set BADLIST=%BADLIST% test_realarg_bad test_realret_bad test_multistruct_bad test_arrret_bad test_argcount_bad test_taskclass_bad test_taskclass_bad2 test_tasklambda_bad test_globaldup_bad test_globaldup2_bad
+set BADLIST=%BADLIST% test_realarg_bad test_realret_bad test_multistruct_bad test_arrret_bad test_argcount_bad test_taskclass_bad test_taskclass_bad2 test_tasklambda_bad test_globaldup_bad test_globaldup2_bad test_fnglobal_bad test_fndup_bad
 
 REM  --- encodings: kasm assembles each file and its bytes must be the ones in
 REM  tests\enc\NAME.bin, which were checked opcode by opcode against another

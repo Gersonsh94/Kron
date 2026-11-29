@@ -1,0 +1,23 @@
+kron_program
+kron_domain test_fnglobal_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// MUST NOT COMPILE: a global variable and a function of the same name.
+// The name would be the variable's wherever it is read, so the function
+// taken as a value (a hook handed to std_audio) was the variable's word,
+// 0, and the program crashed calling it. The error is at the second of
+// the two and names both modules.
+// =========================================================================
+
+var fill_hook: i64;
+
+fn fill_hook(x: i64) -> i64 {
+    return x + 1;
+}
+
+fn main() -> i64 {
+    var f: fn(i64) -> i64 = fill_hook;
+    return f(1);
+}

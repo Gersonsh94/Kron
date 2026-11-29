@@ -218,7 +218,9 @@ fn area(w: f64, h: f64) -> f64 {
 - Up to sixteen parameters, integers, reals, structs and arrays.
 - Arrays are passed by address: a write through the parameter is seen by the
   caller.
-- Calling a function that does not exist is a compile error.
+- Calling a function that does not exist is a compile error, and so is
+  defining one twice in a file: the error is at the second definition, with
+  its file and line.
 
 ### Several results
 
@@ -385,8 +387,24 @@ print(v[0]);             // 0, and failed() is 1: the arena is gone
 ```
 
 An arena takes its memory from the system when it is made, as big as asked:
-up to 32 GB, and as much as the system gives. Freeing an arena keeps its
-memory for new slices, as before.
+up to 32 GB (4294967295 words of 8 bytes), and as much as the system gives;
+more fails with "arena too big". Freeing an arena keeps its memory for new
+slices, as before. 256 arenas live at once.
+
+`slice<f64>` holds reals in the same 8-byte slots. `slice<f32>` holds them
+in 4 bytes each, half the memory, rounded to f32 when stored:
+
+```
+var a: i64 = arena_new(268435456);            // 2 GB
+var w: slice<f32> = arena_slice_f32(a, 500000000);
+w[0] = 0.5;
+print(w[0] * 2.0);                            // 1.000000
+```
+
+Weights of a network fit: an arena of 32 GB holds 8.5 billion of them. An
+`i64` access to a `slice<f32>` (or the other way round) fails, as an index
+outside would. `gpu_buffer_write_slice` and `gpu_buffer_read_slice` move a
+run of one to and from the graphics card in one block.
 
 ---
 
@@ -693,8 +711,20 @@ acquire_domain "std_math.kr";
 acquire_domain "my_module.kr";
 ```
 
-A module is looked for next to the program first. Imports chain: a module
-brings in what it imports itself, each one once.
+A module is looked for next to the program first, then as its name is
+written (from the folder the compiler runs in), then in the folders of the
+search path, in order:
+
+- each `-I folder` (or `-Ifolder`) on the compiler's command line;
+- the folders of the `KRON_PATH` environment variable, separated by `;`;
+- the folder `kronc.exe` is in (where the standard library lives).
+
+```
+kronc.exe game.kr -I C:\libs\kron -I ..\shared
+set KRON_PATH=C:\libs\kron;D:\work\common
+```
+
+Imports chain: a module brings in what it imports itself, each one once.
 
 ### Standard library
 
@@ -958,13 +988,14 @@ work the same way.
 
 | Module | What it has |
 |---|---|
-| `std_gpu.kr` | `gpu_open` `gpu_shader` `gpu_mesh` `gpu_mesh_lists` `gpu_cube` `gpu_plane` `gpu_sphere` `gpu_texture` `gpu_begin` `gpu_set_mat4/vec4/vec3/vec2/float` `gpu_draw` `gpu_draw_textures` `gpu_end` `gpu_pixel` `gpu_save_bmp` `gpu_close`; instances: `gpu_instances` `gpu_instance_put` `gpu_instance_list` `gpu_instance_get` `gpu_instances_free` `gpu_draw_instanced`; render targets: `gpu_target` `gpu_target_texture` `gpu_target_depth` `gpu_begin_target` `gpu_end_target`; G-buffers and light above 1: `gpu_target_ex` `gpu_target_texture_at` `gpu_hdr`; compute: `gpu_compute` `gpu_run` `gpu_run_textures`; drawn from what the card wrote: `gpu_draw_indirect` `gpu_instance_put_uint` `gpu_instance_get_uint` `gpu_set_uint` |
+| `std_gpu.kr` | `gpu_open` `gpu_open_compute` `gpu_shader` `gpu_mesh` `gpu_mesh_lists` `gpu_cube` `gpu_plane` `gpu_sphere` `gpu_texture` `gpu_begin` `gpu_set_mat4/vec4/vec3/vec2/float` `gpu_draw` `gpu_draw_textures` `gpu_end` `gpu_pixel` `gpu_save_bmp` `gpu_close`; instances: `gpu_instances` `gpu_instance_put` `gpu_instance_list` `gpu_instance_get` `gpu_instances_free` `gpu_draw_instanced`; render targets: `gpu_target` `gpu_target_texture` `gpu_target_depth` `gpu_begin_target` `gpu_end_target`; G-buffers and light above 1: `gpu_target_ex` `gpu_target_texture_at` `gpu_hdr`; compute: `gpu_compute` `gpu_run` `gpu_run_textures` `gpu_set_buffer` `gpu_set_texture` `gpu_run_bound` `gpu_dispatch` `gpu_batch_begin` `gpu_batch_end`; buffers in the card's memory: `gpu_buffer` `gpu_buffer_write(_at)` `gpu_buffer_read(_at)` `gpu_buffer_write_slice` `gpu_buffer_read_slice` `gpu_buffer_write_half` `gpu_buffer_read_half` `gpu_buffer_copy` `gpu_buffer_free` `gpu_max_buffer_bytes`; drawn from what the card wrote: `gpu_draw_indirect` `gpu_draw_indirect_textures` `gpu_instance_put_uint` `gpu_instance_get_uint` `gpu_set_uint`; lines: `gpu_wire` `gpu_wire_mesh` `gpu_wire_mesh_lists` `gpu_line_mesh`; eight textures: `gpu_more_textures`; edited and streamed: `gpu_mesh_update` `gpu_mesh_update_list` `gpu_texture_update` `gpu_mesh_free` `gpu_texture_free` |
 | `std_shader.kr` | KSL, the shader language, translated to SPIR-V, MSL and WGSL |
 | `std_math3d.kr` | `Vec2` `Vec3` `Vec4` `Quat` `Mat4` and their functions: `m4_perspective` `m4_look_at` `m4_trs` `q_slerp` ... |
 | `std_image.kr` | PNG, BMP and baseline JPEG; `image_from_bytes` |
 | `std_audio.kr` | `audio_open` `audio_load_wav` `audio_tone` `audio_play` `audio_stop` `audio_set_volume` `audio_set_pan` `audio_update`; buses (submixes) with their own effects: `audio_bus_new` `audio_set_bus` `audio_bus_volume` `audio_bus_lowpass` `audio_bus_echo` `audio_reverb`; `audio_seek` `audio_position`; `audio_hrtf(1)`: voices placed in space heard as through a head |
 | `std_vorbis.kr` | Ogg Vorbis: `audio_load_ogg`, `audio_stream_ogg` (four streams at once, each with `audio_seek`) |
 | `std_mp3.kr` | MP3 (MPEG-1, 2 and 2.5 Layer III): `mp3_open` `mp3_next` `mp3_sample` `audio_load_mp3` `audio_stream_mp3`, gapless |
+| `std_opus.kr` | Opus, all of it (SILK, CELT, hybrid; 2.5 to 120 ms; lost packets concealed): Ogg Opus files `opus_open` `opus_next` `opus_sample` `opus_to_stereo` `audio_load_opus` `audio_stream_opus` (with `audio_seek`); raw packets of a voice chat or a network, a decoder per speaker: `opus_decoder` `opus_decode` `opus_decoded` `opus_final_range` `opus_decoder_free` |
 | `std_video.kr` | MPEG-1 films with MP2 sound (`.mpg`): `video_open` `video_next` `video_frame_at` `video_seek` `video_image` `video_sound` |
 | `std_gamepad.kr` | `gamepad_poll` `gamepad_connected` `gamepad_button` `gamepad_pressed` `gamepad_axis`, Xbox layout |
 | `std_json.kr` | `json_parse` and the functions that read what it gives |
@@ -1089,6 +1120,123 @@ instance buffer when the shader has instance inputs (0 when not), and `dst`
 0 takes the mesh's own indices. `gpu_instance_put_uint` writes a buffer's
 uints (a counter set to 0 before a run), `gpu_instance_get_uint` reads them
 back on Vulkan and Metal, `gpu_set_uint` sets a uint uniform.
+
+### Lines, more textures, things that change
+
+**Lines.** The shaders made after `gpu_wire(1)` draw lines a pixel wide
+instead of triangles. `gpu_wire_mesh(vertices, nverts, fpv, indices,
+nindices)` takes what `gpu_mesh` takes and gives the mesh of its edges (a
+wireframe view); `gpu_line_mesh` takes two indices a line (a grid, a
+gizmo). A mesh of lines is drawn by a shader of lines, and one of triangles
+by one of triangles; the other way round is refused.
+
+**Eight textures.** A shader may declare up to eight (four in a compute
+shader). The draw functions give the first four; `gpu_more_textures(t4, t5,
+t6, t7)` gives the others, for every draw after it until it is called
+again.
+
+**Edited in place.** `gpu_mesh_update(mesh, vertices, nverts)` writes new
+corners over a mesh's own (as many as it was made with at most; its indices
+stay), and `gpu_texture_update(tex, img)` new pixels over a texture's, of
+the same size, with its mip levels made again: a model being shaped, a
+picture being painted on. Both outside a frame.
+
+**Given back.** `gpu_mesh_free(mesh)` and `gpu_texture_free(tex)` return
+their memory to the card, for a world that loads and drops its geometry as
+the camera moves; `gpu_instances_free` does it for buffers. The number is
+no use after: drawing a freed mesh or texture is refused. A target's
+textures are the target's and are not freed.
+
+### Training on the card: workgroups, batches, big buffers
+
+What a neural network's training needs from the card: matrix products in
+tiles, buffers of gigabytes in the card's own memory, many steps handed
+over at once.
+
+**Workgroups.** `compute(16, 16) { }` makes the shader's workgroup 16 x 16
+runs (x, y, z; 256 at most; 64 x 1 x 1 when not said). The runs of a
+workgroup share its `workgroup var tile: [float; 256];` arrays (floats,
+vec2s, vec4s or uints; 16384 bytes in all) and wait for each other at
+`barrier();`, which is never inside an `if`. Each run has uints: `item`
+(its number, 0 to `item_count - 1`, exact past 16 million, which the float
+`index` is not), `gid_x/y/z` (its place in the whole grid), `lid_x/y/z`
+(in its workgroup), `group_x/y/z` (its workgroup's) and `lindex` (its
+number inside the workgroup). An index past a workgroup array's end is
+taken as its last item, as with buffers.
+
+```
+buffer a: float;
+buffer b: float;
+buffer c: float;
+uniform { n: uint; }
+workgroup var ta: [float; 256];
+workgroup var tb: [float; 256];
+compute(16, 16) {
+    var acc: float = 0.0;
+    for t in 0..(n / 16u) {
+        ta[lid_y * 16u + lid_x] = a[gid_y * n + t * 16u + lid_x];
+        tb[lid_y * 16u + lid_x] = b[(t * 16u + lid_y) * n + gid_x];
+        barrier();
+        for k in 0..16 {
+            acc += ta[lid_y * 16u + uint(k)] * tb[uint(k) * 16u + lid_x];
+        }
+        barrier();
+    }
+    if gid_y < n && gid_x < n {
+        c[gid_y * n + gid_x] = acc;
+    }
+}
+```
+
+`for t in 0..(n / 16u)` is a real loop: a bound that is not a plain number
+(a uniform, a uint, `0u..n`) makes the counter a uint, counting while the
+shader runs. `for k in 0..16` (numbers) is repeated as before. A shader
+with a barrier does not leave out the runs past `item_count` by itself:
+every run of a workgroup has to reach the barrier, so it checks where it
+writes.
+
+**Running it.** `gpu_set_buffer(cs, k, ib)` gives buffer `k` (0 to 15: a
+compute shader has up to 16) and `gpu_set_texture(cs, k, tex)` texture `k`;
+they stay for the runs after. `gpu_run_bound(cs, count)` runs `count` items
+(up to 4294967295) on them; `gpu_dispatch(cs, gx, gy, gz)` runs a grid of
+gx x gy x gz workgroups (the product above: `gpu_dispatch(mm, n / 16, n /
+16, 1)`). `gpu_run(cs, count, b0, b1, b2, b3)` is as before, and sets
+buffers 0 to 3.
+
+**Batches.** Between `gpu_batch_begin()` and `gpu_batch_end()` the runs,
+dispatches and `gpu_buffer_copy` calls are recorded, and handed to the card
+in one submit and one wait at the end (1024 dispatches at most). Each
+dispatch keeps the uniforms it had when it was asked for, so a loop can set
+`gpu_set_float(step, "lr", rate)` before each; each sees what the ones
+before it wrote. Buffers are not read or written by the program inside a
+batch: that is refused.
+
+**Buffers in the card's memory.** `gpu_buffer(max, floats_per_item)` makes
+a buffer in the card's own memory (device-local on Vulkan; shared on Apple
+chips), up to 2^30 floats (4 GB): a buffer for `gpu_run` like an instance
+buffer, never mapped. The program moves it in blocks:
+`gpu_buffer_write(ib, &w[0], n)` and `gpu_buffer_read(ib, &w[0], n)` take n
+floats of an `[f32]` (or `[u32]`) array, `_at(ib, first, ...)` from float
+`first` of the buffer, and `gpu_buffer_write_slice(ib, first, s, from, n)` /
+`gpu_buffer_read_slice` a run of a `slice<f32>`. `gpu_buffer_copy(dst,
+dfirst, src, sfirst, n)` copies between any two buffers on the card. These
+block functions work on instance buffers too. `gpu_max_buffer_bytes()` is
+how much of one buffer one shader can see on this card (Vulkan); a run
+given a larger one is refused with the size.
+
+**Halves.** `pack_half2(v)` and `unpack_half2(u)` keep two 16-bit floats in
+a uint of a buffer: half the memory and half the traffic of floats, on
+every card, no extension needed. `gpu_buffer_write_half(ib, first, &w[0],
+n)` and `gpu_buffer_read_half` move n reals of an `[f32]` array as halves
+(rounded to the nearest), from half `first` (even) of a uint buffer.
+
+**Without a window.** `gpu_open_compute()` opens the card for compute only:
+no frame is made, and a card that computes but does not draw (a server's)
+is taken. Drawing is refused after it; `gpu_close` and `gpu_open` draw
+again.
+
+On the web the browser keeps the buffers: they are written, run and
+copied, and drawn, but not read back.
 
 ### What is not here
 

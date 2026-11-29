@@ -14,6 +14,8 @@ kron_definitions
 //   write_file(name, buf, n)         a file made anew: 1, or 0 when it
 //                                    cannot be made
 //   os_cmdline()                     the command line, as Windows has it
+//   os_getenv(name, buf, cap)        an environment variable (KRON_PATH)
+//   os_exepath(buf, cap)             where kronc.exe is
 //
 // They were the last assembly written by hand (main.asm), and they are the
 // same calls in the same order: kernel32's, through an extern block, which
@@ -28,6 +30,8 @@ extern "kernel32.dll" {
     fn CreateFileA(name: i64, access: i64, share: i64, sec: i64, disp: i64, flags: i64, tmpl: i64) -> i64;
     fn CloseHandle(h: i64) -> i64;
     fn GetCommandLineA() -> i64;
+    fn GetEnvironmentVariableA(name: i64, buf: i64, size: i64) -> i64;
+    fn GetModuleFileNameA(module: i64, buf: i64, size: i64) -> i64;
 }
 
 const STD_OUTPUT_HANDLE: i64 = -11;
@@ -131,6 +135,32 @@ fn os_cmdline() -> i64 {
     var r: i64 = 0;
     raw {
         r = GetCommandLineA();
+    }
+    return r;
+}
+
+// the value of the environment variable name (a NUL-ended string) into
+// buf, cap bytes at most with its NUL: its length, 0 when it is not set or
+// does not fit
+fn os_getenv(name: i64, buf: i64, cap: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        r = GetEnvironmentVariableA(name, buf, cap);
+    }
+    if r >= cap {
+        return 0;
+    }
+    return r;
+}
+
+// the path of kronc.exe itself into buf: its length, 0 when it does not fit
+fn os_exepath(buf: i64, cap: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        r = GetModuleFileNameA(0, buf, cap);
+    }
+    if r >= cap {
+        return 0;
     }
     return r;
 }

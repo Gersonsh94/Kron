@@ -1,0 +1,33 @@
+Opus decode test
+tests/audio/opus_music.opus: channels 2 rate 48000 length 96000
+  frames 96000 ranges 24260652
+  channel 0
+3054.688112
+1.000000
+  channel 1
+3030.542496
+1.000000
+tests/audio/opus_speech.opus: channels 1 rate 48000 length 96000
+  frames 96000 ranges 226716381
+  channel 0
+2768.176286
+1.000000
+tests/audio/opus_mixed.opus: channels 2 rate 48000 length 95700
+  frames 95700 ranges 1377209426
+  channel 0
+1149.659418
+0.637428
+  channel 1
+1132.822920
+0.637428
+ok    two decoders taking turns give the same samples and ranges
+samples of all the packets: 96480
+ok    a lost packet: concealed for as long as the last one (10 ms)
+ok    and its samples stay within -1 .. 1
+stereo at 44100: frames 88200
+ok    streamed, the same frames as decoded whole
+ok    moved to 1500 ms
+ok    and plays what is there (the difference 30 dB below it)
+ok    it ends where the file does
+ok    two Opus streams, an Ogg Vorbis and an MP3 at once, looping
+ok    one of them moved

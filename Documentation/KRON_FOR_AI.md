@@ -206,6 +206,10 @@ it:
     function's own cannot be returned (it ends with the function): return
     a struct that holds it, or fill an array the caller passes.
 11. **Everything in the code is in English**: names, comments, messages.
+12. **A function is defined once in a file**: a second definition of the
+    same name is an error at the second one. Modules are found next to the
+    program, then in each `-I folder` of the command line, the folders of
+    `KRON_PATH` (`;` between them) and the compiler's own folder.
 
 ## 8. The standard library
 
@@ -218,12 +222,12 @@ used. Read that comment for the module the task needs, not the whole file.
 | texts, lists, maps | `std_text.kr` `std_list.kr` `std_map.kr` |
 | files, time, the system | `std_file.kr` `std_time.kr` `std_os.kr` |
 | threads | `std_task.kr` `std_chan.kr` |
-| memory | `std_arena.kr` (checked slices) |
+| memory | `std_arena.kr` (checked slices: `slice<i64>`, `slice<f64>`, `slice<f32>` with `arena_slice_f32`; an arena up to 32 GB) |
 | network | `std_net.kr` (TCP, UDP) |
 | pictures | `std_image.kr` (PNG, JPEG, BMP) |
 | a window, keys, mouse, touches | `std_window.kr`; controls: `std_ui.kr` |
-| 3D, shaders, compute | `std_gpu.kr` `std_shader.kr` (KSL); G-buffers, hdr, indirect draws: MANUAL_EN.md, "What a renderer is built from" |
-| sound | `std_audio.kr`; `std_vorbis.kr` (Ogg), `std_mp3.kr` (MP3) |
+| 3D, shaders, compute | `std_gpu.kr` `std_shader.kr` (KSL); G-buffers, hdr, indirect draws: MANUAL_EN.md, "What a renderer is built from"; training on the card (`compute(16, 16)`, `workgroup var`, `barrier()`, `item`, `gpu_buffer`, `gpu_batch_begin`, `gpu_dispatch`, `gpu_open_compute`): MANUAL_EN.md, "Training on the card" |
+| sound | `std_audio.kr`; `std_vorbis.kr` (Ogg Vorbis), `std_mp3.kr` (MP3), `std_opus.kr` (Ogg Opus files; raw Opus packets: `opus_decoder(ch)`, `opus_decode(d, p, n)`, `opus_decoded(c, i)`) |
 | video | `std_video.kr` (MPEG-1 `.mpg`) |
 | controllers | `std_gamepad.kr` |
 | JSON | `std_json.kr` |

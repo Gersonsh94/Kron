@@ -1598,17 +1598,17 @@ fn va_idct36(c: i64, ss: i64, dp: i64) -> i64 {
     return 0;
 }
 // the film's sound, streamed (video_sound)
-var vs_on: i64;
-var vs_stream: i64;
-var vs_voice: i64;
-var vs_gen: i64;
-var vs_hooked: i64;
-var vs_src: [f64; 4608];   // decoded samples not yet given, stereo, as i16
-var vs_n: i64;
-var vs_base: i64;          // the sample of the sound vs_src starts at
-var vs_o: i64;             // frames given to the stream since sample 0
-var vs_last: i64;
-var vs_buf: i64;
+var vds_on: i64;
+var vds_stream: i64;
+var vds_voice: i64;
+var vds_gen: i64;
+var vds_hooked: i64;
+var vds_src: [f64; 4608];   // decoded samples not yet given, stereo, as i16
+var vds_n: i64;
+var vds_base: i64;          // the sample of the sound vds_src starts at
+var vds_o: i64;             // frames given to the stream since sample 0
+var vds_last: i64;
+var vds_buf: i64;
 
 // ------------------------------------------------------------ the film ---
 var vd_img: i64;           // the picture video_image gives
@@ -1814,8 +1814,8 @@ fn video_open(path: i64) -> i64 {
 
 fn video_close() -> i64 {
     if vd_on == 0 { return 0; }
-    if vs_voice != 0 { audio_stop(vs_voice); }
-    vs_on = 0;
+    if vds_voice != 0 { audio_stop(vds_voice); }
+    vds_on = 0;
     hp_release(vd_file);
     hp_release(vd_ves);
     hp_release(vd_aes);
@@ -1918,90 +1918,90 @@ fn video_image() -> i64 {
 // a stream of std_audio, filled as it plays from the sound's frames,
 // made the device's rate
 
-fn vs_i16(x0: f64) -> f64 {
+fn vds_i16(x0: f64) -> f64 {
     var x: f64 = x0 * 32767.0;
     if x > 32767.0 { x = 32767.0; }
     if x < -32768.0 { x = -32768.0; }
     return (x as i64) as f64;
 }
 
-// the next sound frame into vs_src: 0 at the end
-fn vs_more() -> i64 {
+// the next sound frame into vds_src: 0 at the end
+fn vds_more() -> i64 {
     if va_decode() == 0 { return 0; }
-    var k: i64 = vs_o * va_rate / au_rate - vs_base;
-    if k > vs_n { k = vs_n; }
+    var k: i64 = vds_o * va_rate / au_rate - vds_base;
+    if k > vds_n { k = vds_n; }
     if k > 0 {
         var i: i64 = 0;
-        while i < (vs_n - k) * 2 {
-            vs_src[i] = vs_src[i + k * 2];
+        while i < (vds_n - k) * 2 {
+            vds_src[i] = vds_src[i + k * 2];
             i = i + 1;
         }
-        vs_n = vs_n - k;
-        vs_base = vs_base + k;
+        vds_n = vds_n - k;
+        vds_base = vds_base + k;
     }
     var j: i64 = 0;
-    while j < 1152 && vs_n < 2304 {
-        vs_src[vs_n * 2] = vs_i16(va_out[j * 2]);
-        vs_src[vs_n * 2 + 1] = vs_i16(va_out[j * 2 + 1]);
-        vs_n = vs_n + 1;
+    while j < 1152 && vds_n < 2304 {
+        vds_src[vds_n * 2] = vds_i16(va_out[j * 2]);
+        vds_src[vds_n * 2 + 1] = vds_i16(va_out[j * 2 + 1]);
+        vds_n = vds_n + 1;
         j = j + 1;
     }
     return 1;
 }
 
-fn vs_fill(arg: i64) -> i64 {
-    if vs_on == 0 { return 0; }
-    if vs_voice != 0 && audio_playing(vs_voice) == 0 {
-        vs_on = 0;
+fn vds_fill(arg: i64) -> i64 {
+    if vds_on == 0 { return 0; }
+    if vds_voice != 0 && audio_playing(vds_voice) == 0 {
+        vds_on = 0;
         return 0;
     }
-    var room: i64 = audio_stream_room(vs_stream);
+    var room: i64 = audio_stream_room(vds_stream);
     var made: i64 = 0;
     var inbuf: i64 = 0;
     var going: i64 = 1;
     var hz: i64 = va_rate;
     while made < room && going == 1 {
-        var pos: i64 = vs_o * hz * 65536 / au_rate;
-        var k: i64 = (pos >> 16) - vs_base;
+        var pos: i64 = vds_o * hz * 65536 / au_rate;
+        var k: i64 = (pos >> 16) - vds_base;
         var k2: i64 = k + 1;
-        if k2 >= vs_n && vs_last == 0 {
-            if vs_more() == 0 { vs_last = 1; }
-        } else if vs_last == 1 && vs_o >= (vs_base + vs_n) * au_rate / hz {
+        if k2 >= vds_n && vds_last == 0 {
+            if vds_more() == 0 { vds_last = 1; }
+        } else if vds_last == 1 && vds_o >= (vds_base + vds_n) * au_rate / hz {
             going = 0;
         } else {
-            if k2 >= vs_n { k2 = vs_n - 1; }
-            if k >= vs_n { k = vs_n - 1; }
+            if k2 >= vds_n { k2 = vds_n - 1; }
+            if k >= vds_n { k = vds_n - 1; }
             if k < 0 { k = 0; }
             if k2 < 0 { k2 = 0; }
             var fr: i64 = pos & 65535;
             var c: i64 = 0;
             while c < 2 {
-                var a: i64 = vs_src[k * 2 + c] as i64;
-                var b: i64 = vs_src[k2 * 2 + c] as i64;
+                var a: i64 = vds_src[k * 2 + c] as i64;
+                var b: i64 = vds_src[k2 * 2 + c] as i64;
                 var v: i64 = a + (b - a) * fr / 65536;
-                raw { poke16(vs_buf + inbuf * 4 + c * 2, v); }
+                raw { poke16(vds_buf + inbuf * 4 + c * 2, v); }
                 c = c + 1;
             }
-            vs_o = vs_o + 1;
+            vds_o = vds_o + 1;
             inbuf = inbuf + 1;
             made = made + 1;
             if inbuf == 1024 {
-                audio_stream_write(vs_stream, vs_buf, inbuf);
+                audio_stream_write(vds_stream, vds_buf, inbuf);
                 inbuf = 0;
             }
         }
     }
-    if inbuf > 0 { audio_stream_write(vs_stream, vs_buf, inbuf); }
+    if inbuf > 0 { audio_stream_write(vds_stream, vds_buf, inbuf); }
     if going == 0 {
-        audio_stream_end(vs_stream);
-        vs_on = 0;
+        audio_stream_end(vds_stream);
+        vds_on = 0;
     }
     return made;
 }
 
 // the sound from frame (at the device's rate) of the film's time: the
 // frame before it decoded first, for the filter bank's history
-fn vs_from(frame0: i64) -> i64 {
+fn vds_from(frame0: i64) -> i64 {
     var frame: i64 = frame0;
     if frame < 0 { frame = 0; }
     var t: i64 = frame * va_rate / au_rate;
@@ -2018,20 +2018,20 @@ fn vs_from(frame0: i64) -> i64 {
     } else {
         br_bit[1] = list_get(vd_afr, 0);
     }
-    au_stream_restart(vs_stream, frame);
-    vs_o = frame;
-    vs_base = fi * 1152;
-    vs_n = 0;
-    vs_last = 0;
-    vs_on = 1;
+    au_stream_restart(vds_stream, frame);
+    vds_o = frame;
+    vds_base = fi * 1152;
+    vds_n = 0;
+    vds_last = 0;
+    vds_on = 1;
     return 1;
 }
 
 // st's position set (audio_seek): 1 when it is the film's
-fn vs_seek(st: i64, frame: i64) -> i64 {
-    if vd_on == 0 || st != vs_stream || vs_stream == 0 { return 0; }
-    vs_from(frame);
-    vs_fill(0);
+fn vds_seek(st: i64, frame: i64) -> i64 {
+    if vd_on == 0 || st != vds_stream || vds_stream == 0 { return 0; }
+    vds_from(frame);
+    vds_fill(0);
     return 1;
 }
 
@@ -2043,26 +2043,26 @@ fn video_sound(volume: f64) -> i64 {
         fail "the sound is not open" hint "audio_open first";
     }
     if list_len(vd_afr) == 0 { return 0; }
-    if vs_voice != 0 { audio_stop(vs_voice); }
-    vs_on = 0;
-    if vs_stream == 0 || vs_gen != au_gen {
-        vs_stream = audio_stream_new(au_rate / 2);
-        if vs_buf == 0 { vs_buf = hp_alloc(1024 * 4 + 8); }
-        vs_gen = au_gen;
+    if vds_voice != 0 { audio_stop(vds_voice); }
+    vds_on = 0;
+    if vds_stream == 0 || vds_gen != au_gen {
+        vds_stream = audio_stream_new(au_rate / 2);
+        if vds_buf == 0 { vds_buf = hp_alloc(1024 * 4 + 8); }
+        vds_gen = au_gen;
     }
-    if vs_hooked == 0 {
-        au_add_hook(vs_fill);
-        au_add_seekhook(vs_seek);
-        vs_hooked = 1;
+    if vds_hooked == 0 {
+        au_add_hook(vds_fill);
+        au_add_seekhook(vds_seek);
+        vds_hooked = 1;
     }
     var ms: i64 = vd_pic;
     if ms < 0 { ms = 0; }
-    vs_voice = 0;
+    vds_voice = 0;
     va_rate = vt_srate[va_srate_i];
-    vs_from(ms * au_rate / 1000);
-    vs_fill(0);
-    vs_voice = audio_stream_play(vs_stream, volume);
-    return vs_voice;
+    vds_from(ms * au_rate / 1000);
+    vds_fill(0);
+    vds_voice = audio_stream_play(vds_stream, volume);
+    return vds_voice;
 }
 
 fn vt_text_vl_index() -> i64 {

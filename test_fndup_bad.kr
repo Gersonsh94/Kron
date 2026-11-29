@@ -1,0 +1,28 @@
+kron_program
+kron_domain test_fndup_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// MUST NOT COMPILE: one file defines a function twice. The error is the
+// parser's, at the second definition, with the file and its line; it used
+// to come from the assembler at the end ("label defined twice"), with no
+// line of the program.
+// =========================================================================
+
+fn size(a: i64) -> i64 {
+    return a + 1;
+}
+
+fn other() -> i64 {
+    return 2;
+}
+
+fn size(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn main() -> i64 {
+    print(size(1));
+    return 0;
+}

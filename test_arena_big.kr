@@ -1,0 +1,44 @@
+kron_program
+kron_domain test_arena_big;
+kron_imports
+acquire_domain "std_arena.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: big arenas
+//
+// Each arena gets its own memory from the system: an 80 MB slice in a
+// 128 MB arena, a second arena of 256 MB at the same time, an arena of
+// more than 32 GB refused with "arena too big", and the holes that stay
+// closed: a slice of an arena never made, and a header never handed out.
+//
+// Expected output: 10000000, 7, 9, 0, 1, 0, 1, 0, 1, 0, 1
+// =========================================================================
+
+fn main() {
+    var a: i64 = arena_new(16777216);          // 128 MB
+    var v: slice<i64> = arena_slice(a, 10000000);   // 80 MB
+    print(slice_len(v));                       // 10000000
+    v[9999999] = 7;
+    print(v[9999999]);                         // 7
+    var b: i64 = arena_new(33554432);          // 256 MB more
+    var w: slice<i64> = arena_slice(b, 33554000);
+    w[33553999] = 9;
+    print(w[33553999] + v[0]);                 // 9
+
+    print(arena_new(4294967296));              // 0: arena too big
+    print(failed());                           // 1
+
+    var forged: i64 = 5 << 32;                 // arena 5 was never made
+    print(slice_get(forged, 0));               // 0: no such arena
+    print(failed());                           // 1
+
+    var stray: i64 = 100 + (a << 32);          // inside the arena, not a slice
+    arena_free(b);
+    print(slice_get(w, 0));                    // 0: arena freed
+    print(failed());                           // 1
+    var s2: i64 = arena_slice(b, 1);
+    print(slice_len(stray + (b << 32) - (a << 32) + (1 << 40)));   // 0: no such slice
+    print(failed());                           // 1
+    return 0;
+}

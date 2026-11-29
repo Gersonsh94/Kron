@@ -23,5 +23,22 @@ ok    refused: no minus
 ok    refused: only an atomic_ call stands alone
 ok    refused: for compute shaders
 ok    refused: an input is a float or a vector
-ok    refused: 4 textures at most
+ok    refused: 8 textures at most
+ok    refused: a compute shader reads 4 textures at most
+ok    a shader of eight textures
 ok    refused: at most 4294967295
+ok    compute(16, 16): a workgroup of 256 runs
+ok    WGSL: the workgroup's size, its array, the barrier, a real loop
+ok    WGSL: no early return with a barrier; a workgroup item past the last taken as the last
+ok    MSL: threadgroup memory, threadgroup_barrier, the local id
+ok    SPIR-V: OpControlBarrier, OpLoopMerge, a workgroup OpTypeArray
+ok    a compute shader of 16 buffers; an early return without a barrier
+ok    halves: pack_half2 and unpack_half2 in WGSL and MSL
+ok    refused: takes a vec2
+ok    refused: 16 buffers at most
+ok    refused: not inside an if
+ok    refused: 1 to 256 runs
+ok    refused: more than 16384 bytes
+ok    refused: counts in uints
+ok    refused: an item of a uint buffer
+ok    refused: workgroup arrays are for compute shaders

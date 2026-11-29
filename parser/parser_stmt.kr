@@ -2066,6 +2066,10 @@ fn prs_type_slice() -> i64 {
         return 0;
     }
     prs_adv();
+    var is32: i64 = 0;
+    if prs_ct() == KW_F32 {
+        is32 = 1;
+    }
     if prs_type() == 0 {
         return 0;
     }
@@ -2082,6 +2086,9 @@ fn prs_type_slice() -> i64 {
     par_last_is_slice = 1;
     if real != 0 {
         par_last_is_slice = 2;
+    }
+    if is32 != 0 {
+        par_last_is_slice = 3;
     }
     return 1;
 }

@@ -43,7 +43,7 @@ set LIST=%LIST% test_unsigned test_rec test_bits test_cast test_aparam test_bool
 set LIST=%LIST% test_stream test_slit test_mat test_nest test_slitr test_manyp
 set LIST=%LIST% test_kwfield test_enum test_fail test_size test_ufield test_pcond
 set LIST=%LIST% test_simd test_load test_chain test_strlib test_bounds
-set LIST=%LIST% test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big
+set LIST=%LIST% test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big test_slicef32
 set LIST=%LIST% test_slice test_args test_thread test_chan test_tfail test_net
 set LIST=%LIST% test_fneg test_longstr
 set LIST=%LIST% test_packed
@@ -52,7 +52,7 @@ set LIST=%LIST% test_text test_list test_map test_files test_os
 set LIST=%LIST% test_libthreads
 set LIST=%LIST% test_exp_lit
 set LIST=%LIST% test_trace test_texttype test_collections test_multi test_fnvalues test_simd4
-set LIST=%LIST% test_audiobus test_mp3 test_video test_touch test_failreal test_zerolocals test_softnames test_results6 test_callshape test_jobfile test_ksl test_taskclass test_taskexport
+set LIST=%LIST% test_audiobus test_mp3 test_opus test_video test_touch test_failreal test_zerolocals test_softnames test_results6 test_callshape test_jobfile test_ksl test_taskclass test_taskexport
 set LIST=%LIST% test_extern test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown
 
 set /a BUILT=0
@@ -67,7 +67,7 @@ echo.
 
 for %%T in (%LIST%) do call :macbuild %%T
 REM the GPU tests (Metal); gpu_bc is left out: compressed textures are Vulkan's
-for %%T in (gpu_basic gpu_target gpu_mip gpu_inst gpu_compute gpu_mrt gpu_indirect) do call :gpubuild %%T
+for %%T in (gpu_basic gpu_target gpu_mip gpu_inst gpu_compute gpu_mrt gpu_indirect gpu_edit gpu_train) do call :gpubuild %%T
 
 echo.
 echo ============================================================
