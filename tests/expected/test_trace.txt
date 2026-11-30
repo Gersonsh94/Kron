@@ -12,7 +12,7 @@ hint: four levels down
   called from main (test_trace.kr:50)
 fail: the file could not be opened
 hint: check the path, and that the file exists and can be read
-  at file_lines (std_file.kr:363)
+  at file_lines (std_file.kr:399)
   called from main (test_trace.kr:52)
 fail: in a thread
   at in_thread (test_trace.kr:36)

@@ -40,7 +40,8 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("extern GetModuleHandleA\n");
     emit_cstr("extern QueryPerformanceCounter\n");
     emit_cstr("extern QueryPerformanceFrequency\n");
-    emit_cstr("extern GetCommandLineA\n");
+    emit_cstr("extern GetCommandLineW\n");
+    emit_cstr("extern WideCharToMultiByte\n");
     emit_cstr("extern VirtualAlloc\n");
     emit_cstr("section .bss\n");
     emit_cstr("__lib_state: resq 1\n");
@@ -65,7 +66,8 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("__argdone: resq 1\n");
     emit_cstr("__argn: resq 1\n");
     emit_cstr("__argtab: resq 64\n");
-    emit_cstr("__argbuf: resb 32800\n");
+    emit_cstr("__argbuf: resb 98432\n");
+    emit_cstr("__argutf: resb 98432\n");
     emit_cstr("section .text\n");
     emit_cstr("__outname: db 'out.bmp', 0\n");
     emit_cstr("__thread_start:\n");
@@ -635,8 +637,25 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("    test rax, rax\n");
     emit_cstr("    jnz .ap_out\n");
     emit_cstr("    mov qword [rel __argdone], 1\n");
-    emit_cstr("    call GetCommandLineA\n");
-    emit_cstr("    mov rsi, rax\n");
+    // the command line in UTF-16, made UTF-8: names outside the code page
+    emit_cstr("    call GetCommandLineW\n");
+    emit_cstr("    sub rsp, 32\n");
+    emit_cstr("    mov rcx, 65001\n");
+    emit_cstr("    xor rdx, rdx\n");
+    emit_cstr("    mov r8, rax\n");
+    emit_cstr("    mov r9, -1\n");
+    emit_cstr("    lea rax, [rel __argutf]\n");
+    emit_cstr("    mov [rsp+32], rax\n");
+    emit_cstr("    mov qword [rsp+40], 98400\n");
+    emit_cstr("    mov qword [rsp+48], 0\n");
+    emit_cstr("    mov qword [rsp+56], 0\n");
+    emit_cstr("    call WideCharToMultiByte\n");
+    emit_cstr("    add rsp, 32\n");
+    emit_cstr("    lea rsi, [rel __argutf]\n");
+    emit_cstr("    test rax, rax\n");
+    emit_cstr("    jnz .ap_utf\n");
+    emit_cstr("    mov byte [rsi], 0\n");
+    emit_cstr(".ap_utf:\n");
     emit_cstr("    lea rdi, [rel __argbuf]\n");
     emit_cstr("    xor rbx, rbx\n");
     emit_cstr("    jmp .ap_skip\n");

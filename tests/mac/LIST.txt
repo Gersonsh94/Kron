@@ -69,6 +69,8 @@ test_arena_lib
 test_arena_big
 test_slicef32
 test_loopfast
+test_garg
+test_fname
 test_slice
 test_args
 test_thread

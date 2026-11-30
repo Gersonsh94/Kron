@@ -353,12 +353,14 @@ fn cg_emit_textcmp(e: ptr<Ast>) -> i64 {
 fn cg_emit_concat(e: ptr<Ast>) -> i64 {
     var fresh: i64 = ld_can_free();
     cg_emit(e.left);
-    if cg_e_fresh(e.left) == 0 {
+    // a joined text, or a new one of std_text (text_from_int(n) + "x"),
+    // is the result itself: nobody else holds it
+    if cg_e_fresh(e.left) == 0 && lo_fresh_call(e.left) == 0 {
         emit_cstr("    mov rcx, rax\n");
         cg_lib_call(cg_tok(CT_TEXT));
     }
     emit_cstr("    push rax\n");
-    if cg_is_textish(e.right) != 0 && fresh != 0 && cg_e_fresh(e.right) != 0 {
+    if cg_is_textish(e.right) != 0 && fresh != 0 && (cg_e_fresh(e.right) != 0 || lo_fresh_call(e.right) != 0) {
         cg_emit(e.right);
         emit_cstr("    mov rdx, rax\n");
         emit_cstr("    pop rcx\n    push rcx\n    push rdx\n");
@@ -377,12 +379,29 @@ fn cg_emit_concat(e: ptr<Ast>) -> i64 {
         emit_cstr("    mov r8, -1\n");
         cg_lib_call(cg_tok(CT_TEXT_ADD_REAL));
     } else {
+        // a number joined to a text: an error. An i64 may be a text kept
+        // in an integer, which would be written out as its handle; the
+        // conversion is asked for by name
+        cg_text_int_error(e.right);
         cg_emit(e.right);
         emit_cstr("    mov rdx, rax\n");
         emit_cstr("    pop rcx\n    push rcx\n");
         cg_lib_call(cg_tok(CT_TEXT_ADD_INT));
     }
     return emit_cstr("    pop rax\n");
+}
+
+// text + an integer: the number would be joined as its digits without a
+// word, and a text held in an i64 joins as its handle
+fn cg_text_int_error(e: ptr<Ast>) -> i64 {
+    if cg_err_msg != 0 {
+        return 0;
+    }
+    cg_err_tok = cg_first_tok(e);
+    cg_err_msg = "an integer joined to a text with + ";
+    cg_err_hint = "  hint: write text_from_int(n) for its digits; if it holds a text, declare it 'text' (var name: text = ...) or the function '-> text'\r\n";
+    cg_had_error = 1;
+    return 0;
 }
 
 // cg_emit_print_tagged(value, its tag) -> 1 when print was done here: a

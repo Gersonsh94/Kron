@@ -25,7 +25,7 @@ fn main() {
     print(d);                    // five
     print(e);                    // 30
     print(f);                    // 6.250000
-    var p, q, r, s, t = five("x" + 12);
+    var p, q, r, s, t = five("x" + text_from_int(12));
     print(p + q + r + s + t);    // 3 + 2 + 3 + 4 + 5 = 17
     var _, _, _, _, last, real = six(1);
     print(last);                 // 3

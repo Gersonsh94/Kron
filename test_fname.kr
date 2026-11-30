@@ -1,0 +1,52 @@
+kron_program
+kron_domain test_fname;
+kron_imports
+acquire_domain "std_file.kr";
+acquire_domain "std_os.kr";
+acquire_domain "std_time.kr";
+kron_definitions
+
+// File names outside any one code page, and file_modified. On Windows
+// std_file and std_os call the W functions with the UTF-8 of the texts
+// made UTF-16, so these names open as any other; the names a folder lists
+// come back as UTF-8. Files are made in the current folder and removed.
+//
+// Expected output: tests/expected/test_fname.txt
+
+fn main() -> i64 {
+    var d: i64 = "tfn_日本語_ñ";
+    print(dir_make(d));                                        // 1
+    print(dir_exists(d));                                      // 1
+    var a: text = text_new();
+    text_add(a, d);
+    text_add(a, "/Canción 🎵 Ωμέγα.txt");
+    print(file_write_all(a, "música"));                        // 1
+    print(file_exists(a));                                     // 1
+    print(file_length(a));                                     // 7
+    say(file_read_all(a));                                     // música
+    var names: list<text> = dir_list(d);
+    say(text_join(names, ","));                                // the name
+    var t: i64 = file_modified(a);
+    var now: i64 = time_now();
+    print(t > now - 3600 && t <= now + 60);                    // 1
+    var ms: i64 = file_modified_ms(a);
+    print(ms / 1000 == t);                                     // 1
+    print(file_modified("tfn_none.txt"));                      // 0
+    print(failed());                                           // 1
+    var b: text = text_new();
+    text_add(b, d);
+    text_add(b, "/Ελληνικά.txt");
+    print(file_rename(a, b));                                  // 1
+    print(file_exists(a));                                     // 0
+    say(text_join(dir_list(d), ","));                          // Ελληνικά.txt
+    var here: text = os_cwd();
+    print(os_chdir(d));                                        // 1
+    print(file_exists("Ελληνικά.txt"));                        // 1
+    var inside: text = os_cwd();
+    print(text_ends(inside, "tfn_日本語_ñ"));                   // 1
+    os_chdir(here);
+    print(file_delete(b));                                     // 1
+    print(dir_remove(d));                                      // 1
+    print(dir_exists(d));                                      // 0
+    return 0;
+}

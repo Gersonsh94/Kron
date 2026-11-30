@@ -20,8 +20,8 @@ fn main() {
     audio_open_silent(48000);
     task_set_workers(2);
     task_for(4, fn(i: i64) -> i64 {
-        var name: text = "tests/tmp/jobfile_" + i + ".txt";
-        file_write_all(name, "job " + i);
+        var name: text = "tests/tmp/jobfile_" + text_from_int(i) + ".txt";
+        file_write_all(name, "job " + text_from_int(i));
         lock_take(0);
         written = written + 1;
         lock_give(0);

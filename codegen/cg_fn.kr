@@ -69,7 +69,8 @@ fn cg_param_slots(p: ptr<Ast>) -> i64 {
 }
 
 // cg_arg_struct_id(argument) -> the struct a name passes, 1 a local array
-// (passed by address), 2 an array parameter (already an address), -1 when
+// (passed by address), 2 an array parameter (already an address), 3 a
+// global array (its address), -1 when
 // it is evaluated as a value; anything else that is a struct goes by
 // address too (cg_struct_kind)
 fn cg_arg_struct_id(a: ptr<Ast>) -> i64 {
@@ -92,6 +93,12 @@ fn cg_arg_struct_id(a: ptr<Ast>) -> i64 {
                 return 1;
             }
             return cg_q(&var_structs, i);
+        }
+        // a global array: passed by its address, as a local one (it was
+        // taken for a value: its first element, read as an address)
+        i = cg_find_global(a.data);
+        if i != -1 && cg_q(&g_arrlen, i) != 0 && cg_q(&g_structs, i) == -1 {
+            return 3;
         }
     }
     return cg_struct_kind(a);
@@ -219,7 +226,45 @@ fn cg_param_spill(p: ptr<Ast>) -> i64 {
     while p != 0 {
         c = p.col;
         pending_vtag = c >> 8;               // text, list<T>, map<T>
-        if i >= 6 {
+        if i >= 6 && p.type_info != 0 {
+            // an array past the sixth: its address on the stack, kept as one
+            pending_aw = (c >> 4) & 15;
+            pending_float = c & 1;
+            pending_unsigned = (c >> 1) & 1;
+            pending_struct = -1;
+            pending_elem = 0;
+            pending_ref = 1;
+            pending_arrlen = cg_u32(p.type_info);
+            off = cg_add_var(p.data, 1);
+            emit_cstr("    mov rax, [rbp+");
+            emit_u32((i - 6) * 8 + 48);
+            emit_cstr("]\n    mov [rbp-");
+            emit_u32(off);
+            emit_cstr("], rax\n");
+        } else if i >= 6 && cg_param_struct_id(p) != -1 {
+            // a struct past the sixth: copied in from the address there
+            s = cg_param_struct_id(p);
+            pending_struct = s;
+            pending_elem = 0;
+            pending_float = 0;
+            slots = cg_struct_size(s);
+            if slots == 0 {
+                slots = 1;
+            }
+            off = cg_add_var(p.data, slots);
+            emit_cstr("    mov r11, [rbp+");
+            emit_u32((i - 6) * 8 + 48);
+            emit_cstr("]\n");
+            k = 0;
+            while k < slots {
+                emit_cstr("    mov rax, [r11 + ");
+                emit_u32(k * 8);
+                emit_cstr("]\n    mov [rbp-");
+                emit_u32(off - k * 8);
+                emit_cstr("], rax\n");
+                k += 1;
+            }
+        } else if i >= 6 {
             // a real keeps its flag: the slot holds the bits of a double
             pending_float = c & 1;
             pending_unsigned = (c >> 1) & 1;

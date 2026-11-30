@@ -1,0 +1,16 @@
+kron_program
+kron_domain test_textint_bad;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// Must not compile: an integer joined to a text with +. A text kept in an
+// i64 (here what text_from_int gave, held as a number) would be joined as
+// its handle. The error is at the integer, with text_from_int as the hint.
+
+fn main() -> i64 {
+    var name: i64 = text_from_int(42);
+    var line: text = "name: " + name;
+    say(line);
+    return 0;
+}

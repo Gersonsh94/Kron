@@ -1,0 +1,81 @@
+kron_program
+kron_domain test_garg;
+kron_imports
+kron_definitions
+
+// Arrays and structs passed as arguments: global or local, in a register
+// (the first six) or on the stack (the seventh on). An array goes by its
+// address, so the callee's writes are seen by the caller.
+//
+// A global array used to be passed as the value of its first element
+// (a segfault), and an array or a struct past the sixth argument was
+// read by the callee as a local copy of one slot.
+//
+// Expected output: tests/expected/test_garg.txt
+
+struct P3 {
+    x: f64;
+    y: f64;
+    z: f64;
+}
+
+var g: [f64; 8];
+var h: [i64; 4];
+var gp: P3;
+
+fn sum(a: [f64; 8]) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 8 {
+        s = s + a[i];
+        i = i + 1;
+    }
+    return s;
+}
+
+fn many(a: i64, b: i64, c: i64, d: i64, e: i64, f: f64, x: [f64; 8], y: [i64; 4]) -> f64 {
+    x[0] = 2.5;
+    y[1] = 7;
+    return x[3] + (y[2] as f64) + (a + e) as f64 + f;
+}
+
+fn far_struct(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, p: P3, q: P3) -> f64 {
+    return p.x + p.y * 10.0 + p.z * 100.0 + q.z;
+}
+
+fn pass_on(x: [f64; 8]) -> f64 {
+    return x[3] * 2.0;
+}
+
+fn main() -> i64 {
+    var i: i64 = 0;
+    while i < 8 {
+        g[i] = (i as f64) + 0.5;
+        i = i + 1;
+    }
+    print(sum(g));
+    g[3] = 1.5;
+    h[2] = 10;
+    print(many(1, 2, 3, 4, 5, 0.5, g, h));
+    print(g[0]);
+    print(h[1]);
+    print(pass_on(g));
+    var fv: fn([f64; 8]) -> f64 = pass_on;
+    print(fv(g));
+    var lg: [f64; 8];
+    var lh: [i64; 4];
+    lg[3] = 4.0;
+    lh[2] = 20;
+    print(many(1, 2, 3, 4, 5, 0.25, lg, lh));
+    print(lg[0]);
+    print(lh[1]);
+    gp.x = 1.0;
+    gp.y = 2.0;
+    gp.z = 3.0;
+    var lp: P3;
+    lp.x = 0.0;
+    lp.y = 0.0;
+    lp.z = 9.0;
+    print(far_struct(1, 2, 3, 4, 5, 6, gp, lp));
+    return 0;
+}

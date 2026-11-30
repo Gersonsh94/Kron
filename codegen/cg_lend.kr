@@ -1402,6 +1402,16 @@ fn lo_fresh(r: ptr<Ast>) -> i64 {
     if cg_e_fresh(r) != 0 {
         return 1;
     }
+    return lo_fresh_call(r);
+}
+
+// 1 when r calls a function of std_text whose result is a new text
+// (text_from_int, text_upper, ...): nobody else holds what it gives
+fn lo_fresh_call(r: ptr<Ast>) -> i64 {
+    var g: i64 = 0;
+    if r == 0 {
+        return 0;
+    }
     if r.node_type == AST_CALL && r.owner_type != FNVAL_MARK && r.data != 0 {
         if cg_find_var_idx(r.data) != -1 || cg_is_intrinsic(r.data) != 0 {
             return 0;

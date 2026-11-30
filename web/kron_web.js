@@ -109,7 +109,7 @@ function makeMemory(bytes) {
 // (they start empty and go away with the page).
 // ---------------------------------------------------------------------------
 class MemFS {
-  constructor() { this.files = new Map(); this.dirs = new Set(['/']); this.cwd = '/'; }
+  constructor() { this.files = new Map(); this.times = new Map(); this.dirs = new Set(['/']); this.cwd = '/'; }
   abs(p) {
     if (!p.startsWith('/')) p = (this.cwd.endsWith('/') ? this.cwd : this.cwd + '/') + p;
     const out = [];
@@ -128,8 +128,10 @@ class MemFS {
     const a = this.abs(p);
     if (!this.dirs.has(this.parent(a))) return -ENOENT;
     this.files.set(a, data);
+    this.times.set(a, Date.now());
     return 0;
   }
+  mtime(p) { return this.times.get(this.abs(p)) || 0; }
   mkdir(p) {
     const a = this.abs(p);
     if (this.exists(a)) return -EEXIST;
@@ -145,10 +147,10 @@ class MemFS {
     this.dirs.delete(a);
     return 0;
   }
-  unlink(p) { const a = this.abs(p); if (!this.files.has(a)) return -ENOENT; this.files.delete(a); return 0; }
+  unlink(p) { const a = this.abs(p); if (!this.files.has(a)) return -ENOENT; this.files.delete(a); this.times.delete(a); return 0; }
   rename(a, b) {
     a = this.abs(a); b = this.abs(b);
-    if (this.files.has(a)) { this.files.set(b, this.files.get(a)); this.files.delete(a); return 0; }
+    if (this.files.has(a)) { this.files.set(b, this.files.get(a)); this.files.delete(a); this.times.set(b, this.times.get(a) || Date.now()); this.times.delete(a); return 0; }
     return -ENOENT;
   }
   list(p) {
@@ -553,6 +555,7 @@ class Kron {
       data.set(old);
       data.set(bytes, pos);
       this.fs.files.set(f.path, data);
+      this.fs.times.set(f.path, Date.now());
     }
     if (at < 0) f.pos = pos + n;
     return n;
@@ -570,9 +573,13 @@ class Kron {
     return pos;
   }
 
-  fillStat(p, isDir, size) {
+  fillStat(p, isDir, size, ms) {
     this.u8().fill(0, p, p + 144);
     const dv = this.dv();
+    // st_mtime and its nanoseconds, where Linux x86-64 has them
+    const t = Math.floor(ms || 0);
+    dv.setBigInt64(p + 88, BigInt(Math.floor(t / 1000)), true);
+    dv.setBigInt64(p + 96, BigInt((t % 1000) * 1000000), true);
     dv.setUint32(p + 24, isDir ? 0o40755 : 0o100644, true);
     dv.setBigInt64(p + 16, 1n, true);
     dv.setBigInt64(p + 48, BigInt(size), true);
@@ -581,13 +588,13 @@ class Kron {
   }
   stat(path, p) {
     if (IS_NODE) {
-      try { const st = this.nodefs.statSync(path); return this.fillStat(p, st.isDirectory(), st.size); }
+      try { const st = this.nodefs.statSync(path); return this.fillStat(p, st.isDirectory(), st.size, st.mtimeMs); }
       catch (e) { return -ENOENT; }
     }
     if (this.fs.isDir(path)) return this.fillStat(p, true, 0);
     const d = this.fs.read(path);
     if (!d) return -ENOENT;
-    return this.fillStat(p, false, d.length);
+    return this.fillStat(p, false, d.length, this.fs.mtime(path));
   }
   fstat(fd, p) {
     if (fd <= 2) return this.fillStat(p, false, 0);

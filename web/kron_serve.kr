@@ -41,11 +41,11 @@ fn main() -> i64 {
     }
     var server: i64 = net_listen_on(127, 0, 0, 1, port);
     if failed() {
-        print("kron_serve: cannot listen on port " + port);
+        print("kron_serve: cannot listen on port " + text_from_int(port));
         print_fail();
         return 1;
     }
-    print("Serving this folder at http://localhost:" + port + "/  (Ctrl+C stops it)");
+    print("Serving this folder at http://localhost:" + text_from_int(port) + "/  (Ctrl+C stops it)");
     // one thread per connection, so a browser that opens a connection and
     // waits does not hold up the others; the handles go round a ring, and
     // a slot is waited for before it is used again
@@ -223,7 +223,7 @@ fn listing(folder: text) -> text {
 }
 
 fn log_line(method: text, path: text, status: i64) -> i64 {
-    print(method + " " + path + " " + status);
+    print(method + " " + path + " " + text_from_int(status));
     return 0;
 }
 

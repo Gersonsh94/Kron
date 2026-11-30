@@ -48,6 +48,14 @@ kron_definitions
 //   window_clip_get()                     the clipboard's text: the address
 //                                         of its bytes, ending in 0, valid
 //                                         until the next call (at most 64 KB)
+//   window_dropped()                      files dropped on the window during
+//                                         the last window_show (Windows,
+//                                         Linux X11); 0 when none
+//   window_dropped_path(i)                the path of dropped file i (from
+//                                         0): the address of its UTF-8,
+//                                         ending in 0, valid until the next
+//                                         window_show; std_file takes it as
+//                                         a path. 0 when i is out of range
 //   window_sleep(ms)                      wait, to pace a loop
 //   window_close()                        close it from the program
 //   rgb(r, g, b)                          a color from 0..255 each
@@ -173,6 +181,26 @@ var x_prop_atom: i64;
 var x_own: i64;                      // this window holds the clipboard
 var x_sel_done: i64;
 var x_sel_prop: i64;
+
+// files dropped on the window: their paths in UTF-8, each ending in 0
+var win_drop_n: i64;
+var win_drop_at: [i64; 64];          // where each starts in win_drop_buf
+var win_drop_used: i64;
+var win_drop_buf: [i64; 8192];       // 64 KB of paths a frame
+var win_wide: [i64; 4100];           // Windows: one path in UTF-16
+var w32_dragq: i64;                  // DragQueryFileW, DragFinish
+var w32_dragend: i64;
+var x_dnd_aware: i64;                // X11: the XDND names
+var x_dnd_enter: i64;
+var x_dnd_position: i64;
+var x_dnd_status: i64;
+var x_dnd_drop: i64;
+var x_dnd_finished: i64;
+var x_dnd_sel: i64;
+var x_dnd_uris: i64;
+var x_dnd_copy: i64;
+var x_dnd_prop: i64;
+var x_dnd_src: i64;                  // the window dragging over this one
 
 // the web
 var web_state: i64;                  // 0 not asked yet, 1 macOS, 2 the web, 3 neither
@@ -625,12 +653,45 @@ fn win_new_frame() -> i64 {
     win_dx = 0;
     win_dy = 0;
     tch_lifted = 0;
+    win_drop_n = 0;
+    win_drop_used = 0;
     var t: i64 = 0;
     while t < tch_n {
         tch_new[t] = 0;
         t = t + 1;
     }
     return 0;
+}
+
+fn window_dropped() -> i64 { return win_drop_n; }
+
+fn window_dropped_path(i: i64) -> i64 {
+    if i < 0 || i >= win_drop_n {
+        return 0;
+    }
+    var p: i64 = 0;
+    raw { p = &win_drop_buf + win_drop_at[i]; }
+    return p;
+}
+
+// room for a path of n bytes and its 0: its address, or 0 when the frame's
+// share is used up (64 paths, 64 KB)
+fn win_drop_room(n: i64) -> i64 {
+    if win_drop_n >= 64 || win_drop_used + n + 1 > 65536 {
+        return 0;
+    }
+    var p: i64 = 0;
+    raw { p = &win_drop_buf + win_drop_used; }
+    return p;
+}
+
+// the path just written at win_drop_room's address, n bytes, now counted
+fn win_drop_keep(n: i64) -> i64 {
+    raw { poke8(&win_drop_buf + win_drop_used + n, 0); }
+    win_drop_at[win_drop_n] = win_drop_used;
+    win_drop_n = win_drop_n + 1;
+    win_drop_used = win_drop_used + n + 1;
+    return 1;
 }
 
 fn window_close() -> i64 {
@@ -704,6 +765,11 @@ fn w32_open(title: i64) -> i64 {
         w32_to_wide = dll_proc(kernel32, "MultiByteToWideChar");
         w32_from_wide = dll_proc(kernel32, "WideCharToMultiByte");
         w32_s2c = dll_proc(user32, "ScreenToClient");
+        var shell32: i64 = dll_load("shell32.dll");
+        if shell32 != 0 {
+            w32_dragq = dll_proc(shell32, "DragQueryFileW");
+            w32_dragend = dll_proc(shell32, "DragFinish");
+        }
 
         var hinst: i64 = call modh(0);
         // the window class: its messages go straight to DefWindowProcA, so
@@ -738,6 +804,13 @@ fn w32_open(title: i64) -> i64 {
         win_hwnd = call create(0, "KronWindow", title, style, 0x80000000, 0x80000000, ow, oh, 0, 0, hinst, 0);
         if win_hwnd == 0 {
             fail "CreateWindowExA failed" hint "the window could not be made";
+        }
+        // files dropped on it come as WM_DROPFILES
+        if shell32 != 0 {
+            var accept: i64 = dll_proc(shell32, "DragAcceptFiles");
+            if accept != 0 {
+                win_ignore = call accept(win_hwnd, 1);
+            }
         }
     }
     return 1;
@@ -807,6 +880,8 @@ fn w32_show() -> i64 {
             } else if m == 0x24C {
                 // WM_POINTERCAPTURECHANGED: the finger is no longer ours
                 win_touch(3, wp & 0xFFFF, 0, 0);
+            } else if m == 0x233 {
+                w32_dropped(wp);
             }
             // TranslateMessage turns key presses into characters (WM_CHAR),
             // which come back through this same loop
@@ -924,6 +999,36 @@ fn w32_clip_fetch() -> i64 {
             }
         }
         win_ignore = call w32_clip_close();
+    }
+    return 1;
+}
+
+// WM_DROPFILES: the paths of an HDROP, in UTF-16, kept as UTF-8
+fn w32_dropped(hdrop: i64) -> i64 {
+    if w32_dragq == 0 {
+        return 0;
+    }
+    raw {
+        var n: i64 = call w32_dragq(hdrop, 0xFFFFFFFF, 0, 0);
+        n = n & 0xFFFFFFFF;
+        var i: i64 = 0;
+        while i < n {
+            var units: i64 = call w32_dragq(hdrop, i, &win_wide, 32768);
+            units = units & 0xFFFFFFFF;
+            if units > 0 && units < 32768 {
+                var room: i64 = 65536 - win_drop_used;
+                var at: i64 = win_drop_room(0);
+                if at != 0 {
+                    var got: i64 = call w32_from_wide(65001, 0, &win_wide, units, at, room - 1, 0, 0);
+                    got = got & 0xFFFFFFFF;
+                    if got > 0 {
+                        win_drop_keep(got);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        win_ignore = call w32_dragend(hdrop);
     }
     return 1;
 }
@@ -1185,6 +1290,30 @@ fn x_open(title: i64) -> i64 {
     x_targets_atom = x_atom("TARGETS");
     x_prop_atom = x_atom("KRON_CLIP");
     x_own = 0;
+    // files dropped from a file manager: XDND, version 5
+    x_dnd_aware = x_atom("XdndAware");
+    x_dnd_enter = x_atom("XdndEnter");
+    x_dnd_position = x_atom("XdndPosition");
+    x_dnd_status = x_atom("XdndStatus");
+    x_dnd_drop = x_atom("XdndDrop");
+    x_dnd_finished = x_atom("XdndFinished");
+    x_dnd_sel = x_atom("XdndSelection");
+    x_dnd_uris = x_atom("text/uri-list");
+    x_dnd_copy = x_atom("XdndActionCopy");
+    x_dnd_prop = x_atom("KRON_DROP");
+    x_dnd_src = 0;
+    x_put8(0, 18);
+    x_put8(1, 0);
+    x_put16(2, 7);
+    x_put32(4, x_wid);
+    x_put32(8, x_dnd_aware);
+    x_put32(12, 4);                            // ATOM
+    x_put8(16, 32);
+    x_put8(17, 0);
+    x_put16(18, 0);
+    x_put32(20, 1);
+    x_put32(24, 5);
+    x_send(&x_buf, 28);
     return 1;
 }
 
@@ -1505,6 +1634,155 @@ fn x_clip_answer() -> i64 {
     return 1;
 }
 
+// a client message of type ty, data l0..l4, to window to (SendEvent)
+fn x_dnd_send(to: i64, ty: i64, l0: i64, l1: i64, l2: i64, l3: i64, l4: i64) -> i64 {
+    x_put8(0, 25);
+    x_put8(1, 0);
+    x_put16(2, 11);
+    x_put32(4, to);
+    x_put32(8, 0);
+    x_put8(12, 33);
+    x_put8(13, 32);
+    x_put16(14, 0);
+    x_put32(16, to);
+    x_put32(20, ty);
+    x_put32(24, l0);
+    x_put32(28, l1);
+    x_put32(32, l2);
+    x_put32(36, l3);
+    x_put32(40, l4);
+    x_send(&x_buf, 44);
+    return 1;
+}
+
+// XdndEnter, XdndPosition, XdndDrop from the window dragging over this one
+fn x_dnd_message(ct: i64) -> i64 {
+    var src: i64 = x_get32(12);
+    if ct == x_dnd_enter {
+        x_dnd_src = src;
+        return 0;
+    }
+    if ct == x_dnd_position {
+        x_dnd_src = src;
+        // XdndStatus: we take it, as a copy, anywhere in the window
+        x_dnd_send(src, x_dnd_status, x_wid, 1, 0, 0, x_dnd_copy);
+        return 0;
+    }
+    // XdndDrop: ask for the list of files (text/uri-list); the answer comes
+    // as a SelectionNotify, handled by x_dnd_take
+    x_dnd_src = src;
+    var tm: i64 = x_get32(20);
+    x_put8(0, 24);
+    x_put8(1, 0);
+    x_put16(2, 6);
+    x_put32(4, x_wid);
+    x_put32(8, x_dnd_sel);
+    x_put32(12, x_dnd_uris);
+    x_put32(16, x_dnd_prop);
+    x_put32(20, tm);
+    x_send(&x_buf, 24);
+    return 0;
+}
+
+// the hex digit c is worth, -1 when it is not one
+fn x_hex(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    return -1;
+}
+
+// the dropped files' list arrived in property prop (0: refused): read it,
+// keep each file:// line as a path, and tell the source it is done
+fn x_dnd_take(prop: i64) -> i64 {
+    var ok: i64 = 0;
+    if prop != 0 {
+        x_put8(0, 20);
+        x_put8(1, 1);                          // delete it once read
+        x_put16(2, 6);
+        x_put32(4, x_wid);
+        x_put32(8, prop);
+        x_put32(12, 0);
+        x_put32(16, 0);
+        x_put32(20, 16000);
+        x_send(&x_buf, 24);
+        if x_wait_reply() != 0 {
+            var extra: i64 = x_get32(4) * 4;
+            var n: i64 = x_get32(16);
+            if extra <= 64000 {
+                x_recv(32, extra);
+                if x_get8(1) != 8 { n = 0; }
+                if n > extra { n = extra; }
+                x_dnd_lines(n);
+                ok = 1;
+            }
+        }
+    }
+    if x_dnd_src != 0 {
+        x_dnd_send(x_dnd_src, x_dnd_finished, x_wid, ok, x_dnd_copy, 0, 0);
+    }
+    x_dnd_src = 0;
+    return ok;
+}
+
+// the n bytes of a text/uri-list at x_buf + 32: one URI a line, lines
+// ending in CR LF, # starts a comment. file://host/path keeps the path,
+// its %XX made the bytes they stand for.
+fn x_dnd_lines(n: i64) -> i64 {
+    var i: i64 = 0;
+    var base: i64 = 0;
+    raw { base = &x_buf + 32; }
+    while i < n {
+        var e: i64 = i;
+        raw {
+            while e < n && peek8(base + e) != 13 && peek8(base + e) != 10 {
+                e = e + 1;
+            }
+        }
+        var is_file: i64 = 0;
+        if e - i > 7 {
+            raw {
+                if peek8(base + i) == 102 && peek8(base + i + 1) == 105 && peek8(base + i + 2) == 108 && peek8(base + i + 3) == 101 && peek8(base + i + 4) == 58 && peek8(base + i + 5) == 47 && peek8(base + i + 6) == 47 {
+                    is_file = 1;
+                }
+            }
+        }
+        if is_file {
+            // past file:// and any host, to the path's first /
+            var k: i64 = i + 7;
+            raw {
+                while k < e && peek8(base + k) != 47 {
+                    k = k + 1;
+                }
+            }
+            var at: i64 = win_drop_room(e - k);
+            if at != 0 && k < e {
+                var o: i64 = 0;
+                raw {
+                    while k < e {
+                        var c: i64 = peek8(base + k);
+                        if c == 37 && k + 2 < e && x_hex(peek8(base + k + 1)) >= 0 && x_hex(peek8(base + k + 2)) >= 0 {
+                            c = x_hex(peek8(base + k + 1)) * 16 + x_hex(peek8(base + k + 2));
+                            k = k + 2;
+                        }
+                        poke8(at + o, c);
+                        o = o + 1;
+                        k = k + 1;
+                    }
+                }
+                win_drop_keep(o);
+            }
+        }
+        i = e;
+        raw {
+            while i < n && (peek8(base + i) == 13 || peek8(base + i) == 10) {
+                i = i + 1;
+            }
+        }
+    }
+    return 1;
+}
+
 // the clipboard of another program: ConvertSelection, wait for the answer
 // (a second at most), then GetProperty
 fn x_clip_fetch() -> i64 {
@@ -1795,6 +2073,10 @@ fn x_event() -> i64 {
         return 0;
     }
     if t == 31 {
+        if x_dnd_sel != 0 && x_get32(12) == x_dnd_sel {
+            x_dnd_take(x_get32(20));
+            return 0;
+        }
         x_sel_done = 1;
         x_sel_prop = x_get32(20);
         return 0;
@@ -1815,6 +2097,11 @@ fn x_event() -> i64 {
         return 0;
     }
     if t == 33 {
+        var ct: i64 = x_get32(8);
+        if x_dnd_enter != 0 && (ct == x_dnd_enter || ct == x_dnd_position || ct == x_dnd_drop) {
+            x_dnd_message(ct);
+            return 0;
+        }
         if x_get32(12) == x_del_atom {
             x_close();
             win_open_now = 0;

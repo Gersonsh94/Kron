@@ -101,5 +101,5 @@ fn main() {
     text_add(out, "}");
     nl(out);
     file_write_all("web_host.kr", out);
-    print("make_host: web_host.kr, " + size + " bytes");
+    print("make_host: web_host.kr, " + text_from_int(size) + " bytes");
 }

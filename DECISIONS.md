@@ -2237,3 +2237,64 @@ while and break, the float atomic, what is refused); `gpu_train` (+5: 1000
 runs adding 0.5 to one float, functions through a while, log(exp(y)), a
 window of a buffer, a window off the alignment refused).
 
+# Arrays as arguments, Unicode names, dropped files, text + i64 (30-11-2026)
+
+- **A global array as an argument** is passed by its address, as a local
+  one: `cg_arg_struct_id` answers 3 for it and `cg_e_push_arg` pushes
+  `lea rax, [rel __g_name]`. It went through the value path, the first
+  element read as the argument, and the callee's indexing crashed.
+- **The seventh argument on.** An array or a struct past the sixth is
+  pushed as its address (`cg_e_push_addr`: a local's slot, a parameter's
+  reference, a global's label, a struct's address); the callee keeps an
+  array's address as a reference (`pending_ref`) and copies a struct in
+  from it, field by field. Before, both sides took it for a number.
+- **UTF-16 for Windows, in Kron.** `hp_to_utf16` and `hp_from_utf16`
+  (std_heap) convert, a malformed byte becoming U+FFFD (a name with one is
+  still a name); std_file and std_os keep their own buffers (32 800 units
+  each, the longest path Windows takes) and call CreateFileW,
+  DeleteFileW, MoveFileExW, CreateDirectoryW, RemoveDirectoryW,
+  FindFirstFileW/FindNextFileW (WIN32_FIND_DATAW, 592 bytes),
+  GetFileAttributesExW, GetEnvironmentVariableW, GetCurrentDirectoryW,
+  SetCurrentDirectoryW and CreateProcessW. The runtime reads the command
+  line with GetCommandLineW and WideCharToMultiByte(CP_UTF8) before
+  splitting it, so `arg_get` is UTF-8. No setting of the system's code
+  page (the UTF-8 manifest) is asked of the user.
+- **file_modified(path)**: seconds since 1970 UTC, the unit of
+  `time_now()`, so `time_now() - file_modified(log)` is an age;
+  `file_modified_ms` for changes closer than a second. Linux, ARM64 and
+  macOS: `stat` (st_mtime and its nanoseconds at 88 and 96, where every
+  Linux and the macOS shim put them); Windows: GetFileAttributesExW's
+  ftLastWriteTime.
+- **Dropped files.** `window_dropped()` counts the files dropped during
+  the last `window_show`, `window_dropped_path(i)` gives each path as the
+  address of its UTF-8, valid until the next `window_show` (std_file takes
+  an address as a path). Up to 64 files and 64 KB of paths a frame.
+  Windows: DragAcceptFiles, WM_DROPFILES read with DragQueryFileW. X11:
+  XDND version 5 (XdndAware on the window; XdndPosition answered with
+  XdndStatus accepting a copy; at XdndDrop the selection asked as
+  text/uri-list; each file:// line kept, its host dropped and %XX
+  decoded; XdndFinished). The web gives no paths, so there it stays 0; a
+  phone app has no drops.
+- **text + i64 is an error.** The integer was joined as its digits without
+  a word, and an `i64` that holds a text (an untyped result, a handle kept
+  in an integer) joined as its handle: a wrong text and no error. Joining
+  an integer is now asked for by name, `text_from_int(n)`; reals still
+  join as they are (a real is never a handle). The error points at the
+  integer. The new text of a std_text maker (`text_from_int`,
+  `text_upper`, ...) on either side of `+` is the joined text itself or
+  freed once copied, so `draw("$" + text_from_int(i))` in a loop still
+  takes no memory.
+- **Columns.** The lexer counted no column for a string literal, the point
+  and exponent of a real, a hex number or the second character of an
+  operator, so an error after them pointed too far left. They count now
+  (a UTF-8 character one column).
+
+Tests: `test_garg` (a global array summed and written by the callee,
+arrays and structs as the seventh and eighth arguments, global and local,
+a function value); `test_fname` (a folder and a file named in Japanese,
+Spanish, Greek and an emoji made, written, read, listed, renamed, entered
+and removed; file_modified against time_now). The seven tests that joined
+integers use `text_from_int`. Dropped files were tried on Xvfb with a
+python-xlib drag source (two files, a %-encoded name, a comment line, a
+host) and on Windows (wine) with an HDROP posted to the window.
+

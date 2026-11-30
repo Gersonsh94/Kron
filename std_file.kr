@@ -32,11 +32,16 @@ kron_definitions
 //   file_close(f)
 // Names
 //   file_exists(path)  file_length(path)  file_delete(path)
+//   file_modified(path)            when it was last written: seconds since
+//                                  1970 UTC, as time_now(); 0 and fails when
+//                                  it is not there
+//   file_modified_ms(path)         the same in milliseconds
 //   file_rename(old_path, new_path)
 //   dir_exists(path)  dir_make(path)  dir_remove(path)
 //   dir_list(path)                 the names in a folder, a list of texts
 //
-// Paths are texts or string literals. Every function fails, with a cause
+// Paths are texts or string literals, in UTF-8: on Windows any name opens,
+// also one outside the system's code page (the W functions are used). Every function fails, with a cause
 // and a hint, when the system refuses; it then returns 0.
 // =========================================================================
 
@@ -59,8 +64,14 @@ shared var fl_attrf: i64;
 shared var fl_findfirst: i64;
 shared var fl_findnext: i64;
 shared var fl_findclose: i64;
+shared var fl_attrxf: i64;
+shared var fl_stat: [i64; 20];       // struct stat (144 bytes), or
+                                     // WIN32_FILE_ATTRIBUTE_DATA (36)
 shared var fl_word: [i64; 2];        // a count or a size the system writes back
-shared var fl_find: [i64; 48];       // WIN32_FIND_DATAA: 320 bytes
+shared var fl_find: [i64; 74];       // WIN32_FIND_DATAW: 592 bytes
+shared var fl_wa: [i64; 8200];       // a path in UTF-16 for Windows (32800
+shared var fl_wb: [i64; 8200];       // units), and a second one for rename
+shared var fl_name: [i64; 100];      // a found name back in UTF-8
 shared var fl_ignore: i64;
 
 fn fl_linux() -> i64 {
@@ -73,23 +84,45 @@ fn fl_load() -> i64 {
     }
     raw {
         var k: i64 = dll_load("kernel32.dll");
-        fl_create = dll_proc(k, "CreateFileA");
+        fl_create = dll_proc(k, "CreateFileW");
         fl_readf = dll_proc(k, "ReadFile");
         fl_writef = dll_proc(k, "WriteFile");
         fl_closef = dll_proc(k, "CloseHandle");
         fl_seekf = dll_proc(k, "SetFilePointerEx");
         fl_sizef = dll_proc(k, "GetFileSizeEx");
-        fl_deletef = dll_proc(k, "DeleteFileA");
-        fl_movef = dll_proc(k, "MoveFileExA");
-        fl_mkdirf = dll_proc(k, "CreateDirectoryA");
-        fl_rmdirf = dll_proc(k, "RemoveDirectoryA");
-        fl_attrf = dll_proc(k, "GetFileAttributesA");
-        fl_findfirst = dll_proc(k, "FindFirstFileA");
-        fl_findnext = dll_proc(k, "FindNextFileA");
+        fl_deletef = dll_proc(k, "DeleteFileW");
+        fl_movef = dll_proc(k, "MoveFileExW");
+        fl_mkdirf = dll_proc(k, "CreateDirectoryW");
+        fl_rmdirf = dll_proc(k, "RemoveDirectoryW");
+        fl_attrf = dll_proc(k, "GetFileAttributesW");
+        fl_findfirst = dll_proc(k, "FindFirstFileW");
+        fl_findnext = dll_proc(k, "FindNextFileW");
         fl_findclose = dll_proc(k, "FindClose");
+        fl_attrxf = dll_proc(k, "GetFileAttributesExW");
     }
     fl_ready = 1;
     return 1;
+}
+
+// The path at p (UTF-8, ending in a 0) in UTF-16 for the W functions, in
+// fl_wa (which 0) or fl_wb (which 1): Windows names files in UTF-16, so a
+// name outside the system's code page opens as any other. 0 if too long.
+fn fl_w(p: i64, which: i64) -> i64 {
+    var n: i64 = 0;
+    var buf: i64 = 0;
+    raw {
+        while peek8(p + n) != 0 {
+            n = n + 1;
+        }
+        buf = &fl_wa;
+        if which {
+            buf = &fl_wb;
+        }
+    }
+    if hp_to_utf16(p, n, buf, 32800) < 0 {
+        return 0;
+    }
+    return buf;
 }
 
 // A BOOL or DWORD from Windows: only the low 32 bits are defined.
@@ -133,7 +166,10 @@ fn fl_os_open(path: i64, mode: i64) -> i64 {
                     how = 2;                   // CREATE_ALWAYS
                 }
             }
-            fd = call fl_create(path, access, 7, 0, how, 128, 0);
+            var wp: i64 = fl_w(path, 0);
+            if wp != 0 {
+                fd = call fl_create(wp, access, 7, 0, how, 128, 0);
+            }
         }
     }
     return fd;
@@ -662,6 +698,54 @@ fn file_length(path: i64) -> i64 {
     return text_end(r);
 }
 
+// when the file (or folder) was last written, in milliseconds since
+// 1970-01-01 00:00 UTC; 0 with hp_err when it is not there
+fn fl_mtime_ms(path: i64) -> i64 {
+    if tv_view(path) == 0 {
+        return 0;
+    }
+    var ms: i64 = 0;
+    var ok: i64 = 0;
+    raw {
+        if fl_linux() {
+            if syscall(4, tv_p, &fl_stat) == 0 {
+                // st_mtime and its nanoseconds, at 88 and 96
+                ms = peek(&fl_stat + 88) * 1000 + peek(&fl_stat + 96) / 1000000;
+                ok = 1;
+            }
+        } else {
+            fl_load();
+            var wp: i64 = fl_w(tv_p, 0);
+            if wp != 0 {
+                ok = fl_low(call fl_attrxf(wp, 0, &fl_stat));
+                if ok != 0 {
+                    // ftLastWriteTime at 20: 100 ns since 1601
+                    var lo: i64 = peek32(&fl_stat + 20) & 4294967295;
+                    var hi: i64 = peek32(&fl_stat + 24) & 4294967295;
+                    ms = ((hi << 32) | lo) / 10000 - 11644473600000;
+                }
+            }
+        }
+    }
+    if ok == 0 {
+        hp_err = 8;
+        return 0;
+    }
+    return ms;
+}
+
+fn file_modified(path: i64) -> i64 {
+    lock_take(HP_LOCK);
+    var ms: i64 = fl_mtime_ms(path);
+    return text_end(ms / 1000);
+}
+
+fn file_modified_ms(path: i64) -> i64 {
+    lock_take(HP_LOCK);
+    var ms: i64 = fl_mtime_ms(path);
+    return text_end(ms);
+}
+
 fn file_delete(path: i64) -> i64 {
     lock_take(HP_LOCK);
     var ok: i64 = 0;
@@ -673,7 +757,10 @@ fn file_delete(path: i64) -> i64 {
                 }
             } else {
                 fl_load();
-                ok = fl_low(call fl_deletef(tv_p));
+                var wd: i64 = fl_w(tv_p, 0);
+                if wd != 0 {
+                    ok = fl_low(call fl_deletef(wd));
+                }
             }
         }
         if ok == 0 {
@@ -696,7 +783,11 @@ fn file_rename(old_path: i64, new_path: i64) -> i64 {
                     }
                 } else {
                     fl_load();
-                    ok = fl_low(call fl_movef(a, tv_p, 1));
+                    var wa: i64 = fl_w(a, 0);
+                    var wb: i64 = fl_w(tv_p, 1);
+                    if wa != 0 && wb != 0 {
+                        ok = fl_low(call fl_movef(wa, wb, 1));
+                    }
                 }
             }
             if ok == 0 {
@@ -718,7 +809,10 @@ fn dir_make(path: i64) -> i64 {
                 }
             } else {
                 fl_load();
-                ok = fl_low(call fl_mkdirf(tv_p, 0));
+                var wm: i64 = fl_w(tv_p, 0);
+                if wm != 0 {
+                    ok = fl_low(call fl_mkdirf(wm, 0));
+                }
             }
         }
         if ok == 0 {
@@ -739,7 +833,10 @@ fn dir_remove(path: i64) -> i64 {
                 }
             } else {
                 fl_load();
-                ok = fl_low(call fl_rmdirf(tv_p));
+                var wr: i64 = fl_w(tv_p, 0);
+                if wr != 0 {
+                    ok = fl_low(call fl_rmdirf(wr));
+                }
             }
         }
         if ok == 0 {
@@ -825,7 +922,10 @@ fn fl_list(path: i64, probe: i64) -> i64 {
         tx_add(pat, "*");
         pq = ob_get(pat, OB_TEXT);
         var fh: i64 = -1;
-        raw { fh = call fl_findfirst(pq + 8, &fl_find); }
+        var wl: i64 = fl_w(pq + 8, 0);
+        if wl != 0 {
+            raw { fh = call fl_findfirst(wl, &fl_find); }
+        }
         ob_drop(pat);
         hp_release(pq);
         if fh == -1 {
@@ -836,8 +936,15 @@ fn fl_list(path: i64, probe: i64) -> i64 {
         var more: i64 = 1;
         while more && probe == 0 {
             var fname: i64 = 0;
-            raw { fname = &fl_find + 44; }
-            if tx_skip_dots(fname) == 0 {
+            var got: i64 = -1;
+            raw {
+                fname = &fl_name;
+                got = hp_from_utf16(&fl_find + 44, fname, 800);
+            }
+            if got < 0 {
+                fname = 0;
+            }
+            if fname != 0 && tx_skip_dots(fname) == 0 {
                 li_add(l, tx_copy(fname));
             }
             raw { more = fl_low(call fl_findnext(fh, &fl_find)); }

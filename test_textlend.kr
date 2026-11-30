@@ -96,22 +96,22 @@ fn main() -> i64 {
     var m: map<i64>;
     var name: text = "ana";
     while i < 20000 {
-        draw("$" + i);
-        draw("score: " + i + " of " + 20000);
+        draw("$" + text_from_int(i));
+        draw("score: " + text_from_int(i) + " of " + text_from_int(20000));
         label(i, "lit");
-        draw(name + "/" + i);
-        bytes("b" + i);
-        if text_len("x" + i) == 0 {
+        draw(name + "/" + text_from_int(i));
+        bytes("b" + text_from_int(i));
+        if text_len("x" + text_from_int(i)) == 0 {
             print(0);
         }
-        if "k" + (i % 3) == "k1" {
+        if "k" + text_from_int(i % 3) == "k1" {
             shown = shown + 1;
         }
-        m["k" + (i % 5)] = i;
-        shown = shown + map_get(m, "k" + (i % 5)) * 0;
-        var a, b = twice("ab" + i);
+        m["k" + text_from_int(i % 5)] = i;
+        shown = shown + map_get(m, "k" + text_from_int(i % 5)) * 0;
+        var a, b = twice("ab" + text_from_int(i));
         shown = shown + b - a;
-        var r: f64 = half("abcd" + i);
+        var r: f64 = half("abcd" + text_from_int(i));
         if r < 1.0 {
             print(r);
         }
@@ -120,20 +120,20 @@ fn main() -> i64 {
     print(shown);                        // 882227
     print(sum);
     print(ob_count < 64);                // 1: nothing piled up
-    keep("k" + 7);
+    keep("k" + text_from_int(7));
     print(kept);                         // k7
-    to_list("a" + 1);
+    to_list("a" + text_from_int(1));
     to_list("lit");
     print(names);                        // ["a1", "lit"]
     var p: Person;
-    to_field(&p, "b" + 2);
+    to_field(&p, "b" + text_from_int(2));
     print(p.name);                       // b2
-    var t: text = back("c" + 3);
+    var t: text = back("c" + text_from_int(3));
     print(t);                            // c3
-    view_kept("view" + 4);
+    view_kept("view" + text_from_int(4));
     print(text_from_bytes(gp, 5));       // view4
     print(grow("lit"));                  // 4
-    print("$" + 5 + "/" + 2.5);          // $5/2.5
+    print("$" + text_from_int(5) + "/" + 2.5);          // $5/2.5
     print(map_get(m, "k3"));             // 19998
     print(ob_count < 64);                // 1
     return 0;

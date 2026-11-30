@@ -33,7 +33,7 @@ fn stats(a: f64, b: f64, c: f64) -> (f64, f64, f64) {
 }
 
 fn named(n: i64) -> (text, i64, f64) {
-    return "item " + n, n * n, 0.5 * n;
+    return "item " + text_from_int(n), n * n, 0.5 * n;
 }
 
 fn four() -> (i64, i64, i64, i64) {

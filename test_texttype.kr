@@ -37,7 +37,7 @@ fn main() {
     print(u);                                  // HELLO WORLD
     print(u == t);                             // 0
     print(greet("Gerson"));                    // Hello, Gerson!
-    print(greet("Ana") + " Age " + 31 + " / " + 2.5);
+    print(greet("Ana") + " Age " + text_from_int(31) + " / " + 2.5);
     if t == "hello world" {
         print(1);
     } else {
@@ -46,7 +46,7 @@ fn main() {
     var p: Person;
     p.name = "Zoe";
     p.age = 9;
-    print(p.name + " is " + p.age);            // Zoe is 9
+    print(p.name + " is " + text_from_int(p.age));            // Zoe is 9
     text_add(greeting, " there");
     print(greeting);                           // hi there
     print(count);                              // 42

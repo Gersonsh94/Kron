@@ -30,20 +30,20 @@ fn width(s: text) -> i64 {
 
 // owned locals and several results: rax and rdx survive the frees
 fn two(n: i64) -> (i64, i64) {
-    var a: text = "x" + n;
+    var a: text = "x" + text_from_int(n);
     var b: text = text_from_int(n * 10);
     return text_len(a), text_len(b);
 }
 
 // a real result: xmm0 survives
 fn ratio(n: i64) -> f64 {
-    var s: text = "abc" + n;
+    var s: text = "abc" + text_from_int(n);
     return text_len(s) * 0.5;
 }
 
 // a failure is still there for the caller
 fn checked(n: i64) -> i64 {
-    var s: text = "v" + n;
+    var s: text = "v" + text_from_int(n);
     if n > 5 {
         fail "too big" hint "keep it at 5 or less";
     }
@@ -51,7 +51,7 @@ fn checked(n: i64) -> i64 {
 }
 
 fn depth(n: i64) -> i64 {
-    var s: text = "d" + n;
+    var s: text = "d" + text_from_int(n);
     if n == 0 {
         return text_len(s);
     }
@@ -60,25 +60,25 @@ fn depth(n: i64) -> i64 {
 
 // kept: these hold on to their texts
 fn keep_global(n: i64) -> i64 {
-    var s: text = "g" + n;
+    var s: text = "g" + text_from_int(n);
     kept = s;
     return 0;
 }
 
 fn keep_list(n: i64) -> i64 {
-    var s: text = "l" + n;
+    var s: text = "l" + text_from_int(n);
     list_add(names, s);
     return 0;
 }
 
 fn keep_field(p: ptr<Person>, n: i64) -> i64 {
-    var s: text = "p" + n;
+    var s: text = "p" + text_from_int(n);
     p.name = s;
     return 0;
 }
 
 fn give_back(n: i64) -> text {
-    var s: text = "r" + n;
+    var s: text = "r" + text_from_int(n);
     return s;
 }
 
@@ -93,7 +93,7 @@ fn main() -> i64 {
         if a == "literal" {
             total = total + 1;
         }
-        var b: text = "n" + i;
+        var b: text = "n" + text_from_int(i);
         total = total + width(b);
         var c: text = text_from_int(i);
         text_add(c, "!");
@@ -110,7 +110,7 @@ fn main() -> i64 {
         if r < 1.0 {
             print(r);
         }
-        var u: text = text_upper("ab" + i);
+        var u: text = text_upper("ab" + text_from_int(i));
         if text_len(u) == 0 {
             break;
         }
@@ -141,7 +141,7 @@ fn main() -> i64 {
     var s: text = "start";
     var k: i64 = 0;
     while k < 5 {
-        s = s + k;
+        s = s + text_from_int(k);
         k += 1;
     }
     print(s);                            // start01234

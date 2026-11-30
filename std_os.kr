@@ -38,7 +38,10 @@ shared var os_stdf: i64;
 shared var os_exitf: i64;
 shared var os_cwdf: i64;
 shared var os_chdirf: i64;
-shared var os_si: [i64; 13];         // STARTUPINFOA: 104 bytes
+shared var os_si: [i64; 13];         // STARTUPINFOW: 104 bytes
+shared var os_wa: [i64; 8200];       // UTF-16 for the W functions: Windows
+shared var os_wb: [i64; 8200];       // names in UTF-16, texts are UTF-8
+shared var os_u8: [i64; 12300];      // an answer back in UTF-8
 shared var os_pi: [i64; 3];          // PROCESS_INFORMATION
 shared var os_sa: [i64; 3];          // SECURITY_ATTRIBUTES
 shared var os_word: [i64; 2];
@@ -54,8 +57,8 @@ fn os_load() -> i64 {
     }
     raw {
         var k: i64 = dll_load("kernel32.dll");
-        os_getenvf = dll_proc(k, "GetEnvironmentVariableA");
-        os_createf = dll_proc(k, "CreateProcessA");
+        os_getenvf = dll_proc(k, "GetEnvironmentVariableW");
+        os_createf = dll_proc(k, "CreateProcessW");
         os_waitf = dll_proc(k, "WaitForSingleObject");
         os_codef = dll_proc(k, "GetExitCodeProcess");
         os_closef = dll_proc(k, "CloseHandle");
@@ -64,11 +67,47 @@ fn os_load() -> i64 {
         os_readf = dll_proc(k, "ReadFile");
         os_stdf = dll_proc(k, "GetStdHandle");
         os_exitf = dll_proc(k, "ExitProcess");
-        os_cwdf = dll_proc(k, "GetCurrentDirectoryA");
-        os_chdirf = dll_proc(k, "SetCurrentDirectoryA");
+        os_cwdf = dll_proc(k, "GetCurrentDirectoryW");
+        os_chdirf = dll_proc(k, "SetCurrentDirectoryW");
     }
     os_ready = 1;
     return 1;
+}
+
+// ------------------------------------------------------- UTF-16 names ---
+
+// the zero-ended UTF-8 at p as UTF-16 in os_wa (which 0) or os_wb (1);
+// 0 when it is too long
+fn os_w(p: i64, which: i64) -> i64 {
+    var n: i64 = 0;
+    var buf: i64 = 0;
+    raw {
+        while peek8(p + n) != 0 {
+            n = n + 1;
+        }
+        buf = &os_wa;
+        if which {
+            buf = &os_wb;
+        }
+    }
+    if hp_to_utf16(p, n, buf, 32800) < 0 {
+        return 0;
+    }
+    return buf;
+}
+
+// the UTF-16 in os_wb as a new text, 0 if it does not fit
+fn os_wtext() -> i64 {
+    var n: i64 = -1;
+    var p: i64 = 0;
+    raw {
+        p = &os_u8;
+        n = hp_from_utf16(&os_wb, p, 98400);
+    }
+    if n < 0 {
+        return 0;
+    }
+    return tx_from_bytes(p, n);
 }
 
 // ----------------------------------------------------------- Linux env ---
@@ -153,32 +192,20 @@ fn os_env(name: i64) -> i64 {
         return found;
     }
     os_load();
-    var h: i64 = tx_new(256);
-    if h == 0 {
+    var wn: i64 = os_w(np, 0);
+    if wn == 0 {
         return 0;
     }
     var size: i64 = 0;
-    var q2: i64 = ob_get(h, OB_TEXT);
-    raw { size = call os_getenvf(np, q2 + 8, 256); }
-    size = size & 4294967295;
-    if size == 0 {
-        ob_drop(h);
-        hp_release(q2);
-        return 0;
-    }
-    if size > 256 {
-        q2 = tx_room(h, size);
-        if q2 == 0 {
-            return 0;
-        }
-        raw { size = call os_getenvf(np, q2 + 8, size); }
+    raw {
+        size = call os_getenvf(wn, &os_wb, 32800);
         size = size & 4294967295;
     }
-    raw {
-        poke(q2, size);
-        poke8(q2 + 8 + size, 0);
+    // 0: not set; more than the room: longer than any variable can be
+    if size == 0 || size >= 32800 {
+        return 0;
     }
-    return h;
+    return os_wtext();
 }
 
 // ------------------------------------------------------------ running ---
@@ -347,8 +374,12 @@ fn os_exec_windows(command: i64, capture: i64, out: i64) -> i64 {
     }
     var started: i64 = 0;
     raw {
-        started = call os_createf(0, lq + 8, 0, 0, inherit, 0, 0, 0, &os_si, &os_pi);
-        started = started & 4294967295;
+        // CreateProcessW writes into the line: os_wa is ours to give
+        var wline: i64 = os_w(lq + 8, 0);
+        if wline != 0 {
+            started = call os_createf(0, wline, 0, 0, inherit, 0, 0, 0, &os_si, &os_pi);
+            started = started & 4294967295;
+        }
     }
     if capture {
         raw {
@@ -470,28 +501,34 @@ fn os_run_output(command: i64) -> text {
 
 fn os_cwd() -> text {
     lock_take(HP_LOCK);
-    var h: i64 = tx_new(1024);
-    if h != 0 {
-        var q: i64 = ob_get(h, OB_TEXT);
-        var n: i64 = 0;
-        raw {
-            if os_linux() {
-                n = syscall(79, q + 8, 1024);
+    var h: i64 = 0;
+    if os_linux() {
+        h = tx_new(4096);
+        if h != 0 {
+            var q: i64 = ob_get(h, OB_TEXT);
+            var n: i64 = 0;
+            raw {
+                n = syscall(79, q + 8, 4096);
                 if n > 0 {
                     n = n - 1;           // the count includes the final 0
                 } else {
                     n = 0;
                 }
-            } else {
-                os_load();
-                n = call os_cwdf(1024, q + 8);
-                n = n & 4294967295;
-                if n > 1024 {
-                    n = 0;
-                }
+                poke(q, n);
+                poke8(q + 8 + n, 0);
             }
-            poke(q, n);
-            poke8(q + 8 + n, 0);
+        }
+    } else {
+        os_load();
+        var units: i64 = 0;
+        raw {
+            units = call os_cwdf(32800, &os_wb);
+            units = units & 4294967295;
+        }
+        if units > 0 && units < 32800 {
+            h = os_wtext();
+        } else {
+            h = tx_new(1);
         }
     }
     return text_end(h);
@@ -508,8 +545,11 @@ fn os_chdir(path: i64) -> i64 {
                 }
             } else {
                 os_load();
-                ok = call os_chdirf(tv_p);
-                ok = ok & 4294967295;
+                var wd: i64 = os_w(tv_p, 0);
+                if wd != 0 {
+                    ok = call os_chdirf(wd);
+                    ok = ok & 4294967295;
+                }
             }
         }
         if ok == 0 {

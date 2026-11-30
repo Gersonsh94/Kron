@@ -98,7 +98,7 @@ Import `std_map.kr` (it brings `std_text.kr` and `std_list.kr`).
 
 ```
 var name: text = "Ana";
-var greeting: text = "Hello, " + name + "! " + 31;   // + joins texts and numbers
+var greeting: text = "Hello, " + name + "! " + text_from_int(31);   // + joins texts and reals; an integer by text_from_int
 if name == "Ana" { text_add(name, " Ruiz"); }        // == on a text compares bytes
 var words = text_split("pear apple fig", " ");       // a list of texts
 text_sort(words);                                    // list_sort orders numbers only
@@ -217,6 +217,15 @@ it:
 14. **KSL has functions and while**: `fn f(x: float) -> float { ...
     return e; }` before the parts (parameters and own variables only), `while
     c { }`, `break`; `atomic_add` on a float buffer; `log`, `tanh`.
+15. **`text + i64` is an error**: join an integer by name,
+    `"take " + text_from_int(n)`. A text kept in an `i64` would be joined
+    as its handle; declare it `text` (or the function `-> text`). Reals
+    still join as they are (`"x=" + 2.5`).
+16. **Paths are UTF-8 everywhere**: on Windows any name opens, lists and
+    runs (the W functions are used), and `arg_get`/`os_args` give UTF-8.
+    `file_modified(path)` is when a file was last written (seconds, as
+    `time_now()`); files dropped on the window: `window_dropped()`,
+    `window_dropped_path(i)`.
 
 ## 8. The standard library
 

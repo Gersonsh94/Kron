@@ -24,7 +24,7 @@ fn take(n: i64) -> i64 {
 
 fn main() -> i64 {
     var l: i64 = body(3 as f64);
-    say("l=" + l);                          // l=7
+    say("l=" + text_from_int(l));                          // l=7
     print(take(l));                         // 7
     var k: i64 = take(body(2.5 as f64)) + 1;
     print(k);                               // 7

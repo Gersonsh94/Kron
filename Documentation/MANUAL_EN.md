@@ -471,12 +471,16 @@ fn main() {
 ```
 
 - A `text` prints as its words; `==` and `!=` compare the bytes; `+` joins
-  texts, string literals, integers and reals into a new text. Declared from
+  texts, string literals and reals into a new text. An integer is joined by
+  name, `"$" + text_from_int(n)`: `text + n` with an integer `n` is an
+  error, since an `i64` may be a text kept in an integer and would be
+  written out as its handle. Declared from
   a literal, a `text` is a text of its own that `text_add` can grow.
-- A text the compiler makes for a call -- `"$" + n`, or a `"..."` given to
+- A text the compiler makes for a call -- `"$" + text_from_int(n)`, or a `"..."` given to
   a `text` parameter -- is lent when the function only reads it: the
   literal goes as it is, the joined text is freed when the call returns.
-  `draw("$" + n)` in a loop takes no memory. A function that keeps what it
+  `draw("$" + text_from_int(n))` in a loop takes no memory (the new text of
+  `text_from_int` is freed once joined). A function that keeps what it
   is given -- in a global, a field, a list, or by returning it -- gets a
   text of its own, as a variable does. The compiler works out which
   functions only read; reading the bytes through `text_cstr` counts.
@@ -550,7 +554,13 @@ var listing: i64 = os_run_output("dir");           // what a command printed
 | `file_read_at(f, pos, address, n)` `file_write_at(f, pos, address, n)` | bytes at a position, into a `[u8; N]` |
 | `file_seek` `file_pos` `file_size` | |
 | `file_exists` `file_length` `file_delete` `file_rename(old, new)` | names |
+| `file_modified(path)` `file_modified_ms(path)` | when it was last written: seconds (as `time_now()`) or milliseconds since 1970 UTC |
 | `dir_exists` `dir_make` `dir_remove` `dir_list(path)` | folders; `dir_list` gives a sorted list of names |
+
+Paths are UTF-8. On Windows std_file and std_os call the system's W
+functions (UTF-16), so a name outside the code page (`Canción 🎵.mp3`,
+`日本.wav`) opens, lists, renames and runs like any other; the command line
+(`arg_get`, `os_args`) arrives as UTF-8 too.
 
 | Time (`std_time.kr`) | |
 |---|---|
@@ -608,6 +618,7 @@ fn main() {
 | `window_wheel()` `window_right_down()` `window_right_pressed()` | the wheel and the right button |
 | `window_ctrl()` `window_shift()` | modifier keys held, or held when the key `window_key` just gave went down (a quick Ctrl+C fits in one frame) |
 | `window_clip_set(address, n)` `window_clip_get()` | the system clipboard, shared with other programs |
+| `window_dropped()` `window_dropped_path(i)` | files dropped on the window during the last `window_show` (Windows, Linux X11): how many, and each one's path (UTF-8, valid until the next `window_show`, a path std_file takes) |
 | `window_clip(x, y, w, h)` `window_unclip()` | keep drawing inside a rectangle |
 | `window_sleep(ms)` `window_close()` `rgb(r, g, b)` | |
 

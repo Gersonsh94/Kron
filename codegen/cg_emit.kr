@@ -1305,7 +1305,10 @@ fn cg_e_call_args(n: ptr<Ast>, lit: i64, fr: i64, rm: i64) -> i64 {
         while i >= 6 {
             a = cg_e_nth(n.right, i);
             x = a.left;
-            if cg_arg_is_real(rm, i, x) != 0 {
+            if cg_arg_struct_id(x) != -1 {
+                // an array or a struct goes by its address, as in a register
+                cg_e_push_addr(x);
+            } else if cg_arg_is_real(rm, i, x) != 0 {
                 cg_emit_float(x);
                 emit_cstr("    sub rsp, 8\n    movsd [rsp], xmm0\n");
             } else {
@@ -1355,6 +1358,32 @@ fn cg_e_call_args(n: ptr<Ast>, lit: i64, fr: i64, rm: i64) -> i64 {
     return 0;
 }
 
+// the address of an array or a struct argument, pushed
+fn cg_e_push_addr(x: ptr<Ast>) -> i64 {
+    var j: i64 = 0;
+    if x.node_type == AST_IDENTIFIER {
+        j = cg_find_var_idx(x.data);
+        if j != -1 {
+            if cg_q(&var_isref, j) != 0 {
+                emit_cstr("    mov rax, [rbp-");
+            } else {
+                emit_cstr("    lea rax, [rbp-");
+            }
+            emit_u32(cg_q(&var_offs, j));
+            emit_cstr("]\n");
+            return emit_cstr("    push rax\n");
+        }
+        if cg_arg_struct_id(x) == 3 {
+            cg_emit_gpre("    lea rax, [rel __g_");
+            cg_emit_gtok(x.data);
+            emit_cstr("]\n");
+            return emit_cstr("    push rax\n");
+        }
+    }
+    cg_emit_struct_addr(x);
+    return emit_cstr("    push rax\n");
+}
+
 // one register argument, onto the stack (a leaf: nothing yet). A struct
 // is passed by address, which the callee's prologue copies in; a slot that
 // already holds an address (an array parameter handed on) is forwarded.
@@ -1371,6 +1400,12 @@ fn cg_e_push_arg(n: ptr<Ast>, a: ptr<Ast>, i: i64, lit: i64, fr: i64, rm: i64) -
                     emit_cstr("    lea rax, [rbp-");
                 }
                 emit_u32(cg_q(&var_offs, j));
+                emit_cstr("]\n");
+                return emit_cstr("    push rax\n");
+            }
+            if cg_arg_struct_id(x) == 3 {
+                cg_emit_gpre("    lea rax, [rel __g_");
+                cg_emit_gtok(x.data);
                 emit_cstr("]\n");
                 return emit_cstr("    push rax\n");
             }
