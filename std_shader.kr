@@ -84,6 +84,20 @@ kron_definitions
 // half4) is a buffer of 16-bit floats, read and written as floats (vec4s):
 // 16-bit floats in the SPIR-V where the card has 16-bit storage and MSL's
 // half, two in each uint in WGSL and on older cards (shader_half_native).
+// atomic_add(f[i], x) on a float buffer adds atomically (a loop of
+// compare-and-swap on its bits) and gives what it held before.
+//
+// Functions of the shader's own, before the parts that call them:
+//
+//     fn gelu(x: float) -> float {
+//         let t = tanh(0.79788 * (x + 0.044715 * x * x * x));
+//         return 0.5 * x * (1.0 + t);
+//     }
+//
+// A function reads its parameters and its own variables only (no buffer,
+// uniform or texture), calls the functions defined before it (no
+// recursion) and ends with return. while c { } loops; break leaves a while
+// or a loop of bounds known when it runs.
 //
 //     uniform {                      // values the program sets per draw
 //         mvp: mat4;
@@ -120,8 +134,8 @@ kron_definitions
 // matrices mixed as the GPU does, < > <= >= == != && || ! and
 // v.xyz / v.rgba swizzles; on uints also % & | ^ << >> (a uint and a float
 // do not mix). Functions: vec2 vec3 vec4 float uint normalize dot cross
-// length distance min max clamp mix pow sqrt abs floor fract sin cos exp
-// sign step smoothstep reflect; textures: sample(t, uv) (fragment only: it
+// length distance min max clamp mix pow sqrt abs floor ceil fract sin cos
+// tan atan exp exp2 log log2 tanh sign step smoothstep reflect; textures: sample(t, uv) (fragment only: it
 // picks the mip level), sample_level(t, uv, level) and load(t, xy) (the
 // texel at pixel xy, unfiltered), these two in every part.
 // position (vertex) is the corner on the screen, color (fragment) the
@@ -180,6 +194,10 @@ const NK_INDEX: i64 = 28;          // a buffer's item: name[e] (compute)
 const NK_EXPR: i64 = 29;           // a call standing alone: atomic_add(b[i], 1u);
 const NK_LOOP: i64 = 30;           // for i in a..b with bounds known when it runs: a real loop
 const NK_BARRIER: i64 = 31;        // barrier(); (compute)
+const NK_PARAM: i64 = 32;          // a parameter of a function of the shader's own
+const NK_RETURN: i64 = 33;         // return e; (in such a function)
+const NK_WHILE: i64 = 34;          // while c { }
+const NK_BREAK: i64 = 35;          // break; (in a while or a real loop)
 
 // what a name is
 const RS_UNI: i64 = 1;
@@ -244,6 +262,16 @@ var wg_len: i64;
 var sh_barrier: i64;   // 1 when the compute part has a barrier();
 var sh_if_depth: i64;  // while checking: inside how many ifs
 var sh_loop_depth: i64; // and how many real loops
+var fn_name: i64;      // the shader's own functions: names, parameter nodes (a list
+var fn_params: i64;    // each), the type they give, the body
+var fn_ret: i64;
+var fn_body: i64;
+var sh_in_fn: i64;     // checking a function: its number + 1, 0 none
+var sh_breakable: i64; // while checking: inside how many loops break can leave
+var sv_fnid: i64;      // SPIR-V: each function's id
+var sv_fncode: i64;    // and its code, made before main's
+var sv_fntype: i64;    // and its OpTypeFunction
+var sv_loopmerge: i64; // the merge labels of the loops being emitted (break)
 var sh_half_spv: i64;  // 1: SPIR-V keeps half buffers as 16-bit floats (the card has
                        // 16-bit storage, set by std_gpu); 0: two in each uint
 // scopes of the part being checked
@@ -766,6 +794,23 @@ fn sh_stmt() -> i64 {
         shk_expect(";");
         return node(NK_DISCARD, -1, -1, -1, 0);
     }
+    if shk_is("return") {
+        shk_next();
+        var rv: i64 = sh_expr();
+        shk_expect(";");
+        return node(NK_RETURN, rv, -1, -1, 0);
+    }
+    if shk_is("while") {
+        shk_next();
+        var wc: i64 = sh_expr();
+        var wb: i64 = sh_block();
+        return node(NK_WHILE, wc, wb, -1, 0);
+    }
+    if shk_is("break") {
+        shk_next();
+        shk_expect(";");
+        return node(NK_BREAK, -1, -1, -1, 0);
+    }
     if shk_is("barrier") && sh_p + 1 < list_len(sh_tt) && text_same(list_get(sh_tt, sh_p + 1), "(") {
         shk_next();
         shk_expect("(");
@@ -934,6 +979,35 @@ fn sh_program() -> i64 {
             if list_len(bf_name) > SH_MAX_BUFFERS && !sh_bad() {
                 sh_fail("a compute shader has 16 buffers at most");
             }
+        } else if shk_is("fn") {
+            // fn name(a: float, b: vec4) -> float { ... return e; }
+            shk_next();
+            var fname: i64 = shk_name();
+            if (sh_find_text(fn_name, fname) != -1 || sh_builtin_fn(fname) == 1) && !sh_bad() {
+                sh_fail("a function of this name is there already (one of KSL's or the shader's)");
+            }
+            shk_expect("(");
+            var ps: i64 = list_new();
+            while !shk_is(")") && shk_kind() != 0 && !sh_bad() {
+                var pn: i64 = shk_name();
+                shk_expect(":");
+                var pt: i64 = sh_parse_type();
+                var pnode: i64 = node(NK_PARAM, -1, -1, -1, pn);
+                list_set(nty, pnode, pt);
+                list_add(ps, pnode);
+                if !shk_is(")") { shk_expect(","); }
+            }
+            shk_expect(")");
+            shk_expect("-");
+            shk_expect(">");
+            var rt: i64 = sh_parse_type();
+            if (rt == SH_BOOL) && !sh_bad() {
+                sh_fail("a function gives a number, a vector or a matrix");
+            }
+            list_add(fn_name, fname);
+            list_add(fn_params, ps);
+            list_add(fn_ret, rt);
+            list_add(fn_body, sh_block());
         } else if shk_is("workgroup") {
             // workgroup var tile: [float; 256];  memory the runs of one
             // workgroup share (compute)
@@ -1009,7 +1083,7 @@ fn sh_program() -> i64 {
             shk_next();
             sh_fs = sh_block();
         } else {
-            sh_fail("expected uniform, texture, in, instance, var, buffer, workgroup, vertex, fragment or compute");
+            sh_fail("expected uniform, texture, in, instance, var, buffer, workgroup, fn, vertex, fragment or compute");
         }
     }
     if sh_cs != -1 && !sh_bad() {
@@ -1150,13 +1224,18 @@ fn sh_resolve(nd: i64, write: i64) -> i64 {
             }
             return 1;
         }
-        if dk == NK_LET && write == 1 {
-            return sh_fail_at(nd, "a let cannot be written: declare it with var");
+        if (dk == NK_LET || dk == NK_PARAM) && write == 1 {
+            return sh_fail_at(nd, "a let or a parameter cannot be written: declare a var");
         }
         list_set(nres, nd, RS_LOCAL);
         list_set(nidx, nd, d);
         list_set(nty, nd, list_get(nty, d));
         return 1;
+    }
+    if sh_in_fn != 0 {
+        var fm: text = "a function of the shader reads its parameters and its own variables only: ";
+        text_add(fm, t);
+        return sh_fail_at(nd, fm);
     }
     var i: i64 = sh_find_text(vy_name, t);
     if i != -1 {
@@ -1242,6 +1321,16 @@ fn sh_resolve(nd: i64, write: i64) -> i64 {
     var m: text = "unknown name: ";
     text_add(m, t);
     return sh_fail_at(nd, m);
+}
+
+// 1 for a function KSL has itself
+fn sh_builtin_fn(t: i64) -> i64 {
+    var names: text = " vec2 vec3 vec4 float uint normalize dot cross length distance min max clamp mix pow sqrt abs floor ceil fract sin cos tan atan exp exp2 log log2 tanh sign step smoothstep reflect sample sample_level load atomic_add atomic_min atomic_max pack_half2 unpack_half2 barrier ";
+    var key: text = " ";
+    text_add(key, t);
+    text_add(key, " ");
+    if text_find(names, key) >= 0 { return 1; }
+    return 0;
 }
 
 // item 0, gid_x .. gid_z 1-3, lid_x .. 4-6, group_x .. 7-9, lindex 10; -1 none
@@ -1352,6 +1441,9 @@ fn sh_check_call(nd: i64) -> i64 {
         return 1;
     }
     if sh_takes_texture(f) {
+        if sh_in_fn != 0 {
+            return sh_fail_at(nd, "a function of the shader reads its parameters and its own variables only: textures are read in the parts");
+        }
         var tn: i64 = sh_arg(nd, 0);
         var want_n: i64 = 2;
         if text_same(f, "sample_level") { want_n = 3; }
@@ -1383,8 +1475,16 @@ fn sh_check_call(nd: i64) -> i64 {
         if sh_stage != 2 {
             return sh_fail_at(nd, "atomic_ functions are for compute shaders");
         }
+        // atomic_add of a float buffer's item: a loop of compare-and-swap
+        // on its bits (no GPU API adds floats atomically everywhere)
+        if text_same(f, "atomic_add") && n == 2 && list_get(nk, bn) == NK_INDEX && list_get(nres, bn) != RS_WG &&
+           list_get(bf_type, list_get(nidx, bn)) == SH_FLOAT && list_get(nty, sh_arg(nd, 1)) == SH_FLOAT {
+            list_set(bf_atomic, list_get(nidx, bn), 2);
+            list_set(nty, nd, SH_FLOAT);
+            return 1;
+        }
         if n != 2 || list_get(nk, bn) != NK_INDEX || list_get(nres, bn) == RS_WG || list_get(nty, bn) != SH_UINT || list_get(nty, sh_arg(nd, 1)) != SH_UINT {
-            return sh_fail_at(nd, "atomic_add(buffer[i], value): an item of a uint buffer, and a uint");
+            return sh_fail_at(nd, "atomic_add(buffer[i], value): an item of a uint buffer and a uint, or of a float buffer and a float (add only)");
         }
         list_set(bf_atomic, list_get(nidx, bn), 1);
         list_set(nty, nd, SH_UINT);
@@ -1401,7 +1501,9 @@ fn sh_check_call(nd: i64) -> i64 {
     }
     // one argument, same type out
     if text_same(f, "normalize") || text_same(f, "sqrt") || text_same(f, "abs") || text_same(f, "floor") ||
-       text_same(f, "fract") || text_same(f, "sin") || text_same(f, "cos") || text_same(f, "exp") || text_same(f, "sign") {
+       text_same(f, "fract") || text_same(f, "sin") || text_same(f, "cos") || text_same(f, "exp") || text_same(f, "sign") ||
+       text_same(f, "log") || text_same(f, "log2") || text_same(f, "exp2") || text_same(f, "tanh") || text_same(f, "tan") ||
+       text_same(f, "atan") || text_same(f, "ceil") {
         if n != 1 || sh_comps(t0) == 0 {
             return sh_fail_at(nd, "this function takes one float or vector");
         }
@@ -1464,6 +1566,28 @@ fn sh_check_call(nd: i64) -> i64 {
         }
         list_set(nty, nd, ct);
         return 1;
+    }
+    // one of the shader's own (defined before the one being checked)
+    var uf: i64 = sh_find_text(fn_name, f);
+    if uf != -1 && (sh_in_fn == 0 || uf < sh_in_fn - 1) {
+        var ps: i64 = list_get(fn_params, uf);
+        if n != list_len(ps) {
+            return sh_fail_at(nd, "the function takes another number of arguments");
+        }
+        k = 0;
+        while k < n {
+            if list_get(nty, sh_arg(nd, k)) != list_get(nty, list_get(ps, k)) {
+                return sh_fail_at(nd, "an argument is not of the parameter's type");
+            }
+            k = k + 1;
+        }
+        list_set(nidx, nd, uf);
+        list_set(nres, nd, 99);             // a call of a function of the shader
+        list_set(nty, nd, list_get(fn_ret, uf));
+        return 1;
+    }
+    if uf != -1 {
+        return sh_fail_at(nd, "a function calls those defined before it only (no recursion)");
     }
     var m: text = "unknown function: ";
     text_add(m, f);
@@ -1615,6 +1739,11 @@ fn sh_declare(name: i64, decl: i64) -> i64 {
 // name[i]: an item of a buffer or of a workgroup array, i a float or a
 // uint (the item's number)
 fn sh_check_index(nd: i64) -> i64 {
+    if sh_in_fn != 0 {
+        var fm: text = "a function of the shader reads its parameters and its own variables only: ";
+        text_add(fm, list_get(ntx, nd));
+        return sh_fail_at(nd, fm);
+    }
     var b: i64 = sh_find_text(bf_name, list_get(ntx, nd));
     var wa: i64 = sh_find_text(wg_name, list_get(ntx, nd));
     if wa != -1 {
@@ -1722,14 +1851,49 @@ fn sh_check_stmt(s: i64) -> i64 {
             return sh_fail_at(s, "a loop of bounds known when it runs counts in uints: for i in 0u..n (n a uint)");
         }
         sh_loop_depth = sh_loop_depth + 1;
+        sh_breakable = sh_breakable + 1;
         sc_push();
         sh_declare(list_get(ntx, s), s);
         sh_check_block(list_get(nc, s));
         sc_pop();
+        sh_breakable = sh_breakable - 1;
         sh_loop_depth = sh_loop_depth - 1;
         return 1;
     }
+    if k == NK_RETURN {
+        if sh_in_fn == 0 {
+            return sh_fail_at(s, "return is for a function of the shader");
+        }
+        sh_check_expr(list_get(na, s));
+        if sh_bad() { return 0; }
+        if list_get(nty, list_get(na, s)) != list_get(fn_ret, sh_in_fn - 1) {
+            return sh_fail_at(s, "the value is not of the type the function gives");
+        }
+        return 1;
+    }
+    if k == NK_WHILE {
+        sh_check_expr(list_get(na, s));
+        if sh_bad() { return 0; }
+        if list_get(nty, list_get(na, s)) != SH_BOOL {
+            return sh_fail_at(s, "while takes a condition");
+        }
+        sh_loop_depth = sh_loop_depth + 1;
+        sh_breakable = sh_breakable + 1;
+        sh_check_block(list_get(nb, s));
+        sh_breakable = sh_breakable - 1;
+        sh_loop_depth = sh_loop_depth - 1;
+        return 1;
+    }
+    if k == NK_BREAK {
+        if sh_breakable == 0 {
+            return sh_fail_at(s, "break leaves a while or a loop of bounds known when it runs (not one of numbers)");
+        }
+        return 1;
+    }
     if k == NK_BARRIER {
+        if sh_in_fn != 0 {
+            return sh_fail_at(s, "barrier() is in the compute part itself");
+        }
         if sh_stage != 2 {
             return sh_fail_at(s, "barrier() is for compute shaders");
         }
@@ -1743,13 +1907,19 @@ fn sh_check_stmt(s: i64) -> i64 {
         if list_get(nb, s) - list_get(na, s) > 64 {
             return sh_fail_at(s, "a loop runs at most 64 times");
         }
+        var saved_b: i64 = sh_breakable;
+        sh_breakable = 0;
         sc_push();
         sh_declare(list_get(ntx, s), s);
         sh_check_block(list_get(nc, s));
         sc_pop();
+        sh_breakable = saved_b;
         return 1;
     }
     if k == NK_DISCARD {
+        if sh_in_fn != 0 {
+            return sh_fail_at(s, "discard is in the fragment part itself");
+        }
         if sh_stage != 1 {
             return sh_fail_at(s, "discard is for the fragment part");
         }
@@ -2020,12 +2190,27 @@ fn tb_expr(e: i64) -> i64 {
                 text_add(sh_out, "atomicLoad(&");
             }
         }
+        if atomic == 2 {
+            // a float buffer kept as uints for atomic_add: its bits
+            if sh_msl == 1 {
+                text_add(sh_out, "as_type<float>(atomic_load_explicit(&");
+            } else {
+                text_add(sh_out, "bitcast<f32>(atomicLoad(&");
+            }
+        }
         tb_item(e);
         if atomic == 1 {
             if sh_msl == 1 {
                 text_add(sh_out, ", memory_order_relaxed)");
             } else {
                 text_add(sh_out, ")");
+            }
+        }
+        if atomic == 2 {
+            if sh_msl == 1 {
+                text_add(sh_out, ", memory_order_relaxed))");
+            } else {
+                text_add(sh_out, "))");
             }
         }
         return 0;
@@ -2054,6 +2239,19 @@ fn tb_expr(e: i64) -> i64 {
             tb_expr(b);
         } else {
             tb_arg_as(b, rt);
+        }
+        text_add(sh_out, ")");
+        return 0;
+    }
+    if k == NK_CALL && list_get(nres, e) == 99 {
+        text_add(sh_out, "kf_");
+        text_add(sh_out, list_get(ntx, e));
+        text_add(sh_out, "_(");
+        var ua: i64 = 0;
+        while ua < sh_nargs(e) {
+            if ua > 0 { text_add(sh_out, ", "); }
+            tb_expr(sh_arg(e, ua));
+            ua = ua + 1;
         }
         text_add(sh_out, ")");
         return 0;
@@ -2110,6 +2308,22 @@ fn tb_expr(e: i64) -> i64 {
                 tb_expr(sh_arg(e, 1));
                 text_add(sh_out, "), 0)");
             }
+            return 0;
+        }
+        if text_same(f, "atomic_add") && list_get(nty, e) == SH_FLOAT {
+            var fb: i64 = sh_arg(e, 0);
+            if sh_msl == 1 {
+                text_add(sh_out, "ka_addf_(&");
+                tb_item(fb);
+            } else {
+                text_add(sh_out, "ka_add");
+                text_add_int(sh_out, list_get(nidx, fb));
+                text_add(sh_out, "_(");
+                tb_item_index(fb);
+            }
+            text_add(sh_out, ", ");
+            tb_expr(sh_arg(e, 1));
+            text_add(sh_out, ")");
             return 0;
         }
         if text_same(f, "atomic_add") || text_same(f, "atomic_min") || text_same(f, "atomic_max") {
@@ -2269,8 +2483,9 @@ fn tb_stmt(s: i64) -> i64 {
             tb_half_set(tg, list_get(na, s));
             return 0;
         }
-        if list_get(nk, tg) == NK_INDEX && list_get(nres, tg) != RS_WG && list_get(bf_atomic, list_get(nidx, tg)) == 1 {
+        if list_get(nk, tg) == NK_INDEX && list_get(nres, tg) != RS_WG && list_get(bf_atomic, list_get(nidx, tg)) != 0 {
             // an item of an atomic buffer is written atomically
+            var fl: i64 = list_get(bf_atomic, list_get(nidx, tg)) == 2;
             if sh_msl == 1 {
                 text_add(sh_out, "atomic_store_explicit(&");
             } else {
@@ -2278,7 +2493,11 @@ fn tb_stmt(s: i64) -> i64 {
             }
             tb_item(tg);
             text_add(sh_out, ", ");
+            if fl {
+                if sh_msl == 1 { text_add(sh_out, "as_type<uint>("); } else { text_add(sh_out, "bitcast<u32>("); }
+            }
             tb_expr(list_get(na, s));
+            if fl { text_add(sh_out, ")"); }
             if sh_msl == 1 {
                 text_add(sh_out, ", memory_order_relaxed");
             }
@@ -2344,6 +2563,27 @@ fn tb_stmt(s: i64) -> i64 {
         text_add(sh_out, "_ + 1u) {\n");
         sh_ind = sh_ind + 1;
         tb_block(list_get(nc, s));
+        sh_ind = sh_ind - 1;
+        tb_indent();
+        text_add(sh_out, "}\n");
+        return 0;
+    }
+    if k == NK_RETURN {
+        text_add(sh_out, "return ");
+        tb_expr(list_get(na, s));
+        text_add(sh_out, ";\n");
+        return 0;
+    }
+    if k == NK_BREAK {
+        text_add(sh_out, "break;\n");
+        return 0;
+    }
+    if k == NK_WHILE {
+        text_add(sh_out, "while (");
+        tb_expr(list_get(na, s));
+        text_add(sh_out, ") {\n");
+        sh_ind = sh_ind + 1;
+        tb_block(list_get(nb, s));
         sh_ind = sh_ind - 1;
         tb_indent();
         text_add(sh_out, "}\n");
@@ -2449,6 +2689,58 @@ fn tb_fout_return() -> i64 {
     return 0;
 }
 
+// the shader's own functions, as WGSL or MSL functions: kf_<name>_
+fn tb_user_fns() -> i64 {
+    var save_ind: i64 = sh_ind;
+    var save_stage: i64 = sh_stage;
+    var k: i64 = 0;
+    while k < list_len(fn_name) {
+        sh_stage = 3;
+        sh_ind = 1;
+        var ps: i64 = list_get(fn_params, k);
+        if sh_msl == 1 {
+            text_add(sh_out, "static ");
+            text_add(sh_out, tb_type(list_get(fn_ret, k)));
+            text_add(sh_out, " kf_");
+            text_add(sh_out, list_get(fn_name, k));
+            text_add(sh_out, "_(");
+        } else {
+            text_add(sh_out, "fn kf_");
+            text_add(sh_out, list_get(fn_name, k));
+            text_add(sh_out, "_(");
+        }
+        var q: i64 = 0;
+        while q < list_len(ps) {
+            var pn: i64 = list_get(ps, q);
+            if q > 0 { text_add(sh_out, ", "); }
+            if sh_msl == 1 {
+                text_add(sh_out, tb_type(list_get(nty, pn)));
+                text_add(sh_out, " ");
+                text_add(sh_out, list_get(ntx, pn));
+                text_add(sh_out, "_");
+            } else {
+                text_add(sh_out, list_get(ntx, pn));
+                text_add(sh_out, "_: ");
+                text_add(sh_out, tb_type(list_get(nty, pn)));
+            }
+            q = q + 1;
+        }
+        if sh_msl == 1 {
+            text_add(sh_out, ") {\n");
+        } else {
+            text_add(sh_out, ") -> ");
+            text_add(sh_out, tb_type(list_get(fn_ret, k)));
+            text_add(sh_out, " {\n");
+        }
+        tb_block(list_get(fn_body, k));
+        text_add(sh_out, "}\n");
+        k = k + 1;
+    }
+    sh_ind = save_ind;
+    sh_stage = save_stage;
+    return 0;
+}
+
 // the workgroup's size, as x, y, z
 fn sh_wsize_text() -> i64 {
     text_add_int(sh_out, sh_wx);
@@ -2467,6 +2759,7 @@ fn sh_gen_wgsl_cs() -> text {
     sh_out = text_new();
     sh_ind = 1;
     sh_wgsl_uniforms();
+    tb_user_fns();
     var i: i64 = 0;
     while i < list_len(bf_name) {
         text_add(sh_out, "@group(1) @binding(");
@@ -2474,7 +2767,7 @@ fn sh_gen_wgsl_cs() -> text {
         text_add(sh_out, ") var<storage, read_write> ");
         text_add(sh_out, list_get(bf_name, i));
         text_add(sh_out, "_b: array<");
-        if list_get(bf_atomic, i) == 1 || list_get(bf_type, i) == SH_HALF {
+        if list_get(bf_atomic, i) != 0 || list_get(bf_type, i) == SH_HALF {
             text_add(sh_out, "atomic<u32>");
         } else if list_get(bf_type, i) == SH_HALF4 {
             text_add(sh_out, "u32");
@@ -2488,6 +2781,13 @@ fn sh_gen_wgsl_cs() -> text {
     while i < list_len(bf_name) {
         if list_get(bf_type, i) == SH_HALF || list_get(bf_type, i) == SH_HALF4 {
             tb_half_fns(i);
+        }
+        if list_get(bf_atomic, i) == 2 {
+            var an: text = list_get(bf_name, i);
+            text_add(sh_out, "fn ka_add"); text_add_int(sh_out, i);
+            text_add(sh_out, "_(i: u32, v: f32) -> f32 {\n    var old: u32 = atomicLoad(&"); text_add(sh_out, an);
+            text_add(sh_out, "_b[i]);\n    loop {\n        let r = atomicCompareExchangeWeak(&"); text_add(sh_out, an);
+            text_add(sh_out, "_b[i], old, bitcast<u32>(bitcast<f32>(old) + v));\n        if (r.exchanged) { return bitcast<f32>(old); }\n        old = r.old_value;\n    }\n}\n");
         }
         i = i + 1;
     }
@@ -2523,7 +2823,9 @@ fn sh_gen_msl_cs() -> text {
     sh_msl = 1;
     sh_out = text_new();
     sh_ind = 1;
-    text_add(sh_out, "#include <metal_stdlib>\nusing namespace metal;\nstruct U {\n");
+    text_add(sh_out, "#include <metal_stdlib>\nusing namespace metal;\n");
+    tb_user_fns();
+    text_add(sh_out, "static float ka_addf_(device atomic_uint* p, float v) {\n    uint old = atomic_load_explicit(p, memory_order_relaxed);\n    while (!atomic_compare_exchange_weak_explicit(p, &old, as_type<uint>(as_type<float>(old) + v), memory_order_relaxed, memory_order_relaxed)) {}\n    return as_type<float>(old);\n}\nstruct U {\n");
     var i: i64 = 0;
     while i < list_len(u_name) {
         text_add(sh_out, "    ");
@@ -2537,7 +2839,7 @@ fn sh_gen_msl_cs() -> text {
     i = 0;
     while i < list_len(bf_name) {
         text_add(sh_out, ", device ");
-        if list_get(bf_atomic, i) == 1 {
+        if list_get(bf_atomic, i) != 0 {
             text_add(sh_out, "atomic_uint");
         } else if list_get(bf_type, i) == SH_HALF {
             text_add(sh_out, "half");
@@ -2582,6 +2884,7 @@ fn sh_gen_wgsl() -> text {
     sh_msl = 0;
     sh_out = text_new();
     sh_ind = 1;
+    tb_user_fns();
     var i: i64 = 0;
     if list_len(u_name) > 0 {
         text_add(sh_out, "struct U {\n");
@@ -2684,6 +2987,7 @@ fn sh_gen_msl() -> text {
     sh_out = text_new();
     sh_ind = 1;
     text_add(sh_out, "#include <metal_stdlib>\nusing namespace metal;\n");
+    tb_user_fns();
     var i: i64 = 0;
     if list_len(u_name) > 0 {
         text_add(sh_out, "struct U {\n");
@@ -3066,6 +3370,7 @@ fn sv_index_ptr(e: i64) -> i64 {
         return wac;
     }
     ui = sv_item_clamp(e, ui);
+    if list_get(bf_atomic, list_get(nidx, e)) == 2 { t = SH_UINT; }
     var ac: i64 = sv_id();
     sv_op(sv_body, 65, 6);
     list_add(sv_body, sv_ptr(2, t));
@@ -3245,6 +3550,12 @@ fn sv_expr(e: i64) -> i64 {
     }
     if k == NK_INDEX {
         if sh_half_kind(e) != 0 { return sv_half_get(e); }
+        if list_get(nres, e) != RS_WG && list_get(bf_atomic, list_get(nidx, e)) == 2 {
+            var bits: i64 = sv_load(SH_UINT, sv_index_ptr(e));
+            var fv: i64 = sv_id();
+            sv_i3(sv_body, 124, sv_type(SH_FLOAT), fv, bits);    // OpBitcast
+            return fv;
+        }
         return sv_load(t, sv_index_ptr(e));
     }
     if k == NK_NAME {
@@ -3273,7 +3584,7 @@ fn sv_expr(e: i64) -> i64 {
         }
         if r == RS_LOCAL {
             var d: i64 = list_get(nidx, e);
-            if list_get(nk, d) == NK_LET {
+            if list_get(nk, d) == NK_LET || list_get(nk, d) == NK_PARAM {
                 return list_get(sv_declid, d);
             }
         }
@@ -3393,6 +3704,26 @@ fn sv_call(e: i64) -> i64 {
     var f: i64 = list_get(ntx, e);
     var t: i64 = list_get(nty, e);
     var n: i64 = sh_nargs(e);
+    if list_get(nres, e) == 99 {
+        // a function of the shader's own
+        var args: i64 = list_new();
+        var a: i64 = 0;
+        while a < n {
+            list_add(args, sv_expr(sh_arg(e, a)));
+            a = a + 1;
+        }
+        var cid: i64 = sv_id();
+        sv_op(sv_body, 57, 4 + n);               // OpFunctionCall
+        list_add(sv_body, sv_type(t));
+        list_add(sv_body, cid);
+        list_add(sv_body, list_get(sv_fnid, list_get(nidx, e)));
+        a = 0;
+        while a < n {
+            list_add(sv_body, list_get(args, a));
+            a = a + 1;
+        }
+        return cid;
+    }
     if text_same(f, "sample") || text_same(f, "sample_level") {
         var ti: i64 = list_get(nidx, sh_arg(e, 0));
         var simg: i64 = sv_load(10, list_get(sv_tex, ti));
@@ -3437,6 +3768,50 @@ fn sv_call(e: i64) -> i64 {
             return sv_ext(SH_UINT, 58, hargs);         // PackHalf2x16
         }
         return sv_ext(SH_VEC2, 62, hargs);             // UnpackHalf2x16
+    }
+    if text_same(f, "atomic_add") && t == SH_FLOAT {
+        // compare-and-swap until no other run came between
+        var fp: i64 = sv_index_ptr(sh_arg(e, 0));
+        var fv: i64 = sv_expr(sh_arg(e, 1));
+        var lhead: i64 = sv_id();
+        var lbody: i64 = sv_id();
+        var lcont: i64 = sv_id();
+        var lmerge: i64 = sv_id();
+        sv_i1(sv_body, 249, lhead);
+        sv_label(lhead);
+        sv_i3(sv_body, 246, lmerge, lcont, 0);
+        sv_i1(sv_body, 249, lbody);
+        sv_label(lbody);
+        var old: i64 = sv_id();
+        sv_op(sv_body, 227, 6);                       // OpAtomicLoad
+        list_add(sv_body, sv_type(SH_UINT));
+        list_add(sv_body, old);
+        list_add(sv_body, fp);
+        list_add(sv_body, sv_iconst(1));
+        list_add(sv_body, sv_iconst(0));
+        var of: i64 = sv_id();
+        sv_i3(sv_body, 124, sv_type(SH_FLOAT), of, old);
+        var sum: i64 = sv_bin(129, SH_FLOAT, of, fv);
+        var su: i64 = sv_id();
+        sv_i3(sv_body, 124, sv_type(SH_UINT), su, sum);
+        var got: i64 = sv_id();
+        sv_op(sv_body, 230, 9);                       // OpAtomicCompareExchange
+        list_add(sv_body, sv_type(SH_UINT));
+        list_add(sv_body, got);
+        list_add(sv_body, fp);
+        list_add(sv_body, sv_iconst(1));
+        list_add(sv_body, sv_iconst(0));
+        list_add(sv_body, sv_iconst(0));
+        list_add(sv_body, su);
+        list_add(sv_body, old);
+        var same: i64 = sv_bin(170, SH_BOOL, got, old);
+        sv_i3(sv_body, 250, same, lmerge, lcont);
+        sv_label(lcont);
+        sv_i1(sv_body, 249, lhead);
+        sv_label(lmerge);
+        var res: i64 = sv_id();
+        sv_i3(sv_body, 124, sv_type(SH_FLOAT), res, old);
+        return res;
     }
     if text_same(f, "atomic_add") || text_same(f, "atomic_min") || text_same(f, "atomic_max") {
         var aptr: i64 = sv_index_ptr(sh_arg(e, 0));
@@ -3520,6 +3895,13 @@ fn sv_call(e: i64) -> i64 {
     if text_same(f, "sin") { inst = 13; }
     if text_same(f, "cos") { inst = 14; }
     if text_same(f, "exp") { inst = 27; }
+    if text_same(f, "log") { inst = 28; }
+    if text_same(f, "exp2") { inst = 29; }
+    if text_same(f, "log2") { inst = 30; }
+    if text_same(f, "tanh") { inst = 21; }
+    if text_same(f, "tan") { inst = 15; }
+    if text_same(f, "atan") { inst = 18; }
+    if text_same(f, "ceil") { inst = 9; }
     if text_same(f, "sign") { inst = 6; }
     if text_same(f, "pow") { inst = 26; bc = 1; }
     if text_same(f, "min") { inst = 37; bc = 1; }
@@ -3580,6 +3962,13 @@ fn sv_stmt(s: i64) -> i64 {
             sv_half_set(list_get(nb, s), val);
             return 0;
         }
+        var tg2: i64 = list_get(nb, s);
+        if list_get(nk, tg2) == NK_INDEX && list_get(nres, tg2) != RS_WG && list_get(bf_atomic, list_get(nidx, tg2)) == 2 {
+            var ub: i64 = sv_id();
+            sv_i3(sv_body, 124, sv_type(SH_UINT), ub, val);
+            sv_i2(sv_body, 62, sv_index_ptr(tg2), ub);
+            return 0;
+        }
         sv_i2(sv_body, 62, sv_name_ptr(list_get(nb, s)), val);
         return 0;
     }
@@ -3617,14 +4006,50 @@ fn sv_stmt(s: i64) -> i64 {
         var go: i64 = sv_bin(176, SH_BOOL, cv, hiv);
         sv_i3(sv_body, 250, go, lbody, lmerge);
         sv_label(lbody);
+        list_add(sv_loopmerge, lmerge);
         sv_block(list_get(nc, s));
-        sv_i1(sv_body, 249, lcont);
+        list_pop(sv_loopmerge);
+        if sv_term == 0 { sv_i1(sv_body, 249, lcont); }
         sv_label(lcont);
         var c2: i64 = sv_load(SH_UINT, cnt);
         var c3: i64 = sv_bin(128, SH_UINT, c2, sv_uconst(1));
         sv_i2(sv_body, 62, cnt, c3);
         sv_i1(sv_body, 249, lhead);
         sv_label(lmerge);
+        return 0;
+    }
+    if k == NK_WHILE {
+        var wh: i64 = sv_id();
+        var wc: i64 = sv_id();
+        var wb: i64 = sv_id();
+        var wn: i64 = sv_id();
+        var wm: i64 = sv_id();
+        sv_i1(sv_body, 249, wh);
+        sv_label(wh);
+        sv_i3(sv_body, 246, wm, wn, 0);         // OpLoopMerge
+        sv_i1(sv_body, 249, wc);
+        sv_label(wc);
+        var cond: i64 = sv_expr(list_get(na, s));
+        sv_i3(sv_body, 250, cond, wb, wm);
+        sv_label(wb);
+        list_add(sv_loopmerge, wm);
+        sv_block(list_get(nb, s));
+        list_pop(sv_loopmerge);
+        if sv_term == 0 { sv_i1(sv_body, 249, wn); }
+        sv_label(wn);
+        sv_i1(sv_body, 249, wh);
+        sv_label(wm);
+        return 0;
+    }
+    if k == NK_BREAK {
+        sv_i1(sv_body, 249, list_get(sv_loopmerge, list_len(sv_loopmerge) - 1));
+        sv_term = 1;
+        return 0;
+    }
+    if k == NK_RETURN {
+        var rv: i64 = sv_expr(list_get(na, s));
+        sv_i1(sv_body, 254, rv);                 // OpReturnValue
+        sv_term = 1;
         return 0;
     }
     if k == NK_FOR {
@@ -3746,6 +4171,9 @@ fn sv_module(stage: i64) -> i64 {
             if (bty == SH_HALF || bty == SH_HALF4) && sh_half_spv == 0 {
                 bty = SH_UINT;                // two halves in each uint
             }
+            if list_get(bf_atomic, i) == 2 {
+                bty = SH_UINT;                // a float buffer atomic_add works on: its bits
+            }
             if bty == SH_HALF || bty == SH_HALF4 { uses16 = 1; }
             var bv: i64 = sv_var(2, 60 + bty);
             list_add(sv_buf, bv);
@@ -3834,6 +4262,84 @@ fn sv_module(stage: i64) -> i64 {
         list_add(sv_iface, sv_frag);
         sv_i3(sv_deco, 71, sv_frag, 11, 15);
     }
+    // the shader's own functions: ids first (main calls them), then each
+    // one's code, with its own variables and blocks
+    sv_loopmerge = list_new();
+    sv_fnid = list_new();
+    sv_fncode = list_new();
+    sv_fntype = list_new();
+    var fk: i64 = 0;
+    while fk < list_len(fn_name) {
+        list_add(sv_fnid, sv_id());
+        fk = fk + 1;
+    }
+    var save_stage: i64 = sh_stage;
+    fk = 0;
+    while fk < list_len(fn_name) {
+        sh_stage = 3;
+        var ps: i64 = list_get(fn_params, fk);
+        // the types first: making one adds to sv_types
+        var rtid: i64 = sv_type(list_get(fn_ret, fk));
+        var ptids: i64 = list_new();
+        var pq: i64 = 0;
+        while pq < list_len(ps) {
+            list_add(ptids, sv_type(list_get(nty, list_get(ps, pq))));
+            pq = pq + 1;
+        }
+        // one OpTypeFunction a shape: an earlier function's when the same
+        var ftid: i64 = 0;
+        var fe: i64 = 0;
+        while fe < fk && ftid == 0 {
+            var eps: i64 = list_get(fn_params, fe);
+            if list_get(fn_ret, fe) == list_get(fn_ret, fk) && list_len(eps) == list_len(ps) {
+                var same: i64 = 1;
+                var q2: i64 = 0;
+                while q2 < list_len(ps) {
+                    if list_get(nty, list_get(eps, q2)) != list_get(nty, list_get(ps, q2)) { same = 0; }
+                    q2 = q2 + 1;
+                }
+                if same == 1 { ftid = list_get(sv_fntype, fe); }
+            }
+            fe = fe + 1;
+        }
+        if ftid == 0 {
+            ftid = sv_id();
+            sv_op(sv_types, 33, 3 + list_len(ps));   // OpTypeFunction
+            list_add(sv_types, ftid);
+            list_add(sv_types, rtid);
+            pq = 0;
+            while pq < list_len(ps) {
+                list_add(sv_types, list_get(ptids, pq));
+                pq = pq + 1;
+            }
+        }
+        list_add(sv_fntype, ftid);
+        var head: i64 = list_new();
+        sv_i4(head, 54, sv_type(list_get(fn_ret, fk)), list_get(sv_fnid, fk), 0, ftid);
+        pq = 0;
+        while pq < list_len(ps) {
+            var pid: i64 = sv_id();
+            sv_i2(head, 55, sv_type(list_get(nty, list_get(ps, pq))), pid);    // OpFunctionParameter
+            list_set(sv_declid, list_get(ps, pq), pid);
+            pq = pq + 1;
+        }
+        sv_i1(head, 248, sv_id());
+        var keep_body: i64 = sv_body;
+        var keep_vars: i64 = sv_fvars;
+        sv_body = list_new();
+        sv_fvars = list_new();
+        sv_term = 0;
+        sv_block(list_get(fn_body, fk));
+        sh_append(sv_fncode, head);
+        sh_append(sv_fncode, sv_fvars);
+        sh_append(sv_fncode, sv_body);
+        sv_op(sv_fncode, 56, 1);                 // OpFunctionEnd
+        sv_body = keep_body;
+        sv_fvars = keep_vars;
+        sv_term = 0;
+        fk = fk + 1;
+    }
+    sh_stage = save_stage;
     // the function
     var label: i64 = sv_id();
     if stage == 1 {
@@ -3953,6 +4459,7 @@ fn sv_module(stage: i64) -> i64 {
     sh_append(m, sv_fvars);
     sh_append(m, sv_body);
     sv_op(m, 56, 1);
+    sh_append(m, sv_fncode);
     // the bound: ids made after the header was written
     list_set(m, 3, sv_next);
     return m;
@@ -4001,6 +4508,12 @@ fn sh_reset() -> i64 {
     wg_name = list_new();
     wg_type = list_new();
     wg_len = list_new();
+    fn_name = list_new();
+    fn_params = list_new();
+    fn_ret = list_new();
+    fn_body = list_new();
+    sh_in_fn = 0;
+    sh_breakable = 0;
     sh_wx = 64;
     sh_wy = 1;
     sh_wz = 1;
@@ -4042,6 +4555,35 @@ fn shader_compile(source: i64) -> i64 {
     sh_src = source;
     sh_lex(source);
     sh_program();
+    // the shader's own functions, each with its parameters in scope
+    var fi: i64 = 0;
+    while fi < list_len(fn_name) && !sh_bad() {
+        sh_in_fn = fi + 1;
+        sh_stage = 3;
+        sc_name = list_new();
+        sc_decl = list_new();
+        sc_mark = list_new();
+        sc_push();
+        var ps: i64 = list_get(fn_params, fi);
+        var pk: i64 = 0;
+        while pk < list_len(ps) {
+            sh_declare(list_get(ntx, list_get(ps, pk)), list_get(ps, pk));
+            pk = pk + 1;
+        }
+        sh_check_block(list_get(fn_body, fi));
+        sc_pop();
+        var lastl: i64 = list_get(na, list_get(fn_body, fi));
+        var lasts: i64 = -1;
+        while lastl != -1 {
+            lasts = list_get(na, lastl);
+            lastl = list_get(nb, lastl);
+        }
+        if !sh_bad() && (lasts == -1 || list_get(nk, lasts) != NK_RETURN) {
+            sh_fail_at(list_get(fn_body, fi), "a function ends with return value;");
+        }
+        fi = fi + 1;
+    }
+    sh_in_fn = 0;
     if sh_cs != -1 {
         if !sh_bad() {
             sh_check_stage(sh_cs, 2);

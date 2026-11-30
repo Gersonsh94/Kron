@@ -315,10 +315,47 @@ fn lp_addr_in(n: ptr<Ast>, t: i64) -> i64 {
 // ---- 2: two elements at a time ---------------------------------------------
 
 // an array of reals, 1-D, at index t: its width (4 or 8), 0 when not
+// the index of an element: t itself (0), or t plus an offset the loop does
+// not change -- a number 0 or more, an integer variable other than t
+// (base + i, i + base): the offset node; -1 for any other index
+fn lp_idx_off(x: ptr<Ast>, t: i64) -> i64 {
+    if x == 0 { return -1; }
+    if lp_is_ident(x, t) == 1 { return 0; }
+    if x.node_type != AST_BINOP || x.data != TOK_PLUS { return -1; }
+    var o: ptr<Ast> = 0;
+    if lp_is_ident(x.left, t) == 1 { o = x.right; }
+    if lp_is_ident(x.right, t) == 1 { o = x.left; }
+    if o == 0 { return -1; }
+    if lp_lit(o) >= 0 { return o; }
+    if o.node_type != AST_IDENTIFIER { return -1; }
+    if cg_expr_is_float_ident(o.data) != 0 { return -1; }
+    if cg_find_var_idx(o.data) != -1 {
+        if lp_plain_local(o.data) == 0 { return -1; }
+        return o;
+    }
+    var g: i64 = cg_find_global(o.data);
+    if g == -1 { return -1; }
+    if cg_q(&g_arrlen, g) != 0 { return -1; }
+    return o;
+}
+
+// two offsets the same: none, the same number, the same variable
+fn lp_off_same(a: ptr<Ast>, b: ptr<Ast>) -> i64 {
+    if a == 0 || b == 0 {
+        if a == b { return 1; }
+        return 0;
+    }
+    if lp_lit(a) >= 0 || lp_lit(b) >= 0 {
+        if lp_lit(a) == lp_lit(b) { return 1; }
+        return 0;
+    }
+    return tok_equal(a.data, b.data);
+}
+
 fn lp_vec_elem(e: ptr<Ast>, t: i64) -> i64 {
     if e == 0 { return 0; }
     if e.node_type != AST_INDEX || e.left != 0 { return 0; }
-    if lp_is_ident(e.right, t) == 0 { return 0; }
+    if lp_idx_off(e.right, t) == -1 { return 0; }
     if cg_index_is_float(e) == 0 { return 0; }
     var i: i64 = cg_find_var_idx(e.data);
     if i != -1 {
@@ -409,7 +446,150 @@ fn lp_shape2(n: ptr<Ast>) -> i64 {
         }
         b = b.right;
     }
+    if lp_offsets_ok(n.right, t) == 0 { return 0; }
     return t;
+}
+
+// pairs at other offsets: an element written may be read by the pair
+// before it as an old value, which one at a time would see new. With one
+// offset everywhere nothing can differ; with more, every array written is
+// of its own (no parameter, which may be another array) and read only at
+// the offset it is written at, and no parameter array is read.
+fn lp_offsets_ok(body: ptr<Ast>, t: i64) -> i64 {
+    lp_first_off = -1;
+    lp_offs_n = 0;
+    var b: ptr<Ast> = body;
+    while b != 0 {
+        if b.right != 0 {
+            var s: ptr<Ast> = b.left;
+            lp_count_offs(s.left, t);
+            lp_count_offs(s.right, t);
+        }
+        b = b.right;
+    }
+    if lp_offs_n <= 1 { return 1; }
+    b = body;
+    while b != 0 {
+        if b.right != 0 {
+            var st: ptr<Ast> = b.left;
+            var x: ptr<Ast> = st.left;
+            var xi: i64 = cg_find_var_idx(x.data);
+            if xi != -1 && cg_q(&var_isref, xi) != 0 { return 0; }
+            var xo: ptr<Ast> = lp_idx_off(x.right, t);
+            var b2: ptr<Ast> = body;
+            while b2 != 0 {
+                if b2.right != 0 {
+                    var s2: ptr<Ast> = b2.left;
+                    if lp_reads_other(s2.left, x.data, xo, t) == 1 { return 0; }
+                    if lp_reads_other(s2.right, x.data, xo, t) == 1 { return 0; }
+                }
+                b2 = b2.right;
+            }
+        }
+        b = b.right;
+    }
+    return lp_no_param_reads(body);
+}
+
+// the distinct offsets of the tree's elements: 1 when all one, more else
+fn lp_count_offs(e: ptr<Ast>, t: i64) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type == AST_BINOP {
+        lp_count_offs(e.left, t);
+        return lp_count_offs(e.right, t);
+    }
+    if e.node_type != AST_INDEX { return 0; }
+    var o: ptr<Ast> = lp_idx_off(e.right, t);
+    if lp_offs_n == 0 {
+        lp_first_off = o;
+        lp_offs_n = 1;
+        return 0;
+    }
+    if lp_off_same(lp_first_off, o) == 0 { lp_offs_n = 2; }
+    return 0;
+}
+
+// 1 when the tree names array a at an offset other than o
+fn lp_reads_other(e: ptr<Ast>, a: i64, o: ptr<Ast>, t: i64) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type == AST_BINOP {
+        if lp_reads_other(e.left, a, o, t) == 1 { return 1; }
+        return lp_reads_other(e.right, a, o, t);
+    }
+    if e.node_type != AST_INDEX { return 0; }
+    if tok_equal(e.data, a) == 0 { return 0; }
+    if lp_off_same(lp_idx_off(e.right, t), o) == 1 { return 0; }
+    return 1;
+}
+
+fn lp_no_param_reads(body: ptr<Ast>) -> i64 {
+    var b: ptr<Ast> = body;
+    while b != 0 {
+        if b.right != 0 {
+            var s: ptr<Ast> = b.left;
+            if lp_has_param(s.right) == 1 { return 0; }
+        }
+        b = b.right;
+    }
+    return 1;
+}
+
+fn lp_has_param(e: ptr<Ast>) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type == AST_BINOP {
+        if lp_has_param(e.left) == 1 { return 1; }
+        return lp_has_param(e.right);
+    }
+    if e.node_type != AST_INDEX { return 0; }
+    var i: i64 = cg_find_var_idx(e.data);
+    if i != -1 && cg_q(&var_isref, i) != 0 { return 1; }
+    return 0;
+}
+
+// the address of element e (its index the counter, in rcx, plus its
+// offset) into rdx
+fn lp_elem_addr(e: ptr<Ast>, t: i64) -> i64 {
+    var o: ptr<Ast> = lp_idx_off(e.right, t);
+    var w: i64 = cg_arr_aw(e.data);
+    if o == 0 {
+        cg_emit_idx_base(e.data);
+        if w == 4 { return emit_cstr("    lea rdx, [rdx+rcx*4]\n"); }
+        return emit_cstr("    lea rdx, [rdx+rcx*8]\n");
+    }
+    cg_emit(o);
+    emit_cstr("    add rax, rcx\n");
+    cg_emit_idx_base(e.data);
+    if w == 4 { return emit_cstr("    lea rdx, [rdx+rax*4]\n"); }
+    return emit_cstr("    lea rdx, [rdx+rax*8]\n");
+}
+
+// before a pair: element e and the one after it inside its array, when
+// its length is known (an unsigned compare: below 0 is outside too)
+fn lp_elem_check(e: ptr<Ast>, t: i64, out: i64) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type == AST_BINOP {
+        lp_elem_check(e.left, t, out);
+        return lp_elem_check(e.right, t, out);
+    }
+    if e.node_type != AST_INDEX { return 0; }
+    var l: i64 = cg_index_len(e.data);
+    if l <= 0 { return 0; }
+    if l < 2 || l > 2147483647 {
+        ir_ctl(IR_JMP, out);
+        return 0;
+    }
+    var o: ptr<Ast> = lp_idx_off(e.right, t);
+    if o == 0 {
+        emit_cstr("    mov rax, rcx\n");
+    } else {
+        cg_emit(o);
+        emit_cstr("    add rax, rcx\n");
+    }
+    emit_cstr("    cmp rax, ");
+    emit_u32(l - 2);
+    emit_cstr("\n");
+    ir_jcc(out, CC_A);
+    return 0;
 }
 
 // the fewest elements of the arrays the loop names, -1 when none is known
@@ -485,18 +665,18 @@ fn lp_vemit(e: ptr<Ast>, r: i64) -> i64 {
         return emit_cstr("\n");
     }
     if k == AST_INDEX {
-        cg_emit_idx_base(e.data);
+        lp_elem_addr(e, lp_cur_t);
         if cg_arr_aw(e.data) == 4 {
             // two f32, widened to two f64
             emit_cstr("    movsd ");
             lp_xmm(r);
-            emit_cstr(", [rdx+rcx*4]\n    cvtps2pd ");
+            emit_cstr(", [rdx]\n    cvtps2pd ");
             lp_xmm(r);
             emit_cstr(", ");
             lp_xmm(r);
             return emit_cstr("\n");
         }
-        emit_cstr("    lea rdx, [rdx+rcx*8]\n    movupd ");
+        emit_cstr("    movupd ");
         lp_xmm(r);
         return emit_cstr(", [rdx]\n");
     }
@@ -527,7 +707,7 @@ fn lp_vec_loop(n: ptr<Ast>, t: i64) -> i64 {
         }
         b = b.right;
     }
-    if minlen != -1 && (minlen < 2 || minlen > 2147483647) { return 0; }
+
     if nsc > 16 { return 0; }
     var slot: i64 = cg_find_var(t);
     var top: i64 = new_label();
@@ -555,14 +735,17 @@ fn lp_vec_loop(n: ptr<Ast>, t: i64) -> i64 {
     ir_ldloc(slot);
     emit_cstr("    mov rcx, rax\n    add rax, 2\n    cmp rax, rdx\n");
     ir_jcc(out, CC_G);
-    if minlen != -1 {
-        emit_cstr("    cmp rcx, ");
-        emit_u32(minlen - 2);
-        emit_cstr("\n");
-        ir_jcc(out, CC_A);
-    } else {
-        emit_cstr("    cmp rcx, 0\n");
-        ir_jcc(out, CC_L);
+    emit_cstr("    cmp rcx, 0\n");
+    ir_jcc(out, CC_L);
+    lp_cur_t = t;
+    b = n.right;
+    while b != 0 {
+        if b.right != 0 {
+            var sc: ptr<Ast> = b.left;
+            lp_elem_check(sc.left, t, out);
+            lp_elem_check(sc.right, t, out);
+        }
+        b = b.right;
     }
     lp_sk = 0;
     b = n.right;
@@ -571,11 +754,11 @@ fn lp_vec_loop(n: ptr<Ast>, t: i64) -> i64 {
             var st: ptr<Ast> = b.left;
             var x: ptr<Ast> = st.left;
             lp_vemit(st.right, 0);
-            cg_emit_idx_base(x.data);
+            lp_elem_addr(x, t);
             if cg_arr_aw(x.data) == 4 {
-                emit_cstr("    cvtpd2ps xmm0, xmm0\n    movsd [rdx+rcx*4], xmm0\n");
+                emit_cstr("    cvtpd2ps xmm0, xmm0\n    movsd [rdx], xmm0\n");
             } else {
-                emit_cstr("    lea rdx, [rdx+rcx*8]\n    movupd [rdx], xmm0\n");
+                emit_cstr("    movupd [rdx], xmm0\n");
             }
         }
         b = b.right;

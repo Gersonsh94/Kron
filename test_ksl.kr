@@ -125,6 +125,14 @@ fn main() -> i64 {
     shader_half_native(0);
     check(has_op(shader_spirv(hn, 2), 10) == 1 && has_op(shader_spirv(hn, 2), 115) == 1, "SPIR-V of 16-bit floats: SPV_KHR_16bit_storage, OpFConvert");
     refused("buffer h: half;\ncompute {\n    atomic_add(h[item], 1u);\n}\n", "an item of a uint buffer");
+    var fsrc: text = "buffer s: float;\nfn sq(x: float) -> float {\n    return x * x;\n}\ncompute {\n    var k: uint = 0u;\n    while k < 4u {\n        if k == 2u { break; }\n        k += 1u;\n    }\n    atomic_add(s[0u], sq(log(2.0)) + tanh(1.0));\n}\n";
+    var fs2: i64 = shader_compile(fsrc);
+    check(fs2 > 0 && has(shader_wgsl(fs2), "fn kf_sq_(x_: f32) -> f32") && has(shader_wgsl(fs2), "while (") && has(shader_wgsl(fs2), "atomicCompareExchangeWeak") && has(shader_msl(fs2), "static float kf_sq_(float x_)"), "functions of the shader's own, while and break, a float atomic_add, log and tanh");
+    check(has_op(shader_spirv(fs2, 2), 57) == 1 && has_op(shader_spirv(fs2, 2), 230) == 1 && has_op(shader_spirv(fs2, 2), 246) == 1, "SPIR-V: OpFunctionCall, OpAtomicCompareExchange, a loop");
+    refused("buffer s: float;\nfn f(x: float) -> float {\n    return s[0u];\n}\ncompute {\n    s[item] = f(1.0);\n}\n", "its parameters and its own variables only");
+    refused("buffer s: float;\nfn f(x: float) -> float {\n    return f(x);\n}\ncompute {\n    s[item] = f(1.0);\n}\n", "no recursion");
+    refused("buffer s: float;\nfn f(x: float) -> float {\n    let y = x;\n}\ncompute {\n    s[item] = f(1.0);\n}\n", "ends with return");
+    refused("buffer s: float;\ncompute {\n    for i in 0..4 {\n        break;\n    }\n}\n", "break leaves");
     refused(sixteen + "buffer b16: float;\ncompute {\n    b16[item] = 1.0;\n}\n", "16 buffers at most");
     refused("buffer a: float;\ncompute {\n    if index > 1.0 {\n        barrier();\n    }\n}\n", "not inside an if");
     refused("buffer a: float;\ncompute(32, 16) {\n    a[item] = 1.0;\n}\n", "1 to 256 runs");

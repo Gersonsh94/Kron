@@ -2183,3 +2183,57 @@ projection leaning to its side; skipped where there is no runtime).
 - vk_alloc_for remembers the flags of the memory it took (vk_got_flags),
   so the stage knows whether it is coherent.
 
+## Offsets in fast loops, KSL functions, windows of buffers (29-11-2026, Gerson)
+
+- **x[base + i].** The loop of pairs takes elements at `i`, `base + i`,
+  `i + base` and `i + k` (base an integer variable, local or global, that
+  the loop does not assign; k a number 0 or more). Each element with a
+  known length is checked before each pair (`base + i + 1` inside, unsigned:
+  a negative index leaves the pairs too). With one offset everywhere a pair
+  cannot see what one at a time would not; with several, a pair could read
+  an element the pair before it wrote (`d[i + 1] = d[i] * 0.5`), so then
+  every array written must be a local or a global (a parameter may be
+  another array) read only at the offset it is written at, and no
+  parameter array may be read: otherwise the loop runs one at a time as
+  written. The bounds checks of shape 1 stay for offset indices (the
+  offset is not known when compiling).
+- **KSL functions.** `fn name(p: T, ...) -> T { ... return e; }` at the top
+  of a shader, before the parts. A function sees its parameters (read-only,
+  as lets) and its own variables, calls builtins and the functions defined
+  before it, and ends with return (returns inside ifs are allowed too). In
+  WGSL and MSL it is a function of its own (kf_name_); in SPIR-V an
+  OpFunction with OpFunctionParameter values, called with OpFunctionCall,
+  one OpTypeFunction a shape. What it may not touch (buffers, uniforms,
+  textures, builtins, barrier, discard) keeps it the same in every part
+  and every backend: MSL hands resources to the kernel only.
+- **while and break.** `while c { }` is a loop on the card (OpLoopMerge,
+  the condition in a block of its own); `break` branches to the innermost
+  loop's merge, in a while or a loop of bounds known when it runs; the
+  repeated `for i in 0..4` has none (it is not a loop on the card).
+- **atomic_add of floats.** The buffer becomes uints in every backend and
+  its items are read and written through their bits; atomic_add is a loop
+  of compare-and-swap (atomicCompareExchangeWeak, atomic_compare_exchange_
+  weak_explicit, OpAtomicCompareExchange in a structured loop) and gives the
+  old value. No extension (shaderBufferFloat32AtomicAdd is not on every
+  card, nor in WebGPU).
+- **log, log2, exp2, tanh, tan, atan, ceil**: GLSL.std.450 28, 30, 29, 21,
+  15, 18, 9; the same names in WGSL and MSL.
+- **Windows of a buffer.** `gpu_set_buffer_range(cs, k, ib, first, n)`
+  binds n floats of a buffer from float first (a multiple of 64 floats,
+  256 bytes, the largest minStorageBufferOffsetAlignment there is): the
+  descriptor's offset and range on Vulkan, the bind group entry's on
+  WebGPU, setBuffer's offset on Metal; len<k>_ is the window's items, so
+  an index past it is still taken as its last. gpu_buffer goes up to 2^32
+  floats (16 GB); a card that cannot allocate as much says so through
+  vkAllocateMemory's refusal. The limit a shader sees stays the card's
+  maxStorageBufferRange, checked against the window.
+- **The slow read, again.** vk_stage_for is the write stage (write-combined
+  memory) and stays so; reads go through vk_rstage_for (cached memory)
+  since kron_readback.zip.
+
+Tests: `test_loopfast` (+3: offsets, a failure past the end with an offset,
+a chain through an array kept one at a time); `test_ksl` (+6: functions,
+while and break, the float atomic, what is refused); `gpu_train` (+5: 1000
+runs adding 0.5 to one float, functions through a while, log(exp(y)), a
+window of a buffer, a window off the alignment refused).
+

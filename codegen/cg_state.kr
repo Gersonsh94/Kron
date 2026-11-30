@@ -274,7 +274,10 @@ var lp_safe_tok: [i64; 8];               // their counters
 var lp_safe_n: [i64; 8];                 // and bounds
 var lp_bound: i64;                       // lp_shape1's answer
 var lp_nvec: i64;                        // loops given a loop of pairs
-var lp_sk: i64;                          // the reals of a loop of pairs, counted as met
+var lp_sk: i64;
+var lp_cur_t: i64;
+var lp_first_off: i64;                   // lp_offsets_ok: the first offset met
+var lp_offs_n: i64;                      // and whether there are more (2)                       // the counter of the loop of pairs being emitted                          // the reals of a loop of pairs, counted as met
 var cg_lp_off: i64;                      // 1: neither (a test of the slow path)
 var cg_lp_fn: i64;                       // the body of the function being generated
 var cg_prev_stmt: i64;                   // the statement before the one emitted now, in its block

@@ -213,7 +213,10 @@ it:
 13. **Fast loops are plain loops**: `while i < N { x[i] = a[i] * k + b[i];
     i = i + 1; }` with arrays of reals is run two elements at a time, and a
     counted loop's `a[i]` checks are left out; write the loop simply (index
-    `i` itself, the increment last) and the compiler does it.
+    `i` itself or `base + i`, the increment last) and the compiler does it.
+14. **KSL has functions and while**: `fn f(x: float) -> float { ...
+    return e; }` before the parts (parameters and own variables only), `while
+    c { }`, `break`; `atomic_add` on a float buffer; `log`, `tanh`.
 
 ## 8. The standard library
 

@@ -291,6 +291,16 @@ fn web_part() -> i64 {
     gpu_buffer_write_half(hb, 0, &back[0], 16);
     gpu_buffer_write_half(qb, 0, &mc[0], 64);
     gpu_run(hs, 16, hb, qb, ob, 0);
+    // functions, while, a float atomic, a window: checked by the browser's
+    // validation (the page shows no numbers)
+    var fa: i64 = gpu_compute("buffer s: float;\nbuffer o: float;\nfn sq(x: float) -> float {\n    return x * x;\n}\nfn f(x: float) -> float {\n    var y: float = x;\n    var k: uint = 0u;\n    while k < 3u {\n        y = y + sq(x);\n        k += 1u;\n    }\n    return log(exp(y)) + tanh(0.0);\n}\ncompute {\n    atomic_add(s[0u], 0.5);\n    o[item] = f(float(item % 4u));\n}\n");
+    var fs: i64 = gpu_buffer(4, 1);
+    var fo: i64 = gpu_buffer(64, 1);
+    gpu_run(fa, 64, fs, fo, 0, 0);
+    var fw: i64 = gpu_compute("buffer w: float;\ncompute {\n    w[item] = float(item) + 100.0;\n}\n");
+    var fbig: i64 = gpu_buffer(256, 1);
+    gpu_set_buffer_range(fw, 0, fbig, 64, 64);
+    gpu_run_bound(fw, 64);
     // the three values, then a scale for each
     var show: i64 = gpu_instances(1, 4);
     gpu_buffer_copy(show, 0, v, 0, 1);
@@ -379,6 +389,35 @@ fn test_half_buffers(words: i64) -> i64 {
     return 0;
 }
 
+// a float added atomically by every run, functions of the shader's own
+// with a while, log, exp and tanh; a window of a buffer
+fn test_fn_atomic() -> i64 {
+    var cs: i64 = gpu_compute("buffer s: float;\nbuffer o: float;\nfn sq(x: float) -> float {\n    return x * x;\n}\nfn f(x: float) -> float {\n    var y: float = x;\n    var k: uint = 0u;\n    while k < 3u {\n        y = y + sq(x);\n        k += 1u;\n    }\n    return log(exp(y)) + tanh(0.0);\n}\ncompute {\n    atomic_add(s[0u], 0.5);\n    o[item] = f(float(item % 4u));\n}\n");
+    report(cs > 0, "a shader with functions of its own, while, log, exp, tanh and a float atomic_add compiles");
+    var sb: i64 = gpu_buffer(4, 1);
+    var ob: i64 = gpu_buffer(1000, 1);
+    gpu_run(cs, 1000, sb, ob, 0, 0);
+    gpu_buffer_read(sb, &back[0], 1);
+    report(back[0] == 500.0, "1000 runs each adding 0.5 to one float: 500");
+    gpu_buffer_read(ob, &back[0], 1000);
+    var ok: i64 = 1;
+    var i: i64 = 0;
+    while i < 1000 {
+        var x: f64 = (i % 4) as f64;
+        if fabs(back[i] - (x + 3.0 * x * x)) > 0.001 { ok = 0; }
+        i = i + 1;
+    }
+    report(ok, "the functions' values: x + 3 x^2 through a while, log(exp(y))");
+    var win: i64 = gpu_compute("buffer w: float;\ncompute {\n    w[item] = float(item) + 100.0;\n}\n");
+    var big: i64 = gpu_buffer(256, 1);
+    gpu_set_buffer_range(win, 0, big, 64, 64);
+    gpu_run_bound(win, 64);
+    gpu_buffer_read(big, &back[0], 256);
+    report(back[63] == 0.0 && back[64] == 100.0 && back[127] == 163.0 && back[128] == 0.0, "a window of a buffer: its float 64 is the shader's item 0, nothing outside it touched");
+    report(gpu_set_buffer_range(win, 0, big, 10, 64) == 0 && failed(), "a window not at a multiple of 64 floats is refused");
+    return 0;
+}
+
 fn main() -> i64 {
     say("GPU training test");
     if gpu_backend() == 3 { return web_part(); }
@@ -394,6 +433,7 @@ fn main() -> i64 {
     test_half();
     test_half_buffers(0);
     test_half_buffers(1);
+    test_fn_atomic();
     var dev: i64 = gpu_buffer(16, 1);
     report(gpu_instance_put(dev, 0, 1.0, 0.0, 0.0, 0.0) == 0 && failed(), "put on a buffer of the card's memory is refused");
     report(gpu_shader("in pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n") == 0 && failed(), "drawing is refused after gpu_open_compute");

@@ -39,6 +39,12 @@ ok    buffers of halves: two in each uint in WGSL, half and half4 in MSL
 ok    SPIR-V of halves in uints: no extension, the other half kept by OpAtomicOr
 ok    SPIR-V of 16-bit floats: SPV_KHR_16bit_storage, OpFConvert
 ok    refused: an item of a uint buffer
+ok    functions of the shader's own, while and break, a float atomic_add, log and tanh
+ok    SPIR-V: OpFunctionCall, OpAtomicCompareExchange, a loop
+ok    refused: its parameters and its own variables only
+ok    refused: no recursion
+ok    refused: ends with return
+ok    refused: break leaves
 ok    refused: 16 buffers at most
 ok    refused: not inside an if
 ok    refused: 1 to 256 runs

@@ -1239,6 +1239,40 @@ on every card, no extension needed. `gpu_buffer_write_half(ib, first, &w[0],
 n)` and `gpu_buffer_read_half` move n reals of an `[f32]` array as halves
 (rounded to the nearest), from half `first` (even) of a uint buffer.
 
+**Windows of a buffer.** One shader sees at most `gpu_max_buffer_bytes()`
+of a buffer (4 GB on most cards). `gpu_buffer` makes buffers of up to 2^32
+floats (16 GB, as the card allows), and `gpu_set_buffer_range(cs, k, ib,
+first, n)` gives the shader's buffer `k` the n floats of `ib` from float
+`first` on (a multiple of 64): the shader's item 0 is that float. A model
+larger than 4 GB is one buffer seen through several windows, or several
+buffers; copies, reads and writes reach the whole of it.
+
+**More of KSL for training.** `atomic_add(f[i], x)` on a float buffer adds
+x atomically (gradients summed by many runs) and gives the value before.
+`log`, `log2`, `exp2`, `tanh`, `tan`, `atan` and `ceil` join `exp` and the
+rest. A shader may define functions of its own before its parts, and loop
+with `while`:
+
+```
+fn gelu(x: float) -> float {
+    let t = tanh(0.79788 * (x + 0.044715 * x * x * x));
+    return 0.5 * x * (1.0 + t);
+}
+compute {
+    var k: uint = 0u;
+    while k < n {
+        if k > 8u { break; }
+        k += 1u;
+    }
+    out[item] = gelu(inp[item]);
+}
+```
+
+A function reads only its parameters and its own variables (no buffers,
+uniforms or textures), calls the functions defined before it, and ends
+with `return`. `break` leaves a `while` or a loop whose bounds are known
+when it runs (`for i in 0u..n`).
+
 **Without a window.** `gpu_open_compute()` opens the card for compute only:
 no frame is made, and a card that computes but does not draw (a server's)
 is taken. Drawing is refused after it; `gpu_close` and `gpu_open` draw
@@ -1370,7 +1404,8 @@ written out. A function outside it is named in
   with `i` counting up from a number 0 or more, `N` a number or a const,
   leaves out the bounds checks of `a[i]` in its body for arrays of `N`
   elements or more; and a loop of only `x[i] = expression;` statements
-  (elements at `i` of real arrays, reals, `+ - * /`) runs two elements at a
+  (elements at `i`, or at `base + i` with a `base` the loop does not
+  change, of real arrays, reals, `+ - * /`) runs two elements at a
   time, each computed in f64 as the one-at-a-time loop computes it (f32
   arrays widened and narrowed), the rest and any failing element one at a
   time as before.

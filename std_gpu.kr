@@ -70,6 +70,8 @@ kron_definitions
 //                                       floats on this card (else two a uint)
 //     gpu_set_buffer(cs, k, ib)         buffer k (0 .. 15) of a compute shader
 //     gpu_set_texture(cs, k, tex)       texture k (0 .. 3)
+//     gpu_set_buffer_range(cs, k, ib, first, n)
+//                                       a window of a buffer (past 4 GB)
 //     gpu_run_bound(cs, count)          count items on the buffers set
 //     gpu_dispatch(cs, gx, gy, gz)      a grid of workgroups (compute(16, 16))
 //     gpu_batch_begin()  gpu_batch_end()
@@ -209,6 +211,8 @@ var gpu_run_tex: [i64; 4]; // the textures of the compute run being made
 var gi_dev: i64;         // by buffer: 1 in the card's own memory (gpu_buffer)
 var gp_bind: [i64; 4096]; // by compute shader: its 16 buffers (gpu_set_buffer), 0 none
 var gp_btex: [i64; 1024]; // and its 4 textures (gpu_set_texture)
+var gp_boff: [i64; 4096]; // the window of each buffer the shader sees: first float,
+var gp_bn: [i64; 4096];   // and how many (0: the whole buffer) -- gpu_set_buffer_range
 var gpu_in_batch: i64;    // 1 between gpu_batch_begin and gpu_batch_end
 var gpu_batch_n: i64;     // the dispatches recorded in it
 var gpu_cs_only: i64;     // 1 when opened with gpu_open_compute: no drawing
@@ -2198,8 +2202,11 @@ fn vk_dispatch(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
     while k < nb {
         var b: i64 = gp_bind[prog * GPU_CS_BUFFERS + k] - 1;
         var q: i64 = infos + nw * 24;
+        var bn: i64 = gp_bn[prog * GPU_CS_BUFFERS + k];
+        if bn == 0 { bn = list_get(gi_cap, b) * list_get(gi_floats, b); }
         w64(q, 0, list_get(gi_buf, b));
-        w64(q, 16, list_get(gi_cap, b) * list_get(gi_floats, b) * 4);
+        w64(q, 8, gp_boff[prog * GPU_CS_BUFFERS + k] * 4);
+        w64(q, 16, bn * 4);
         var wr: i64 = writes + nw * 64;
         w32(wr, 0, 35);
         w64(wr, 16, r64(sets, 8));
@@ -3272,6 +3279,8 @@ fn gpu_compute(source: i64) -> i64 {
     var k: i64 = 0;
     while k < GPU_CS_BUFFERS {
         gp_bind[p * GPU_CS_BUFFERS + k] = 0;
+        gp_boff[p * GPU_CS_BUFFERS + k] = 0;
+        gp_bn[p * GPU_CS_BUFFERS + k] = 0;
         k = k + 1;
     }
     k = 0;
@@ -3319,6 +3328,30 @@ fn gpu_set_buffer(cs: i64, k: i64, ib: i64) -> i64 {
     }
     if gpu_ib(ib, 0) == 0 { return 0; }
     gp_bind[p * GPU_CS_BUFFERS + k] = ib;
+    gp_boff[p * GPU_CS_BUFFERS + k] = 0;
+    gp_bn[p * GPU_CS_BUFFERS + k] = 0;
+    return 1;
+}
+
+// buffer k of cs is n floats of ib from its float first on: a window of a
+// buffer larger than one shader may see (past 4 GB), or one of the parts
+// of a pool. first is a multiple of 64 (256 bytes, what every card aligns
+// to); the shader's item 0 is float first of the buffer.
+fn gpu_set_buffer_range(cs: i64, k: i64, ib: i64, first: i64, n: i64) -> i64 {
+    if gpu_set_buffer(cs, k, ib) == 0 { return 0; }
+    var p: i64 = gpu_cs(cs);
+    var b: i64 = ib - 1;
+    if first < 0 || n < 1 || first + n > list_get(gi_cap, b) * list_get(gi_floats, b) {
+        fail "the window is outside the buffer" hint "first + n up to its items times its floats an item";
+    }
+    if first % 64 != 0 {
+        fail "a window starts at a multiple of 64 floats" hint "256 bytes: what every card aligns a buffer's binding to";
+    }
+    if n % list_get(gi_floats, b) != 0 {
+        fail "a window holds whole items" hint "n a multiple of the buffer's floats an item";
+    }
+    gp_boff[p * GPU_CS_BUFFERS + k] = first;
+    gp_bn[p * GPU_CS_BUFFERS + k] = n;
     return 1;
 }
 
@@ -3363,6 +3396,8 @@ fn gpu_run_textures(cs: i64, count: i64, b0: i64, b1: i64, b2: i64, b3: i64, t0:
             }
             if gpu_ib(bufs[k], 0) == 0 { return 0; }
             gp_bind[p * GPU_CS_BUFFERS + k] = bufs[k];
+            gp_boff[p * GPU_CS_BUFFERS + k] = 0;
+            gp_bn[p * GPU_CS_BUFFERS + k] = 0;
         }
         k = k + 1;
     }
@@ -3438,13 +3473,15 @@ fn gpu_cs_ready(p: i64, count: i64) -> i64 {
         if want != 0 && list_get(gi_floats, b) != want {
             fail "a buffer's floats an item are not what the shader declares" hint "1 for a float or a uint, 2 a vec2, 4 a vec4";
         }
-        var bytes: i64 = list_get(gi_cap, b) * list_get(gi_floats, b) * 4;
+        var wn: i64 = gp_bn[p * GPU_CS_BUFFERS + k];
+        if wn == 0 { wn = list_get(gi_cap, b) * list_get(gi_floats, b); }
+        var bytes: i64 = wn * 4;
         if gpu_kind == 1 && bytes > vk_max_sbr {
             var m: text = "this card lets a shader see ";
             text_add_int(m, vk_max_sbr);
             text_add(m, " bytes of a buffer");
             say(m);
-            fail "a buffer is larger than the card lets a shader see" hint "the line above says how much; split it in more buffers";
+            fail "a buffer is larger than the card lets a shader see" hint "the line above says how much; gpu_set_buffer_range gives the shader a window of it";
         }
         // its items, for the shader: an index past the last is taken as
         // the last
@@ -3453,11 +3490,11 @@ fn gpu_cs_ready(p: i64, count: i64) -> i64 {
         text_add_int(lname, k);
         text_add(lname, "_");
         var lo: i64 = p * GPU_MAX_UNIFORM + shader_uniform_offset(sh, lname);
-        var items: i64 = list_get(gi_cap, b);
+        var items: i64 = wn / list_get(gi_floats, b);
         var halves: i64 = sh_item_halves(shader_buffer_type(sh, k));
         if halves > 0 {
             // a buffer of halves: two in each of its floats' words
-            items = list_get(gi_cap, b) * list_get(gi_floats, b) * 2 / halves;
+            items = wn * 2 / halves;
             if items == 0 {
                 fail "a buffer of half4s takes at least two floats' words" hint "make it of two floats or more";
             }
@@ -3569,10 +3606,10 @@ fn gpu_buf_make(max: i64, floats_per_instance: i64, dev: i64) -> i64 {
     }
     if gpu_outside_frame() == 0 { return 0; }
     var most: i64 = 268435456;
-    if dev == 1 { most = 1073741824; }
+    if dev == 1 { most = 4294967296; }
     if max < 1 || floats_per_instance < 1 || floats_per_instance > 64 || max * floats_per_instance > most {
         if dev == 1 {
-            fail "a buffer of this size cannot be made" hint "1 to 64 floats an item, 2^30 floats (4 GB) at most";
+            fail "a buffer of this size cannot be made" hint "1 to 64 floats an item, 2^32 floats (16 GB) at most";
         }
         fail "an instance buffer of this size cannot be made" hint "1 to 64 floats an instance, 2^28 floats (1 GB) at most; gpu_buffer for more";
     }
@@ -4418,14 +4455,18 @@ fn wg_compute_program(sh: i64) -> i64 {
 // a dispatch: the shader's buffers, its textures (white where none) and
 // the workgroups, in one block the page reads: 16 buffers, 4 textures, x y z
 fn wg_run(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
-    var ids: [i64; 24];
+    var ids: [i64; 56];
     var sh: i64 = list_get(gp_shader, prog);
     var nb: i64 = shader_buffers(sh);
     var k: i64 = 0;
     while k < GPU_CS_BUFFERS {
         ids[k] = 0;
+        ids[24 + k] = 0;
+        ids[40 + k] = 0;
         if k < nb {
             ids[k] = list_get(gi_buf, gp_bind[prog * GPU_CS_BUFFERS + k] - 1);
+            ids[24 + k] = gp_boff[prog * GPU_CS_BUFFERS + k] * 4;
+            ids[40 + k] = gp_bn[prog * GPU_CS_BUFFERS + k] * 4;
         }
         k = k + 1;
     }
@@ -4958,7 +4999,7 @@ fn mt_run(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
     var nb: i64 = shader_buffers(sh);
     var k: i64 = 0;
     while k < nb {
-        oc3(enc, "setBuffer:offset:atIndex:", list_get(gi_buf, gp_bind[prog * GPU_CS_BUFFERS + k] - 1), 0, k + 1);
+        oc3(enc, "setBuffer:offset:atIndex:", list_get(gi_buf, gp_bind[prog * GPU_CS_BUFFERS + k] - 1), gp_boff[prog * GPU_CS_BUFFERS + k] * 4, k + 1);
         k = k + 1;
     }
     k = 0;

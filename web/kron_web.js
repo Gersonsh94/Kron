@@ -842,8 +842,11 @@ class Kron {
     for (let i = 0; i < 16; i++) bufs.push(at(i));
     for (let i = 16; i < 20; i++) tex.push(at(i));
     const groups = [at(20), at(21), at(22)];
+    // each buffer's window: its first byte and its bytes (0: the whole)
+    const offs = [], sizes = [];
+    for (let i = 0; i < 16; i++) { offs.push(at(24 + i)); sizes.push(at(40 + i)); }
     const u = this.bytes(up, usize);
-    this.gpuSend({ kind: 'gpu-run', pipe, groups, u, bufs, tex }, IS_NODE ? [] : [u.buffer]);
+    this.gpuSend({ kind: 'gpu-run', pipe, groups, u, bufs, tex, offs, sizes }, IS_NODE ? [] : [u.buffer]);
     return 1;
   }
   gpuInstFree(id) {
@@ -1085,7 +1088,10 @@ class KronGPU {
     for (let k = 0; k < p.nbuf; k++) {
       const b = this.insts.get(m.bufs[k]);
       if (!b) { ub.destroy(); return; }
-      entries.push({ binding: k, resource: { buffer: b.buf } });
+      const res = { buffer: b.buf };
+      if (m.offs && m.offs[k]) res.offset = m.offs[k];
+      if (m.sizes && m.sizes[k]) res.size = m.sizes[k];
+      entries.push({ binding: k, resource: res });
     }
     const enc = this.benc || d.createCommandEncoder();
     const pass = enc.beginComputePass();
