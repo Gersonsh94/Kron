@@ -301,6 +301,7 @@ extern "vulkan-1.dll", "libvulkan.so.1", "libvulkan.so" {
     fn vkGetBufferMemoryRequirements(dev: i64, buf: i64, out: i64);
     fn vkBindBufferMemory(dev: i64, buf: i64, mem: i64, off: u64) -> i32;
     fn vkMapMemory(dev: i64, mem: i64, off: u64, size: u64, flags: u32, out: i64) -> i32;
+    fn vkInvalidateMappedMemoryRanges(dev: i64, count: u32, ranges: i64) -> i32;
     fn vkDestroyBuffer(dev: i64, buf: i64, alloc: i64);
     fn vkFreeMemory(dev: i64, mem: i64, alloc: i64);
     fn vkCreateRenderPass(dev: i64, info: i64, alloc: i64, out: i64) -> i32;
@@ -393,6 +394,12 @@ var vk_stage: i64;        // the buffer moves to and from the card's memory go t
 var vk_stage_mem: i64;
 var vk_stage_map: i64;
 var vk_stage_size: i64;
+var vk_rstage: i64;       // the one reads come back through: cached memory, read fast
+var vk_rstage_mem: i64;
+var vk_rstage_map: i64;
+var vk_rstage_size: i64;
+var vk_rstage_coherent: i64;
+var vk_got_flags: i64;    // the property flags of the memory vk_alloc_for took last
 var vk_has16: i64;        // 1 when the device keeps 16-bit floats in buffers (turned on)
 
 // a zeroed run of n bytes of vk_s, aligned to 8
@@ -482,8 +489,17 @@ fn vk_alloc_for(req: i64, want: i64) -> i64 {
     var size: i64 = r64(req, 0);
     var bits: i64 = r32(req, 16);
     var t: i64 = vk_memtype(bits, want);
+    if t == -1 && (want & 8) == 8 {
+        // cached memory that is not coherent: read after an invalidate
+        t = vk_memtype(bits, want & 10);
+    }
     if t == -1 {
         t = vk_memtype(bits, want & 6);
+    }
+    if t != -1 {
+        var mp: i64 = 0;
+        raw { mp = &vk_memprops[0]; }
+        vk_got_flags = r32(mp, 4 + t * 8);
     }
     if t == -1 {
         fail "no memory of the kind needed on the graphics card" hint "the driver offers no such memory";
@@ -618,6 +634,8 @@ fn vk_device(compute: i64) -> i64 {
     vk_cs_layout = 0;
     vk_stage = 0;
     vk_stage_size = 0;
+    vk_rstage = 0;
+    vk_rstage_size = 0;
     // the instance
     var app: i64 = vs(48);
     w32(app, 0, 0);
@@ -2253,6 +2271,31 @@ fn vk_stage_for(bytes: i64) -> i64 {
     return 1;
 }
 
+// the buffer reads from the card's memory come through: host-visible and
+// cached (HOST_CACHED), so the program reads it at memory speed -- the
+// write stage is write-combined memory, fast to fill and some forty times
+// slower to read. Not coherent on some cards: invalidated before a read.
+fn vk_rstage_for(bytes: i64) -> i64 {
+    if vk_rstage_size >= bytes { return 1; }
+    if vk_rstage != 0 {
+        raw {
+            vkDestroyBuffer(vk_dev, vk_rstage, 0);
+            vkFreeMemory(vk_dev, vk_rstage_mem, 0);
+        }
+    }
+    var size: i64 = bytes;
+    if size < 1048576 { size = 1048576; }
+    vk_sn = 0;
+    if vk_buffer(size, 1 | 2, 2 | 4 | 8) == 0 { return 0; }
+    vk_rstage = vk_out[2];
+    vk_rstage_mem = vk_out[3];
+    vk_rstage_coherent = (vk_got_flags >> 2) & 1;
+    vk_rstage_map = vk_map(vk_rstage_mem);
+    if vk_rstage_map == 0 { return 0; }
+    vk_rstage_size = size;
+    return 1;
+}
+
 // bytes of a buffer in the card's memory written from (way 0) or read into
 // (way 1) the program's memory at p, from byte off of the buffer; in
 // pieces of GPU_STAGE bytes, each to its end before the next
@@ -2261,20 +2304,29 @@ fn vk_stage_move(buf: i64, off: i64, p: i64, bytes: i64, way: i64) -> i64 {
     while done < bytes {
         var part: i64 = bytes - done;
         if part > GPU_STAGE { part = GPU_STAGE; }
-        if vk_stage_for(part) == 0 { return 0; }
         if way == 0 {
+            if vk_stage_for(part) == 0 { return 0; }
             raw { hp_copy(vk_stage_map, p + done, part); }
+        } else {
+            if vk_rstage_for(part) == 0 { return 0; }
         }
         if vk_once_begin() == 0 { return 0; }
         vk_sn = 0;
         if way == 0 {
             vk_copy_cmd(vk_stage, 0, buf, off + done, part);
         } else {
-            vk_copy_cmd(buf, off + done, vk_stage, 0, part);
+            vk_copy_cmd(buf, off + done, vk_rstage, 0, part);
         }
         if vk_once_end() == 0 { return 0; }
         if way == 1 {
-            raw { hp_copy(p + done, vk_stage_map, part); }
+            if vk_rstage_coherent == 0 {
+                var mr: i64 = vs(40);
+                w32(mr, 0, 6);          // VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE
+                w64(mr, 16, vk_rstage_mem);
+                w64(mr, 32, 0 - 1);     // VK_WHOLE_SIZE
+                raw { vk_res = vkInvalidateMappedMemoryRanges(vk_dev, 1, mr); }
+            }
+            raw { hp_copy(p + done, vk_rstage_map, part); }
         }
         done = done + part;
     }

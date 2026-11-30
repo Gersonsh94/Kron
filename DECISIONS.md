@@ -2168,3 +2168,18 @@ WebGPU); `gpu_xr` (60 frames on Monado's simulated headset with its null
 compositor: the focused state, both eyes drawn, the eyes a few cm apart, each
 projection leaning to its side; skipped where there is no runtime).
 
+## Reads from the card's memory through cached memory (30-11-2026, Gerson)
+
+- gpu_buffer_read of a buffer in the card's memory came back at about 100
+  MB/s (40 ms for 4 MB, against 1 ms to write): the staging buffer was
+  HOST_VISIBLE | HOST_COHERENT memory without HOST_CACHED, which on
+  discrete cards is write-combined -- fast to fill, slow to read.
+- Reads now go through a second staging buffer of their own, in
+  HOST_VISIBLE | HOST_COHERENT | HOST_CACHED memory; where the card has
+  cached memory only without coherence, HOST_VISIBLE | HOST_CACHED, and
+  the range is invalidated (vkInvalidateMappedMemoryRanges) before it is
+  read. Where it has no cached memory at all, the memory of before. Writes
+  keep the write-combined stage, which is what fills fastest.
+- vk_alloc_for remembers the flags of the memory it took (vk_got_flags),
+  so the stage knows whether it is coherent.
+
