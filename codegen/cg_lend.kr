@@ -117,6 +117,8 @@ fn ld_text_mask(t: ptr<Tok>) -> i64 {
     if ld_is(t, "text_starts") != 0 { return 3; }
     if ld_is(t, "text_ends") != 0 { return 3; }
     if ld_is(t, "text_to_int") != 0 { return 1; }
+    if ld_is(t, "text_to_int_or") != 0 { return 1; }
+    if ld_is(t, "text_to_real_or") != 0 { return 1; }
     if ld_is(t, "text_to_real") != 0 { return 1; }
     if ld_is(t, "text_is_int") != 0 { return 1; }
     if ld_is(t, "text_is_real") != 0 { return 1; }

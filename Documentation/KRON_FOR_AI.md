@@ -88,6 +88,11 @@ if failed() {
 }
 ```
 
+Until it is read by `failed()` or shown by `print_fail()`, the **first**
+failure is the one kept; later ones are counted and the last named after
+it. A text that may be no number: `text_to_int_or(x, otherwise)` never
+fails.
+
 The checks the compiler adds fail the same way: an index outside an array
 **returns from the function it happens in** at once, before the lines
 after it. So check `failed()` in the caller, not on the next line.

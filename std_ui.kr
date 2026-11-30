@@ -126,6 +126,9 @@ var ui_mx: i64;
 var ui_my: i64;
 var ui_down: i64;
 var ui_was_down: i64;
+var ui_press_seen: i64;              // a press this window's UI saw, not yet released
+var ui_held_out: i64;                // the button was down when the window came: not ours
+var ui_window: i64;                  // the window (win_opened) the state belongs to
 var ui_pressed: i64;
 var ui_released: i64;
 var ui_active: i64;                  // the control the press began on
@@ -313,18 +316,45 @@ fn ui_begin() -> i64 {
     }
     ui_mx = window_mouse_x();
     ui_my = window_mouse_y();
+    // a new window: nothing pressed in it yet. A button already down
+    // (the click that started the program, a press in the window before)
+    // is not a press here, nor is its release.
+    if ui_window != win_opened {
+        ui_window = win_opened;
+        ui_down = 0;
+        ui_active = 0;
+        ui_press_seen = 0;
+        ui_held_out = 0;
+        if window_mouse_down() && window_mouse_pressed() == 0 {
+            ui_held_out = 1;
+        }
+    }
     ui_was_down = ui_down;
     ui_down = window_mouse_down();
     // presses and releases as events, so a click shorter than a frame
     // still counts; and as edges, in case an event was missed
     ui_pressed = 0;
     ui_released = 0;
-    if window_mouse_pressed() > 0 { ui_pressed = 1; }
-    if window_mouse_released() > 0 { ui_released = 1; }
-    if ui_down {
-        if ui_was_down == 0 { ui_pressed = 1; }
+    if ui_held_out {
+        if ui_down == 0 && window_mouse_pressed() == 0 {
+            ui_held_out = 0;
+        }
+        ui_down = 0;
     } else {
-        if ui_was_down { ui_released = 1; }
+        if window_mouse_pressed() > 0 { ui_pressed = 1; }
+        if window_mouse_released() > 0 { ui_released = 1; }
+        if ui_down {
+            if ui_was_down == 0 { ui_pressed = 1; }
+        } else {
+            if ui_was_down { ui_released = 1; }
+        }
+    }
+    // a release counts only after a press this window's UI saw
+    if ui_pressed {
+        ui_press_seen = 1;
+    }
+    if ui_released && ui_press_seen == 0 {
+        ui_released = 0;
     }
     // a press on nothing takes the focus away from the boxes
     if ui_pressed {
@@ -389,6 +419,9 @@ fn ui_end() -> i64 {
     ui_draw_overlay();
     if ui_released {
         ui_active = 0;
+        if ui_down == 0 {
+            ui_press_seen = 0;
+        }
     }
     return 1;
 }

@@ -33,6 +33,9 @@ kron_definitions
 //   text_find(x, part)  text_find_after(x, part, i)  text_count(x, part)
 //   text_contains(x, part)  text_starts(x, part)  text_ends(x, part)
 //   text_to_int(x)  text_to_real(x)  text_is_int(x)  text_is_real(x)
+//   text_to_int_or(x, otherwise)  text_to_real_or(x, otherwise)
+//                                  the number, or otherwise when x is none;
+//                                  they never fail
 //   text_hash(x)
 // New texts from old ones
 //   text_part(x, i, n)  text_upper(x)  text_lower(x)  text_trim(x)
@@ -951,6 +954,30 @@ fn text_to_real(x: i64) -> f64 {
         heap_fail(e);
         return 0.0;
     }
+    return r;
+}
+
+// the number, or `otherwise` when x is no number ("", "12a", not a text):
+// these never fail, so nothing is left for failed() to find
+fn text_to_int_or(x: i64, otherwise: i64) -> i64 {
+    lock_take(HP_LOCK);
+    var v: i64 = tx_parse(x, 0);
+    if hp_err != 0 || tx_ok == 0 {
+        v = otherwise;
+    }
+    hp_err = 0;
+    return text_end(v);
+}
+
+fn text_to_real_or(x: i64, otherwise: f64) -> f64 {
+    lock_take(HP_LOCK);
+    tx_parse(x, 1);
+    var r: f64 = tx_real;
+    if hp_err != 0 || tx_ok == 0 {
+        r = otherwise;
+    }
+    hp_err = 0;
+    lock_give(HP_LOCK);
     return r;
 }
 

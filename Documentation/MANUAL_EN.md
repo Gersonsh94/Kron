@@ -311,6 +311,26 @@ hint: the index has to go from 0 to the array size minus one
   called from main (shop.kr:48)
 ```
 
+**The first failure is kept.** While a failure has been neither read by
+`failed()` nor shown by `print_fail()`, the ones that follow it -- a caller
+failing because what it called did -- do not replace it: they are counted,
+and the last one's message is kept, so the cause comes first:
+
+```
+fail: pool full
+hint: a bigger pool
+  at pool (train.kr:16)
+  called from add_row (train.kr:20)
+  called from main (train.kr:25)
+and 3 more after it, the last: add_row: b must be 1 x cols
+```
+
+Once read or shown, the next failure is the one kept.
+
+A number from a text that may be no number: `text_to_int_or(x, otherwise)`
+and `text_to_real_or(x, otherwise)` give `otherwise` for `""` or `"12a"`
+and never fail, so nothing is left for a later `failed()` to find.
+
 A failure inside the standard library names the library's line first and
 then the program's own calls, so it is clear which of them it was. The
 record costs nothing while nothing fails: the lines are a table the program
@@ -533,6 +553,7 @@ Every call takes the library's lock, so threads can share them.
 | `text_part(x, i, n)` `text_upper` `text_lower` `text_trim` `text_replace(x, old, new)` `text_repeat(x, n)` | new texts |
 | `text_split(x, sep)` `text_lines(x)` `text_join(list, sep)` `text_sort(list)` | with lists |
 | `text_to_int(x)` `text_to_real(x)` `text_is_int` `text_is_real` `text_from_int(n)` `text_from_real(x, d)` | numbers |
+| `text_to_int_or(x, otherwise)` `text_to_real_or(x, otherwise)` | a number, or `otherwise`; they never fail |
 | `say(x)` `text_print(x)` | output, with and without a line end |
 | `text_cstr(x)` `text_view(x)` `text_from_bytes(address, n)` | to and from byte buffers (`text_view` never fails: "" for a freed text) |
 

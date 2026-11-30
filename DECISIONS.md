@@ -2346,3 +2346,38 @@ through recursion, new texts passed to a reader, list_free_texts on
 text_split with a text held twice; ob_count shows nothing piled up; and
 a global, a list element and a text kept then returned are not freed);
 `gpu_train` (+2: the card's memory, a 256 MB buffer leaving no more free).
+
+# The first failure kept, numbers that never fail, presses in a new window (30-11-2026)
+
+- **The first failure is kept.** A thread's failure block (96 bytes: the
+  flag, the message, the hint, the trace) grows to 128: [112] counts the
+  failures raised while the flag is up and the failure not yet shown,
+  [120] keeps the last one's message. `__fail_raise` writes message, hint
+  and trace only when the flag is down or the failure was shown;
+  otherwise it counts. `print_fail` tells the count and the last message
+  after the trace ("and 3 more after it, the last: ...") and marks the
+  failure shown ([112] = -1), so a program that prints each failure and
+  goes on sees each in turn, as before; `failed()` clears the flag. The
+  latest message used to replace the cause: a pool that filled up showed
+  as the shape error its caller then raised. Windows: the pool is 256
+  blocks of 128 bytes; Linux and the targets made from it: `__fail_main`
+  is 128 bytes, and a thread's block already had the room (its stack
+  begins far above).
+- **text_to_int_or(x, otherwise), text_to_real_or(x, otherwise)**: the
+  parse of text_to_int, `otherwise` on any refusal (not a number, not a
+  text), the library's error cleared: they never fail. `text_to_int` still
+  fails, as asked of it.
+- **std_ui and a new window.** std_window counts the windows it opened
+  (`win_opened`) and clears the press and release counts at
+  `window_open`; std_ui starts afresh on a new window (nothing active,
+  nothing pressed) and takes a button already down then as not its own
+  until it is let go. A release counts only after a press the UI saw.
+  The selection without a click was reported on Windows and could not be
+  made to happen here (X11 on Xvfb, a press held before the window and let
+  go after it, then a click on a tab: the click alone selects, before and
+  after); these rules shut every way a release without its press could
+  reach ui_tabs, ui_button and the others.
+
+Tests: `test_failkeep` (two calls failing twice each, shown as the first
+with 3 more; shown and failed again; read and failed again; the _or
+functions; text_to_int("") still failing).

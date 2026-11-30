@@ -59,7 +59,7 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("__fail_tls: resq 1\n");
     emit_cstr("__fail_next: resq 1\n");
     emit_cstr("__fail_cs: resb 64\n");
-    emit_cstr("__fail_pool: resq 3072\n");
+    emit_cstr("__fail_pool: resq 4096\n");
     emit_cstr("__locks: resb 2048\n");
     emit_cstr("__sysinfo: resb 64\n");
     emit_cstr("__tickbuf: resq 1\n");
@@ -300,6 +300,8 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("__pf_fail: db 'fail: ', 0\n");
     emit_cstr("__pf_hint: db 'hint: ', 0\n");
     emit_cstr("__pf_nl: db 13, 10, 0\n");
+    emit_cstr("__pf_more: db 'and ', 0\n");
+    emit_cstr("__pf_last: db ' more after it, the last: ', 0\n");
     emit_cstr("__bounds_msg: db 'index out of range', 0\n");
     emit_cstr("__bounds_hint: db 'the index has to go from 0 to the array size minus one', 0\n");
     emit_cstr("__emptystr: db 0\n");
@@ -401,11 +403,15 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr(".pf_trace:\n");
     emit_cstr("    mov rcx, rbx\n");
     emit_cstr("    call __trace_print\n");
+    emit_cstr("    call __pf_later\n");
+    // shown: the next failure is the one kept now
+    emit_cstr("    mov qword [rbx+112], -1\n");
     emit_cstr(".pf_done:\n");
     emit_cstr("    mov rbx, [rbp-8]\n");
     emit_cstr("    mov rsp, rbp\n");
     emit_cstr("    pop rbp\n");
     emit_cstr("    ret\n");
+    cg_emit_pf_later();
     emit_cstr("__rt_init:\n");
     emit_cstr("    push rbp\n");
     emit_cstr("    mov rbp, rsp\n");
@@ -456,7 +462,7 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("    add rax, 1\n");
     emit_cstr("    mov [rel __fail_next], rax\n");
     emit_cstr(".fb_have:\n");
-    emit_cstr("    imul rbx, rbx, 96\n");
+    emit_cstr("    imul rbx, rbx, 128\n");
     emit_cstr("    lea rax, [rel __fail_pool]\n");
     emit_cstr("    add rbx, rax\n");
     emit_cstr("    lea rcx, [rel __fail_cs]\n");
@@ -486,13 +492,27 @@ fn cg_emit_hdr() -> i64 {
     emit_cstr("    mov rsp, rax\n");
     emit_cstr("    sub rsp, 32\n");
     emit_cstr("    call __fail_block\n");
+    // a failure not taken yet is the one kept: this one is counted, and
+    // its message kept as the last ([112], [120])
+    emit_cstr("    cmp qword [rax + 0], 0\n");
+    emit_cstr("    je .fr_first\n");
+    emit_cstr("    cmp qword [rax + 112], -1\n");
+    emit_cstr("    je .fr_first\n");
+    emit_cstr("    mov rdx, [rax+112]\n");
+    emit_cstr("    add rdx, 1\n");
+    emit_cstr("    mov [rax+112], rdx\n");
+    emit_cstr("    mov [rax+120], rbx\n");
+    emit_cstr("    jmp .fr_out\n");
+    emit_cstr(".fr_first:\n");
     emit_cstr("    mov qword [rax + 0], 1\n");
+    emit_cstr("    mov qword [rax + 112], 0\n");
     emit_cstr("    mov [rax+8], rbx\n");
     emit_cstr("    mov [rax+16], rsi\n");
     emit_cstr("    mov rbx, rax\n");
     emit_cstr("    mov r8, rdi\n");
     emit_cstr("    mov r9, rbp\n");
     emit_cstr("    call __fail_walk\n");
+    emit_cstr(".fr_out:\n");
     emit_cstr("    mov rbx, [rbp-8]\n");
     emit_cstr("    mov rsi, [rbp-16]\n");
     emit_cstr("    mov rdi, [rbp-24]\n");
@@ -1536,7 +1556,7 @@ fn cg_emit_hdrelf() -> i64 {
     emit_cstr("__mousey_v: resq 1\n");
     emit_cstr("__locks: resb 2048\n");
     emit_cstr("__tickbuf: resq 2\n");
-    emit_cstr("__fail_main: resq 12\n");
+    emit_cstr("__fail_main: resq 16\n");
     emit_cstr("__clo_lock: resq 1\n");
     emit_cstr("__clo_cur: resq 1\n");
     emit_cstr("__clo_end: resq 1\n");
@@ -1550,6 +1570,8 @@ fn cg_emit_hdrelf() -> i64 {
     emit_cstr("__pf_fail: db 'fail: ', 0\n");
     emit_cstr("__pf_hint: db 'hint: ', 0\n");
     emit_cstr("__pf_nl: db 10, 0\n");
+    emit_cstr("__pf_more: db 'and ', 0\n");
+    emit_cstr("__pf_last: db ' more after it, the last: ', 0\n");
     emit_cstr("__bounds_msg: db 'index out of range', 0\n");
     emit_cstr("__bounds_hint: db 'the index has to go from 0 to the array size minus one', 0\n");
     emit_cstr("__outname: db 'out.bmp', 0\n");
@@ -1872,9 +1894,13 @@ fn cg_emit_hdrelf() -> i64 {
     emit_cstr(".pf_trace:\n");
     emit_cstr("    mov rcx, rbx\n");
     emit_cstr("    call __trace_print\n");
+    emit_cstr("    call __pf_later\n");
+    // shown: the next failure is the one kept now
+    emit_cstr("    mov qword [rbx+112], -1\n");
     emit_cstr(".pf_done:\n");
     emit_cstr("    pop rbx\n");
     emit_cstr("    ret\n");
+    cg_emit_pf_later();
     emit_cstr("__rt_init:\n");
     emit_cstr("    ret\n");
     emit_cstr("__fail_block:\n");
@@ -1895,12 +1921,24 @@ fn cg_emit_hdrelf() -> i64 {
     emit_cstr("    push rbx\n");
     emit_cstr("    push r9\n");
     emit_cstr("    call __fail_block\n");
+    emit_cstr("    cmp qword [rax + 0], 0\n");
+    emit_cstr("    je .fr_first\n");
+    emit_cstr("    cmp qword [rax + 112], -1\n");
+    emit_cstr("    je .fr_first\n");
+    emit_cstr("    mov rdx, [rax+112]\n");
+    emit_cstr("    add rdx, 1\n");
+    emit_cstr("    mov [rax+112], rdx\n");
+    emit_cstr("    mov [rax+120], rcx\n");
+    emit_cstr("    jmp .fr_out\n");
+    emit_cstr(".fr_first:\n");
     emit_cstr("    mov qword [rax + 0], 1\n");
+    emit_cstr("    mov qword [rax + 112], 0\n");
     emit_cstr("    mov [rax+8], rcx\n");
     emit_cstr("    mov [rax+16], rdx\n");
     emit_cstr("    mov rbx, rax\n");
     emit_cstr("    mov r9, rbp\n");
     emit_cstr("    call __fail_walk\n");
+    emit_cstr(".fr_out:\n");
     emit_cstr("    pop r9\n");
     emit_cstr("    pop rbx\n");
     emit_cstr("    pop rbp\n");
@@ -3243,4 +3281,35 @@ fn cg_emit_hdrlib_elf() -> i64 {
     emit_cstr("    pop rbp\n");
     emit_cstr("    ret\n");
     return 0;
+}
+
+// __pf_later (rbx the failure's block): the failures raised while it was
+// not yet taken -- kept out of its place, counted, the last one's message
+// kept -- told after it. Its own stack frame, aligned for Windows' calls.
+fn cg_emit_pf_later() -> i64 {
+    emit_cstr("__pf_later:\n");
+    emit_cstr("    push rbp\n");
+    emit_cstr("    mov rbp, rsp\n");
+    emit_cstr("    and rsp, -16\n");
+    emit_cstr("    sub rsp, 32\n");
+    emit_cstr("    mov rax, [rbx+112]\n");
+    emit_cstr("    cmp rax, 0\n");
+    emit_cstr("    jle .pl_out\n");
+    emit_cstr("    lea rcx, [rel __pf_more]\n");
+    emit_cstr("    call __print_cstr\n");
+    emit_cstr("    mov rcx, [rbx+112]\n");
+    emit_cstr("    call __print_uint\n");
+    emit_cstr("    lea rcx, [rel __pf_last]\n");
+    emit_cstr("    call __print_cstr\n");
+    emit_cstr("    mov rcx, [rbx+120]\n");
+    emit_cstr("    test rcx, rcx\n");
+    emit_cstr("    jz .pl_nl\n");
+    emit_cstr("    call __print_cstr\n");
+    emit_cstr(".pl_nl:\n");
+    emit_cstr("    lea rcx, [rel __pf_nl]\n");
+    emit_cstr("    call __print_cstr\n");
+    emit_cstr(".pl_out:\n");
+    emit_cstr("    mov rsp, rbp\n");
+    emit_cstr("    pop rbp\n");
+    return emit_cstr("    ret\n");
 }

@@ -94,6 +94,7 @@ var win_cy0: i64;
 var win_cx1: i64;
 var win_cy1: i64;
 var win_open_now: i64;
+var win_opened: i64;                 // windows opened so far: std_ui starts afresh on a new one
 var win_mx: i64;
 var win_my: i64;
 var win_down: i64;
@@ -609,6 +610,8 @@ fn window_open(width: i64, height: i64, title: i64) -> i64 {
     win_chead = 0;
     win_ctail = 0;
     win_down = 0;
+    win_presses = 0;
+    win_releases = 0;
     window_clear(0);
     var ok: i64 = 0;
     if win_is_mac() {
@@ -625,6 +628,7 @@ fn window_open(width: i64, height: i64, title: i64) -> i64 {
         return 0;                          // the failure is still there to read
     }
     win_open_now = 1;
+    win_opened = win_opened + 1;
     return 1;
 }
 
@@ -2326,6 +2330,7 @@ fn app_open(width: i64, height: i64) -> i64 {
     window_clear(0);
     and_bw = 0;
     win_open_now = 1;
+    win_opened = win_opened + 1;
     return 1;
 }
 

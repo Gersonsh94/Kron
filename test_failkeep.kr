@@ -1,0 +1,44 @@
+kron_program
+kron_domain test_failkeep;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// The first failure is kept. While a failure is not yet taken (failed())
+// or shown (print_fail), the ones after it are counted and the last one's
+// message kept, and print_fail tells them after the first. Once taken or
+// shown, the next failure is the one kept. text_to_int_or and
+// text_to_real_or never fail.
+//
+// Expected output: tests/expected/test_failkeep.txt
+
+fn pool() -> i64 {
+    fail "pool full" hint "a bigger pool";
+}
+
+fn add_row() -> i64 {
+    pool();
+    fail "add_row: b must be 1 x cols" hint "a row of the matrix's width";
+}
+
+fn main() -> i64 {
+    add_row();
+    add_row();
+    print_fail();                       // pool full, and 3 more, the last add_row
+    add_row();
+    print_fail();                       // pool full again, and 1 more
+    print(failed());                    // 1
+    add_row();
+    print(failed());                    // 1: taken
+    print(failed());                    // 0
+    print(text_to_int_or("", 120));     // 120
+    print(text_to_int_or("42", 120));   // 42
+    print(text_to_int_or("4x", -1));    // -1
+    print(text_to_real_or("", 1.5));    // 1.500000
+    print(text_to_real_or("2.25", 1.5));
+    print(failed());                    // 0: nothing pending
+    text_to_int("");
+    print_fail();                       // not a number
+    print(failed());                    // 1
+    return 0;
+}
