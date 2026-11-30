@@ -9,6 +9,8 @@ kron_definitions
 // GPU test: what training a network on the card needs.
 //
 //   - gpu_open_compute: the card for compute only, no frame, no window
+//   - gpu_memory_total, gpu_memory_bytes: the card's memory, and what is
+//     free of it
 //   - a matrix product in tiles of 16 x 16: compute(16, 16), workgroup
 //     arrays, barrier(), a loop of bounds known when it runs, gid_x/gid_y,
 //     lid_x/lid_y, checked against the same sums made here
@@ -426,6 +428,16 @@ fn main() -> i64 {
         return 1;
     }
     report(1, "gpu_open_compute: the card, no frame");
+    var total: i64 = gpu_memory_total();
+    var free0: i64 = gpu_memory_bytes();
+    if gpu_backend() == 3 {
+        report(total == 0 && free0 == 0, "the card's memory: the web tells nothing, 0");
+    } else {
+        report(total > 0 && free0 > 0 && free0 <= total, "the card's memory: its size, and what is free within it");
+    }
+    var big: i64 = gpu_buffer(64000000, 1);
+    var free1: i64 = gpu_memory_bytes();
+    report(big > 0 && free1 <= free0, "a buffer of 256 MB: no more free than before");
     test_matmul();
     test_sixteen();
     test_batch();

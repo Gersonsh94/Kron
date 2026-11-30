@@ -71,6 +71,7 @@ test_slicef32
 test_loopfast
 test_garg
 test_fname
+test_textfree
 test_slice
 test_args
 test_thread

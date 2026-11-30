@@ -54,6 +54,9 @@ kron_definitions
 //   text_free(t)                   the text is gone; using it again fails
 //   text_drop(t)                   the same, and 0 is nothing: what the
 //                                  compiler calls for a text a local owned
+//   list_free_texts(l)             a list of texts and every text in it:
+//                                  what text_split, text_lines, file_lines
+//                                  and dir_list give
 //
 // A text is a handle (std_heap.kr). A position out of range, a freed text,
 // or a number where a text belongs fails with a cause and a hint, and the
@@ -673,6 +676,33 @@ fn text_drop(t: i64) -> i64 {
         return 0;
     }
     return text_free(t);
+}
+
+// a list and the texts it holds; 0 is nothing. A text held twice in it is
+// freed once (the second drop finds it gone and is quiet).
+fn list_free_texts(l: i64) -> i64 {
+    if l == 0 {
+        return 0;
+    }
+    var n: i64 = list_len(l);
+    var i: i64 = 0;
+    while i < n {
+        var t: i64 = list_get(l, i);
+        lock_take(HP_LOCK);
+        if ob_is(t) {
+            var k: i64 = ob_slot(t, OB_TEXT);
+            if k >= 0 {
+                var q: i64 = ob_get(t, OB_TEXT);
+                ob_drop(t);
+                hp_release(q);
+            }
+        }
+        hp_err = 0;
+        lock_give(HP_LOCK);
+        i = i + 1;
+    }
+    list_free(l);
+    return n;
 }
 
 fn text_from_int(n: i64) -> text {

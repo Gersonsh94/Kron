@@ -486,12 +486,25 @@ fn main() {
   functions only read; reading the bytes through `text_cstr` counts.
 - A text local that the function only reads, changes with `text_add` and
   its kin, or passes to functions that only read, owns the texts it is
-  given (a `"..."`, a joined text, a new text of std_text): each one is
-  freed when the local is written again -- a `var` in a loop each round --
-  and the last when the function returns. Written once with a `"..."` and
-  never changed, it is the `"..."` itself and no text is made. A local
-  whose text goes into a global, a field, a list, another name or the
-  result keeps it, and the program frees it with `text_free`.
+  given (a `"..."`, a joined text, a new text): each one is freed when the
+  local is written again -- a `var` in a loop each round -- and the last
+  when the function returns. Written once with a `"..."` and never
+  changed, it is the `"..."` itself and no text is made. A local whose
+  text goes into a global, a field, a list, another name or the result
+  keeps it, and the program frees it with `text_free`.
+- A new text is one nobody else holds: what std_text's makers give
+  (`text_from_int`, `text_upper`, ...), what `file_read_all`,
+  `file_read`, `file_read_line`, `env_get`, `os_cwd`, `os_run_output`,
+  `time_text` and `time_date_text` give, and what a function of the
+  program declared `-> text` gives when every one of its returns is a new
+  text: a join, a call of such a function, or a local every write of
+  which is one (or a `"..."`) and that is never kept or given to another
+  name. A function that returns a global, an element of a list, or a text
+  it also kept gives no new text, and nothing it gives is freed. A new
+  text passed straight to a function that only reads it
+  (`ui_text(x, y, text_from_real(v, 3))`) is freed when the call returns,
+  as a joined one is. `list_free_texts(l)` frees a list and every text in
+  it: what `text_split`, `text_lines`, `file_lines` and `dir_list` give.
 - `list<T>` and `map<T>` hold `i64`, `f64` or `text`. Declared without a
   value they start empty; `[a, b, c]` makes a list. `l[i]` and `m[key]` read
   and write; `for x in l { }` walks a list (`break` and `continue` work);
@@ -513,6 +526,7 @@ Every call takes the library's lock, so threads can share them.
 | Texts (`std_text.kr`) | |
 |---|---|
 | `text(x)` `text_new()` `text_free(t)` `text_drop(t)` | make and free (`text_drop`: 0 is nothing) |
+| `list_free_texts(l)` | a list of texts and the texts in it |
 | `text_add(t, x)` `text_add_int(t, n)` `text_add_real(t, x, decimals)` `text_add_char(t, code)` | add to a text |
 | `text_len(x)` `text_at(x, i)` `text_same(a, b)` `text_compare(a, b)` | read |
 | `text_find(x, part)` `text_find_after(x, part, i)` `text_count(x, part)` `text_contains` `text_starts` `text_ends` | search |
@@ -1000,7 +1014,7 @@ work the same way.
 | Module | What it has |
 |---|---|
 | `std_xr.kr` | a headset through OpenXR: `xr_open` `xr_start` `xr_frame` `xr_should_draw` `xr_eye_begin` `xr_eye_end` `xr_eye_view` `xr_eye_proj` `xr_frame_end` `xr_head` `xr_hand_pose` `xr_trigger` `xr_button` `xr_vibrate` `xr_close` |
-| `std_gpu.kr` | `gpu_open` `gpu_open_compute` `gpu_shader` `gpu_mesh` `gpu_mesh_lists` `gpu_cube` `gpu_plane` `gpu_sphere` `gpu_texture` `gpu_begin` `gpu_set_mat4/vec4/vec3/vec2/float` `gpu_draw` `gpu_draw_textures` `gpu_end` `gpu_pixel` `gpu_save_bmp` `gpu_close`; instances: `gpu_instances` `gpu_instance_put` `gpu_instance_list` `gpu_instance_get` `gpu_instances_free` `gpu_draw_instanced`; render targets: `gpu_target` `gpu_target_texture` `gpu_target_depth` `gpu_begin_target` `gpu_end_target`; G-buffers and light above 1: `gpu_target_ex` `gpu_target_texture_at` `gpu_hdr`; compute: `gpu_compute` `gpu_run` `gpu_run_textures` `gpu_set_buffer` `gpu_set_texture` `gpu_run_bound` `gpu_dispatch` `gpu_batch_begin` `gpu_batch_end`; buffers in the card's memory: `gpu_buffer` `gpu_buffer_write(_at)` `gpu_buffer_read(_at)` `gpu_buffer_write_slice` `gpu_buffer_read_slice` `gpu_buffer_write_half` `gpu_buffer_read_half` `gpu_buffer_copy` `gpu_buffer_free` `gpu_max_buffer_bytes`; drawn from what the card wrote: `gpu_draw_indirect` `gpu_draw_indirect_textures` `gpu_instance_put_uint` `gpu_instance_get_uint` `gpu_set_uint`; lines: `gpu_wire` `gpu_wire_mesh` `gpu_wire_mesh_lists` `gpu_line_mesh`; eight textures: `gpu_more_textures`; edited and streamed: `gpu_mesh_update` `gpu_mesh_update_list` `gpu_texture_update` `gpu_mesh_free` `gpu_texture_free` |
+| `std_gpu.kr` | `gpu_open` `gpu_open_compute` `gpu_shader` `gpu_mesh` `gpu_mesh_lists` `gpu_cube` `gpu_plane` `gpu_sphere` `gpu_texture` `gpu_begin` `gpu_set_mat4/vec4/vec3/vec2/float` `gpu_draw` `gpu_draw_textures` `gpu_end` `gpu_pixel` `gpu_save_bmp` `gpu_close`; instances: `gpu_instances` `gpu_instance_put` `gpu_instance_list` `gpu_instance_get` `gpu_instances_free` `gpu_draw_instanced`; render targets: `gpu_target` `gpu_target_texture` `gpu_target_depth` `gpu_begin_target` `gpu_end_target`; G-buffers and light above 1: `gpu_target_ex` `gpu_target_texture_at` `gpu_hdr`; compute: `gpu_compute` `gpu_run` `gpu_run_textures` `gpu_set_buffer` `gpu_set_texture` `gpu_run_bound` `gpu_dispatch` `gpu_batch_begin` `gpu_batch_end`; buffers in the card's memory: `gpu_buffer` `gpu_buffer_write(_at)` `gpu_buffer_read(_at)` `gpu_buffer_write_slice` `gpu_buffer_read_slice` `gpu_buffer_write_half` `gpu_buffer_read_half` `gpu_buffer_copy` `gpu_buffer_free` `gpu_max_buffer_bytes` `gpu_memory_bytes` `gpu_memory_total`; drawn from what the card wrote: `gpu_draw_indirect` `gpu_draw_indirect_textures` `gpu_instance_put_uint` `gpu_instance_get_uint` `gpu_set_uint`; lines: `gpu_wire` `gpu_wire_mesh` `gpu_wire_mesh_lists` `gpu_line_mesh`; eight textures: `gpu_more_textures`; edited and streamed: `gpu_mesh_update` `gpu_mesh_update_list` `gpu_texture_update` `gpu_mesh_free` `gpu_texture_free` |
 | `std_shader.kr` | KSL, the shader language, translated to SPIR-V, MSL and WGSL |
 | `std_math3d.kr` | `Vec2` `Vec3` `Vec4` `Quat` `Mat4` and their functions: `m4_perspective` `m4_look_at` `m4_trs` `q_slerp` ... |
 | `std_image.kr` | PNG, BMP and baseline JPEG; `image_from_bytes` |
@@ -1288,6 +1302,14 @@ when it runs (`for i in 0u..n`).
 no frame is made, and a card that computes but does not draw (a server's)
 is taken. Drawing is refused after it; `gpu_close` and `gpu_open` draw
 again.
+
+**The card's memory.** `gpu_memory_total()` is the size of the card's own
+memory (Vulkan: its largest DEVICE_LOCAL heap; Metal: the recommended
+working set) and `gpu_memory_bytes()` what this program can still take
+of it: the driver's budget less what is in use, other programs counted
+(VK_EXT_memory_budget, which every desktop driver has; without it the
+whole heap). A trainer sizes its pool from it, leaving some room:
+`gpu_memory_bytes() / 10 * 9`. The web tells nothing: both are 0.
 
 On the web the browser keeps the buffers: they are written, run and
 copied, and drawn, but not read back.

@@ -77,11 +77,14 @@ extern "kronc" {
     fn cgk_err_tok() -> i64;
     fn cgk_err_hint() -> i64;
     fn cgk_err_msg() -> i64;
+    fn cgk_err_end() -> i64;
 }
 
 // what mn_addr gives (main_cli.kr has 0..16)
 
 var md_hint: i64;                     // the hint of a codegen or lexer error
+var md_span: i64;                     // bytes of source the error is about, from
+                                      // its token (a whole operand); 0: the token's
 var md_dump_name: [u8; 528];          // '<input>.expanded'
 
 fn md_g8(a: i64) -> i64 {
@@ -433,6 +436,9 @@ fn md_sem_report(msg: i64) -> i64 {
     var k: i64 = sem_kind();
     if k != 5 && k != 11 {
         var len: i64 = sem_len();
+        if md_span != 0 {
+            len = md_span;
+        }
         var name: i64 = sem_name();
         if name != 0 && len != 0 {
             md_say("'");
@@ -441,7 +447,11 @@ fn md_sem_report(msg: i64) -> i64 {
         }
     }
     md_say("\r\n");
-    mi_print_error_line(sem_line(), sem_col(), sem_len());
+    if md_span != 0 {
+        mi_print_error_line(sem_line(), sem_col(), md_span);
+    } else {
+        mi_print_error_line(sem_line(), sem_col(), sem_len());
+    }
     k = sem_kind();
     // kinds 6 7 8 9 have a fixed hint of their own, 10 and 11 the one their
     // error brought; the closest-name one does not apply to them
@@ -470,6 +480,18 @@ fn md_sem_report(msg: i64) -> i64 {
     return 4;
 }
 
+// the bytes from token a to the end of token b, when b is on a's line and
+// after it; 0 otherwise (the token alone is shown)
+fn md_err_span(a: ptr<Tok>, b: ptr<Tok>) -> i64 {
+    if b == 0 || b == a {
+        return 0;
+    }
+    if b.line != a.line || b.value < a.value {
+        return 0;
+    }
+    return b.value + b.length - a.value;
+}
+
 // an error the code generator found: a type error (with its position when
 // it has one, and its hint), the thread rule, or its own trouble
 fn md_code_error() -> i64 {
@@ -480,6 +502,7 @@ fn md_code_error() -> i64 {
         md_hint = why;
         if tok != 0 {
             sem_set_error(tok, 10);
+            md_span = md_err_span(tok, cgk_err_end());
             md_say("\r\n");
             return md_sem_report(msg);
         }

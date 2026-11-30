@@ -31,6 +31,11 @@ kron_definitions
 //
 //     gpu_open(w, h)                    the card, drawing w x h
 //     gpu_name()                        which card, as a text
+//     gpu_memory_bytes()                the bytes of its own memory this
+//                                       program can still take (the
+//                                       driver's budget less what is in
+//                                       use); 0 when it cannot be known
+//     gpu_memory_total()                the size of that memory
 //     gpu_shader(source)                a shader program
 //     gpu_mesh(vertices, nverts, floats_per_vertex, indices, nindices)
 //                                       a mesh from an [f32] and a [u32]
@@ -289,6 +294,7 @@ extern "vulkan-1.dll", "libvulkan.so.1", "libvulkan.so" {
     fn vkGetPhysicalDeviceProperties(pd: i64, out: i64);
     fn vkGetPhysicalDeviceQueueFamilyProperties(pd: i64, count: i64, out: i64);
     fn vkGetPhysicalDeviceMemoryProperties(pd: i64, out: i64);
+    fn vkGetPhysicalDeviceMemoryProperties2(pd: i64, out: i64);
     fn vkCreateDevice(pd: i64, info: i64, alloc: i64, out: i64) -> i32;
     fn vkGetPhysicalDeviceFeatures(pd: i64, out: i64);
     fn vkGetPhysicalDeviceFeatures2(pd: i64, out: i64);
@@ -2427,6 +2433,7 @@ fn gpu_open_compute() -> i64 {
 fn gpu_name() -> text {
     return gpu_names;
 }
+
 
 fn gpu_cull(on: i64) -> i64 { gpu_cull_on = on; return on; }
 fn gpu_depth(on: i64) -> i64 { gpu_depth_on = on; return on; }
@@ -5027,4 +5034,102 @@ fn mt_run(prog: i64, gx: i64, gy: i64, gz: i64) -> i64 {
 
 fn mt_close() -> i64 {
     return 1;
+}
+
+// ================================================ the card's memory ===
+// The card's own memory (Vulkan: the largest DEVICE_LOCAL heap), what it
+// holds in all and what this program can still take. With
+// VK_EXT_memory_budget (every desktop driver has it) the driver's budget
+// for the program less what is in use, other programs counted; without
+// it, the heap's whole size (nothing tells what is in use). Metal: the recommended working
+// set less what is allocated. The web tells nothing: 0.
+var gpu_budget: [u8; 288];                 // VkPhysicalDeviceMemoryBudgetPropertiesEXT
+var gpu_memp2: [u8; 544];                  // VkPhysicalDeviceMemoryProperties2
+
+// the largest heap with DEVICE_LOCAL (bit 0) in vk_memprops, or -1
+fn vk_local_heap() -> i64 {
+    var p: i64 = 0;
+    raw { p = &vk_memprops[0]; }
+    var n: i64 = r32(p, 260);
+    var best: i64 = -1;
+    var size: i64 = 0;
+    var i: i64 = 0;
+    while i < n && i < 16 {
+        if (r32(p, 264 + i * 16 + 8) & 1) == 1 && r64(p, 264 + i * 16) > size {
+            size = r64(p, 264 + i * 16);
+            best = i;
+        }
+        i = i + 1;
+    }
+    return best;
+}
+
+fn gpu_memory_total() -> i64 {
+    if gpu_on == 0 { return 0; }
+    if gpu_kind == 1 {
+        var h: i64 = vk_local_heap();
+        if h < 0 { return 0; }
+        var p: i64 = 0;
+        raw { p = &vk_memprops[0]; }
+        return r64(p, 264 + h * 16);
+    }
+    if gpu_kind == 2 {
+        return oc0(mt_dev, "recommendedMaxWorkingSetSize");
+    }
+    return 0;
+}
+
+fn gpu_memory_bytes() -> i64 {
+    if gpu_on == 0 { return 0; }
+    if gpu_kind == 2 {
+        var most: i64 = oc0(mt_dev, "recommendedMaxWorkingSetSize");
+        var used: i64 = oc0(mt_dev, "currentAllocatedSize");
+        if used >= most { return 0; }
+        return most - used;
+    }
+    if gpu_kind != 1 { return 0; }
+    var h: i64 = vk_local_heap();
+    if h < 0 { return 0; }
+    var total: i64 = gpu_memory_total();
+    if vk_has_ext("VK_EXT_memory_budget") == 1 {
+        var b: i64 = 0;
+        var m: i64 = 0;
+        raw {
+            b = &gpu_budget[0];
+            m = &gpu_memp2[0];
+            hp_zero(b, 288);
+            hp_zero(m, 544);
+        }
+        w32(b, 0, 1000237000);             // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT
+        w32(m, 0, 1000059006);             // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2
+        w64(m, 8, b);
+        raw { vkGetPhysicalDeviceMemoryProperties2(vk_pd, m); }
+        var budget: i64 = r64(b, 16 + h * 8);
+        var usage: i64 = r64(b, 144 + h * 8);
+        if budget > 0 {
+            if usage >= budget { return 0; }
+            return budget - usage;
+        }
+    }
+    return total;
+}
+
+// 1 when the card has the device extension named
+var vk_ext_props: [u8; 133120];            // 512 VkExtensionProperties
+fn vk_has_ext(name: i64) -> i64 {
+    var cnt: [i64; 1];
+    cnt[0] = 512;
+    var props: i64 = 0;
+    raw {
+        props = &vk_ext_props[0];
+        vk_res = vkEnumerateDeviceExtensionProperties(vk_pd, 0, &cnt[0], props);
+    }
+    var n: i64 = cnt[0] & 4294967295;
+    if n > 512 { n = 512; }
+    var j: i64 = 0;
+    while j < n {
+        if vk_cstr_same(name, props + j * 260) == 1 { return 1; }
+        j = j + 1;
+    }
+    return 0;
 }

@@ -165,6 +165,30 @@ fn ld_text_fresh(t: ptr<Tok>) -> i64 {
     return 0;
 }
 
+// 1 for a function of std_file, std_os or std_time whose result is a new
+// text: they make it with the handles of std_heap, which the walk of
+// returns cannot follow (text_end(h))
+fn ld_lib_fresh(t: ptr<Tok>, file: i64) -> i64 {
+    if ld_file_is(file, "std_file.kr") != 0 {
+        if ld_is(t, "file_read_all") != 0 { return 1; }
+        if ld_is(t, "file_read") != 0 { return 1; }
+        if ld_is(t, "file_read_line") != 0 { return 1; }
+        return 0;
+    }
+    if ld_file_is(file, "std_os.kr") != 0 {
+        if ld_is(t, "env_get") != 0 { return 1; }
+        if ld_is(t, "os_run_output") != 0 { return 1; }
+        if ld_is(t, "os_cwd") != 0 { return 1; }
+        return 0;
+    }
+    if ld_file_is(file, "std_time.kr") != 0 {
+        if ld_is(t, "time_text") != 0 { return 1; }
+        if ld_is(t, "time_date_text") != 0 { return 1; }
+        return 0;
+    }
+    return 0;
+}
+
 // the key of a map is copied in: only read
 fn ld_map_mask(t: ptr<Tok>) -> i64 {
     if ld_is(t, "map_set") != 0 { return 2; }
@@ -210,6 +234,7 @@ fn ld_table(f: i64) -> i64 {
         cg_qs(&ld_mask, f, 0);
         return 1;
     }
+    cg_qs(&ld_fresh, f, ld_lib_fresh(t, file) * 2);
     return 0;
 }
 
@@ -277,6 +302,163 @@ fn ld_ensure() -> i64 {
             }
             f += 1;
         }
+    }
+    lf_ensure();
+    return 0;
+}
+
+// -------------------------------------------------------------------------
+// functions whose result is a new text
+// -------------------------------------------------------------------------
+// A function of the program declared '-> text' gives a new text, nobody
+// else's, when every return gives one: a join, a call of such a function
+// (std_text's makers, the table of ld_lib_fresh, or one found here), or a
+// local every write of which is one of those (or a "...", copied into a
+// text of its own) and that is never kept, given to another name or read
+// where the walk cannot see. What such a call gives can then be owned by
+// a local of the caller, freed after a call that only reads it, or joined
+// and freed. The answers start as yes and are lowered, pass after pass,
+// until a pass changes nothing (functions that call each other).
+// ld_fresh: 1 the table of std_text, 2 ld_lib_fresh, 3 found here.
+
+fn lf_ensure() -> i64 {
+    var f: i64 = 0;
+    var again: i64 = 1;
+    var rounds: i64 = 0;
+    if cg_find_func(cg_tok(CT_TEXT_DROP)) == -1 {
+        return 0;
+    }
+    while f < fn_count {
+        if cg_q(&ld_fixed, f) == 0 && cg_q(&ld_fresh, f) == 0 && cg_q(&fn_ret_vtag, f) == 1 && (cg_q(&fn_multi, f) & 7) == 0 {
+            cg_qs(&ld_fresh, f, 3);
+        }
+        f += 1;
+    }
+    while again != 0 && rounds < 64 {
+        again = 0;
+        f = 0;
+        while f < fn_count {
+            if cg_q(&ld_fresh, f) == 3 {
+                if lf_check(f) == 0 {
+                    cg_qs(&ld_fresh, f, 0);
+                    again = 1;
+                }
+            }
+            f += 1;
+        }
+        rounds += 1;
+    }
+    if again != 0 {
+        // not settled: none of those found here
+        f = 0;
+        while f < fn_count {
+            if cg_q(&ld_fresh, f) == 3 {
+                cg_qs(&ld_fresh, f, 0);
+            }
+            f += 1;
+        }
+    }
+    return 0;
+}
+
+// 1 when every return of function f gives a new text, with what is known
+// of the others
+fn lf_check(f: i64) -> i64 {
+    var i: i64 = 0;
+    var j: i64 = 0;
+    var b: i64 = 0;
+    var t: i64 = 0;
+    lf_on = 1;
+    lo_analyze(f);
+    lf_on = 0;
+    if lo_ok == 0 || lf_ok == 0 {
+        return 0;
+    }
+    while i < lf_nret {
+        t = cg_q(&lf_rets, i);
+        j = ld_local(t);
+        if j == -1 {
+            return 0;
+        }
+        b = cg_q(&lo_bitof, j);
+        if b == 0 || cg_q(&ld_lvtext, j) == 0 || cg_q(&lo_wfr, j) == 0 || (ld_keep & b) != 0 {
+            return 0;
+        }
+        if ld_param(t) != -1 || cg_find_global(t) != -1 || lo_all_read(t) == 0 {
+            return 0;
+        }
+        i += 1;
+    }
+    return 1;
+}
+
+// a value written to a text local, or returned: a new text?
+// (a "..." written to a text local is copied into one)
+fn lf_new(r: ptr<Ast>, lit: i64) -> i64 {
+    if r == 0 {
+        return lit;
+    }
+    if r.node_type == AST_STRING_LIT {
+        return lit;
+    }
+    if r.node_type == AST_BINOP {
+        if ld_concat(r) != 0 {
+            return 1;
+        }
+        return 0;
+    }
+    return lf_call_new(r);
+}
+
+// a call of a function whose result is a new text, as known so far
+fn lf_call_new(r: ptr<Ast>) -> i64 {
+    var g: i64 = 0;
+    if r.node_type != AST_CALL || r.owner_type == FNVAL_MARK || r.data == 0 {
+        return 0;
+    }
+    if ld_is_local(r.data) != 0 || ld_param(r.data) != -1 || cg_is_intrinsic(r.data) != 0 {
+        return 0;
+    }
+    g = cg_find_func(r.data);
+    if g == -1 {
+        return 0;
+    }
+    if cg_q(&ld_fresh, g) != 0 {
+        return 1;
+    }
+    return 0;
+}
+
+// a return, seen by the walk: what it gives
+fn lf_return(e: ptr<Ast>) -> i64 {
+    var r: ptr<Ast> = e.right;
+    if e.left != 0 || r == 0 {
+        lf_ok = 0;
+        return 0;
+    }
+    if r.node_type == AST_IDENTIFIER {
+        if lf_nret >= 64 {
+            lf_ok = 0;
+            return 0;
+        }
+        cg_qs(&lf_rets, lf_nret, r.data);
+        lf_nret += 1;
+        return 0;
+    }
+    if lf_new(r, 0) == 0 {
+        lf_ok = 0;
+    }
+    return 0;
+}
+
+// a write of a text local: one that is no new text marks it
+fn lf_write(t: i64, r: ptr<Ast>) -> i64 {
+    var j: i64 = ld_local(t);
+    if j == -1 {
+        return 0;
+    }
+    if lf_new(r, 1) == 0 {
+        cg_qs(&lo_wfr, j, 0);
     }
     return 0;
 }
@@ -495,6 +677,7 @@ fn ld_give(t: i64, m: i64, tx: i64) -> i64 {
         cg_qs(&lo_bitof, j, 0);
         cg_qs(&lo_nw, j, 0);
         cg_qs(&lo_wlit, j, 0);
+        cg_qs(&lo_wfr, j, 1);
         // following the text locals: a text local gets a bit of its own,
         // after the parameters'
         if ld_lmode != 0 && tx == 1 && ld_np + lo_nb < 62 {
@@ -779,6 +962,9 @@ fn ld_decl(d: ptr<Ast>) -> i64 {
     lo_markt(d.data);
     ld_give(d.data, m, tx);
     lo_note(d.data, r);
+    if lf_on != 0 {
+        lf_write(d.data, r);
+    }
     return 0;
 }
 
@@ -808,6 +994,9 @@ fn ld_assign(e: ptr<Ast>) -> i64 {
                 ld_give(l.data, m, -1);
                 if ld_lmode != 0 {
                     lo_note(l.data, e.right);
+                    if lf_on != 0 {
+                        lf_write(l.data, e.right);
+                    }
                 }
                 return 0;
             }
@@ -875,6 +1064,9 @@ fn ld_val(e: ptr<Ast>) -> i64 {
         return ld_assign(e);
     }
     if k == AST_RETURN {
+        if lf_on != 0 {
+            lf_return(e);
+        }
         ld_ret = ld_ret | ld_val(e.right);
         return ld_chain(e.left);
     }
@@ -1018,7 +1210,7 @@ fn ld_plan(c: ptr<Ast>, f: i64) -> i64 {
     ld_plan_fresh = 0;
     while a != 0 && j < 62 {
         x = a.left;
-        if cg_e_fresh(x) != 0 {
+        if cg_e_fresh(x) != 0 || lo_fresh_call(x) != 0 {
             any = 1;
         } else if x != 0 {
             if x.node_type == AST_STRING_LIT && (cg_param_vtag(c, j) & 15) == 1 {
@@ -1038,7 +1230,7 @@ fn ld_plan(c: ptr<Ast>, f: i64) -> i64 {
     while a != 0 && j < 62 {
         x = a.left;
         if (m & ld_bit(j)) != 0 {
-            if cg_e_fresh(x) != 0 {
+            if cg_e_fresh(x) != 0 || lo_fresh_call(x) != 0 {
                 if ld_can_free() != 0 {
                     ld_plan_fresh = ld_plan_fresh | ld_bit(j);
                 }
@@ -1243,6 +1435,7 @@ fn lo_analyze(f: i64) -> i64 {
     var t: i64 = 0;
     var rounds: i64 = 0;
     lo_n = 0;
+    lo_ok = 0;
     if cg_q(&ld_fixed, f) != 0 {
         return 0;
     }
@@ -1280,6 +1473,8 @@ fn lo_analyze(f: i64) -> i64 {
         ld_ret = 0;
         ld_raw = 0;
         ld_mut = 0;
+        lf_ok = 1;
+        lf_nret = 0;
         i = 0;
         while i < ld_np {
             cg_qs(&ld_nseen, i, 0);
@@ -1298,6 +1493,10 @@ fn lo_analyze(f: i64) -> i64 {
         }
     }
     ld_lmode = 0;
+    lo_ok = 1;
+    if lf_on != 0 {
+        return 0;                            // what it returns is all lf_check needs
+    }
     j = 0;
     while j < ld_nlv {
         b = cg_q(&lo_bitof, j);
@@ -1418,7 +1617,7 @@ fn lo_fresh_call(r: ptr<Ast>) -> i64 {
         }
         g = cg_find_func(r.data);
         if g != -1 {
-            if cg_q(&ld_fixed, g) != 0 && cg_q(&ld_fresh, g) != 0 {
+            if cg_q(&ld_fresh, g) != 0 {
                 return 1;
             }
         }

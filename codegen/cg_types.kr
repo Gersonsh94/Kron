@@ -397,7 +397,7 @@ fn cg_text_int_error(e: ptr<Ast>) -> i64 {
     if cg_err_msg != 0 {
         return 0;
     }
-    cg_err_tok = cg_first_tok(e);
+    cg_err_span(e);
     cg_err_msg = "an integer joined to a text with + ";
     cg_err_hint = "  hint: write text_from_int(n) for its digits; if it holds a text, declare it 'text' (var name: text = ...) or the function '-> text'\r\n";
     cg_had_error = 1;
@@ -410,7 +410,7 @@ fn cg_emit_print_tagged(v: ptr<Ast>, tag: i64) -> i64 {
     var k: i64 = tag & 15;
     if k == 1 {
         cg_emit(v);
-        if cg_e_fresh(v) != 0 && ld_can_free() != 0 {
+        if (cg_e_fresh(v) != 0 || lo_fresh_call(v) != 0) && ld_can_free() != 0 {
             // a joined text, shown and freed
             emit_cstr("    push rax\n    mov rcx, rax\n");
             cg_lib_call(cg_tok(CT_SAY));

@@ -226,6 +226,13 @@ it:
     `file_modified(path)` is when a file was last written (seconds, as
     `time_now()`); files dropped on the window: `window_dropped()`,
     `window_dropped_path(i)`.
+17. **Texts are freed by the compiler when a local owns them**: a text
+    local given a new text (std_text's makers, `file_read_all`, a join, or
+    a function `-> text` of the program whose every return is a new text)
+    frees it when written again and at the return; a new text passed
+    straight to a function that only reads it is freed after the call. Do
+    not `text_free` such a local yourself. A list of texts is freed with
+    `list_free_texts(l)`. `gpu_memory_bytes()` is the card's free memory.
 
 ## 8. The standard library
 

@@ -226,6 +226,7 @@ var fn_ret_unsig: [i64; 4096];
 var fn_multi: [i64; 4096];               // count | tags << 4 (12: a real)
 var cg_in_raw: i64;
 var cg_root: i64;
+var cg_err_end: i64;                     // the last token of the operand it is about, or 0
 var cg_err_tok: i64;                     // a type error found while emitting:
 var cg_err_msg: i64;                     // where, what, and a hint (or 0)
 var cg_err_hint: i64;
@@ -405,3 +406,9 @@ var lo_name: [i64; 64];                  // their names,
 var lo_own: [i64; 64];                   // the slot holding the text each owns (0: none),
 var lo_lit: [i64; 64];                   // 1: a "..." kept as it is
 var lo_nown: i64;                        // how many own one
+var lo_ok: i64;                          // lo_analyze walked the whole body
+var lo_wfr: [i64; 512];                  // per local: 1 while every write is a new text
+var lf_on: i64;                          // the walk checks what the function returns:
+var lf_ok: i64;                          // 0 once a return is not a new text,
+var lf_nret: i64;                        // and the locals returned
+var lf_rets: [i64; 64];

@@ -1,0 +1,140 @@
+kron_program
+kron_domain test_textfree;
+kron_imports
+acquire_domain "std_map.kr";
+acquire_domain "std_file.kr";
+acquire_domain "std_time.kr";
+kron_definitions
+
+// Texts freed whatever function made them. A text local given a new text
+// owns it and frees it at its next write and at the return -- a new text
+// of std_text, of std_file (file_read_all), or of a function of the
+// program whose every return is a new text. Such a text passed straight
+// to a function that only reads it is freed when the call returns. And
+// what is not new -- a global, an element of a list, a text kept before
+// it is returned -- is left alone.
+//
+// list_free_texts frees a list and the texts in it. Each loop runs 1500
+// rounds; ob_count, the handles ever in use at once, shows whether
+// anything piled up.
+//
+// Expected output: tests/expected/test_textfree.txt
+
+var g_name: text;
+var kept: list<text>;
+
+// a new text: built in a local and returned
+fn make(i: i64) -> text {
+    var t: text = text_new();
+    text_add(t, "n");
+    text_add(t, text_from_int(i));
+    return t;
+}
+
+// new through others: a join, a call of make, a choice of two
+fn wrap(i: i64) -> text {
+    return "<" + make(i) + ">";
+}
+
+fn pick(i: i64) -> text {
+    if i % 2 == 0 {
+        return make(i);
+    }
+    var s: text = "odd ";
+    text_add(s, text_from_int(i));
+    return s;
+}
+
+// calls itself: new all the way down
+fn deep(n: i64) -> text {
+    if n == 0 {
+        return text_from_int(0);
+    }
+    return deep(n - 1);
+}
+
+// not new: a global, an element, a text kept and then given
+fn name() -> text {
+    return g_name;
+}
+
+fn first() -> text {
+    return list_get(kept, 0);
+}
+
+fn keep_and_give(i: i64) -> text {
+    var t: text = text_from_int(i);
+    list_add(kept, t);
+    return t;
+}
+
+// only reads
+fn width(s: text) -> i64 {
+    return text_len(s);
+}
+
+fn main() -> i64 {
+    file_write_all("tests/tmp/textfree.txt", "some words in a file\n");
+    g_name = "global";
+    kept = list_new();
+    list_add(kept, "first");
+    var base: i64 = ob_count;
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < 1500 {
+        var a: text = file_read_all("tests/tmp/textfree.txt");
+        total = total + text_len(a);
+        i += 1;
+    }
+    print(total);                                  // 31500
+    print(ob_count - base < 8);                    // 1: std_file's texts freed
+    base = ob_count;
+    total = 0;
+    i = 0;
+    while i < 1500 {
+        var m: text = make(i);
+        var w: text = wrap(i);
+        var p: text = pick(i);
+        var d: text = deep(3);
+        total = total + text_len(m) + text_len(w) + text_len(p) + text_len(d);
+        i += 1;
+    }
+    print(total);
+    print(ob_count - base < 16);                   // 1: the program's own
+    base = ob_count;
+    total = 0;
+    i = 0;
+    while i < 1500 {
+        total = total + width(text_from_real(2.5, 3)) + width(make(i)) + width(time_text(0));
+        i += 1;
+    }
+    print(total);
+    print(ob_count - base < 8);                    // 1: lent to a reader, freed
+    base = ob_count;
+    total = 0;
+    i = 0;
+    while i < 1500 {
+        var parts: list<text> = text_split("a b c d", " ");
+        list_add(parts, list_get(parts, 0));       // one text held twice
+        total = total + list_free_texts(parts);
+        i += 1;
+    }
+    print(total);                                  // 7500
+    print(ob_count - base < 8);                    // 1: list_free_texts
+    base = ob_count;
+    i = 0;
+    while i < 200 {
+        var n: text = name();
+        var f: text = first();
+        var k: text = keep_and_give(i);
+        total = text_len(n) + text_len(f) + text_len(k);
+        i += 1;
+    }
+    say(name());                                   // global
+    say(first());                                  // first
+    print(list_len(kept));                         // 201
+    say(list_get(kept, 200));                      // 199
+    print("[" + make(7) + "]");                    // [n7]
+    file_delete("tests/tmp/textfree.txt");
+    return 0;
+}

@@ -338,6 +338,10 @@ fn cgk_err_tok() -> i64 {
     return cg_err_tok;
 }
 
+fn cgk_err_end() -> i64 {
+    return cg_err_end;
+}
+
 fn cgk_err_hint() -> i64 {
     return cg_err_hint;
 }

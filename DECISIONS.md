@@ -2298,3 +2298,51 @@ integers use `text_from_int`. Dropped files were tried on Xvfb with a
 python-xlib drag source (two files, a %-encoded name, a comment line, a
 host) and on Windows (wine) with an HDROP posted to the window.
 
+
+# Texts freed from any function, the card's memory, whole operands (30-11-2026)
+
+- **New texts from any function.** ld_fresh says which functions give a
+  text nobody else holds: 1 std_text's makers (the table, as before), 2
+  `file_read_all`, `file_read`, `file_read_line`, `env_get`, `os_cwd`,
+  `os_run_output`, `time_text`, `time_date_text` (a table of their own:
+  they make the text with std_heap's handles, `text_end(h)`, which the
+  walk cannot follow), 3 a function of the program found by the compiler
+  (`lf_ensure`). A function declared `-> text`, with one result, starts
+  as giving new texts; lo_analyze's walk is run on it with `lf_on`, and
+  every return must give one: a join, a call of a function so marked, or
+  a text local every write of which is a new text or a `"..."` (copied
+  into a text of its own), that the walk saw everywhere and that is never
+  kept or given to another name (`lo_wfr`, `ld_keep`). A return of a
+  parameter, a global, a list element, a number or a local kept anywhere
+  lowers the function, and the passes repeat until none changes (calls
+  that go round). What such a call gives is then what std_text's makers
+  gave before: an owning local frees it at its next write and at the
+  return, a `+` joins it and frees it (on the left it is the joined text
+  itself), print frees it, and a call that only reads the parameter it is
+  given to frees it when it returns (ld_plan). Before, only std_text's
+  makers counted: `var a: text = file_read_all(p)` in a loop leaked every
+  round.
+- **list_free_texts(l)** (std_text, not std_list: std_list cannot free a
+  text) frees each text and the list; a text held twice is freed once,
+  the second finding its handle gone, quietly. Returns how many items the
+  list had.
+- **gpu_memory_bytes(), gpu_memory_total()**: Vulkan's largest
+  DEVICE_LOCAL heap; free is VkPhysicalDeviceMemoryBudgetPropertiesEXT's
+  heapBudget less heapUsage through vkGetPhysicalDeviceMemoryProperties2
+  (the instance is Vulkan 1.1), only when the card lists
+  VK_EXT_memory_budget; without it the heap's size, since nothing else
+  tells what is in use. Metal: recommendedMaxWorkingSetSize, less
+  currentAllocatedSize. WebGPU has no such query: 0. Bytes, not floats.
+- **The whole operand under an error.** A type error at an expression is
+  shown from its first token (an element's array, a sign) to its last,
+  the brackets it opens closed and the ones around it kept: `'words /
+  1000'`, `'arr[i % 4]'`, `'(f(1) + 2) * 3'` (cg_err_span, cgk_err_end;
+  main_drv shows the bytes between). For `text + i64`, a real where an
+  integer goes, and a bit operator on a real.
+
+Tests: `test_textfree` (1500 rounds each of file_read_all into a local, a
+local given what functions of the program build, join, choose and give
+through recursion, new texts passed to a reader, list_free_texts on
+text_split with a text held twice; ob_count shows nothing piled up; and
+a global, a list element and a text kept then returned are not freed);
+`gpu_train` (+2: the card's memory, a 256 MB buffer leaving no more free).
