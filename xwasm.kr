@@ -1455,6 +1455,8 @@ fn xv_insn() -> i64 {
     if xl_streq(mn, "subpd") != 0 { return xv_packed(241); }
     if xl_streq(mn, "mulpd") != 0 { return xv_packed(242); }
     if xl_streq(mn, "divpd") != 0 { return xv_packed(243); }
+    if xl_streq(mn, "cvtps2pd") != 0 { return xv_cvtv(95); }       // f64x2.promote_low_f32x4
+    if xl_streq(mn, "cvtpd2ps") != 0 { return xv_cvtv(94); }       // f32x4.demote_f64x2_zero
     if xl_streq(mn, "addps") != 0 { return xv_packed(228); }
     if xl_streq(mn, "subps") != 0 { return xv_packed(229); }
     if xl_streq(mn, "mulps") != 0 { return xv_packed(230); }
@@ -2180,6 +2182,18 @@ fn xv_i_sqrtsd() -> i64 {
 }
 
 // packed: op = the SIMD op
+// a conversion of one xmm register's lanes into another
+fn xv_cvtv(op: i64) -> i64 {
+    var a: i64 = xv_op(0);
+    var b: i64 = xv_op(1);
+    if xv_kind(a) != K_XMM || xv_kind(b) != K_XMM {
+        return xv_badop();
+    }
+    xv_xget(b);
+    xv_simd(op);
+    return xv_xset(a);
+}
+
 fn xv_packed(op: i64) -> i64 {
     var a: i64 = xv_op(0);
     var b: i64 = xv_op(1);

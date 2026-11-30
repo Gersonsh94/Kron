@@ -35,6 +35,10 @@ ok    SPIR-V: OpControlBarrier, OpLoopMerge, a workgroup OpTypeArray
 ok    a compute shader of 16 buffers; an early return without a barrier
 ok    halves: pack_half2 and unpack_half2 in WGSL and MSL
 ok    refused: takes a vec2
+ok    buffers of halves: two in each uint in WGSL, half and half4 in MSL
+ok    SPIR-V of halves in uints: no extension, the other half kept by OpAtomicOr
+ok    SPIR-V of 16-bit floats: SPV_KHR_16bit_storage, OpFConvert
+ok    refused: an item of a uint buffer
 ok    refused: 16 buffers at most
 ok    refused: not inside an if
 ok    refused: 1 to 256 runs

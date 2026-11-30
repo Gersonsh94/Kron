@@ -43,7 +43,7 @@ set LIST=%LIST% test_unsigned test_rec test_bits test_cast test_aparam test_bool
 set LIST=%LIST% test_stream test_slit test_mat test_nest test_slitr test_manyp
 set LIST=%LIST% test_kwfield test_enum test_fail test_size test_ufield test_pcond
 set LIST=%LIST% test_simd test_load test_chain test_strlib test_bounds
-set LIST=%LIST% test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big test_slicef32
+set LIST=%LIST% test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big test_slicef32 test_loopfast
 set LIST=%LIST% test_slice test_args test_thread test_chan test_tfail test_net
 set LIST=%LIST% test_fneg test_longstr
 set LIST=%LIST% test_packed
@@ -67,7 +67,7 @@ echo.
 
 for %%T in (%LIST%) do call :macbuild %%T
 REM the GPU tests (Metal); gpu_bc is left out: compressed textures are Vulkan's
-for %%T in (gpu_basic gpu_target gpu_mip gpu_inst gpu_compute gpu_mrt gpu_indirect gpu_edit gpu_train) do call :gpubuild %%T
+for %%T in (gpu_basic gpu_target gpu_mip gpu_inst gpu_compute gpu_mrt gpu_indirect gpu_edit gpu_train gpu_xr) do call :gpubuild %%T
 
 echo.
 echo ============================================================

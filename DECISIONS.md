@@ -2089,3 +2089,82 @@ checked through the frame it draws). `test_ksl` (+11 checks),
 `test_arena_big`, `test_slicef32`, `test_fndup_bad`. All the GPU tests of
 before pass on lavapipe and in Chromium as they did. Metal is written and
 not run here: MACTESTS shows it.
+
+## Fast loops, halves, a headset (29-11-2026, Gerson)
+
+The second part of the training list (item 11, f16 in KSL) and XR.
+
+- **Bounds checks left out of counted loops** (codegen/cg_loop.kr).
+  `while i < N { ... i = i + 1; }` where the statement before sets i to a
+  number 0 or more, N is a number or a `const` (found by the word before
+  its name: the lexer's tokens are 24 bytes, in order), the body's last
+  statement is the increment and nothing else in it assigns i, declares
+  it again or takes its address (nor does anything in the function: an
+  address taken earlier could be written through by a call). Then a[i] in
+  the body, for an array of N elements or more, cannot be outside: its
+  check is not emitted. A tree of a kind the walk does not know makes it
+  answer "unsafe": the check stays.
+- **Two elements at a time.** A loop whose body is only `x[i] = e;`
+  statements (x an array of reals, f32 or f64, local, global or a
+  parameter; e made of elements at i of such arrays, real literals and
+  real variables, `+ - * /`) and the increment gets, before it, a loop of
+  pairs: SSE2 `addpd mulpd ...` on f64 lanes, an f32 array loaded as two
+  floats and widened (`cvtps2pd`), narrowed when stored (`cvtpd2ps`). Each
+  element is computed by the same f64 operations as one at a time and
+  rounded the same way, so the results are the same to the bit (an f32
+  loop done in f32 lanes would not be: Kron computes reals in f64). The
+  pairs run while i + 2 <= n and i + 1 is inside every array of a known
+  length (an unsigned compare: a negative i stops them); then the loop as
+  written does the rest, including the element whose check fails, at the
+  same element. Registers: xmm0 .. xmm5 (the code generator's scratch;
+  xmm6 .. xmm15 hold real locals), a tree of depth 6 at most; the reals
+  of the loop are made pairs once, on the stack, before it. kasm, xarm
+  (karm: `fcvtl`, `fcvtn`, the `.2s` arrangement) and xwasm
+  (`f64x2.promote_low_f32x4`, `f32x4.demote_f64x2_zero`) learned the two
+  conversions. f32 axpy on a million elements: 371 ms -> 91 ms for 100
+  passes; f64: 205 -> 114; a dot product (checks left out only): 228 ->
+  185. Not done: reductions (a sum in pairs is added in another order:
+  another result), loops over i + k.
+- **Halves in KSL buffers.** `buffer w: half;` / `half4`: read as a float
+  (a vec4), written from one. SPIR-V keeps them as 16-bit floats when std_gpu
+  turned on VkPhysicalDevice16BitStorageFeatures.storageBuffer16BitAccess
+  (asked through vkGetPhysicalDeviceFeatures2, StorageUniformBufferBlock16
+  and SPV_KHR_16bit_storage in the module); MSL as `half`; WGSL and cards
+  without it two in each uint (unpack2x16float on read; on write the
+  word's other half kept with atomicAnd / atomicOr, as two runs may write
+  the two halves of one word; a half4 is two words of its own). The
+  shader is the same everywhere; `gpu_half_words_on(1)` forces the words
+  (the test compares both). Arithmetic in f16 (shaderFloat16, `enable
+  f16`) is not used: what it would save on the card is little next to the
+  memory, and many cards and browsers lack it.
+- **XR: std_xr.kr, OpenXR.** Kron is its own OpenXR loader: it finds the
+  active runtime (XR_RUNTIME_JSON; Windows: HKLM\SOFTWARE\Khronos\
+  OpenXR\1 ActiveRuntime; Linux: active_runtime.json under
+  XDG_CONFIG_HOME, ~/.config, /etc/xdg), reads its library_path (relative
+  to the JSON; through a link, by its bare name for the system to find),
+  loads it, negotiates (xrNegotiateLoaderRuntimeInterface) and calls every
+  function through xrGetInstanceProcAddr with c_call. No openxr_loader
+  library in the repository or on the machine. XR_KHR_vulkan_enable:
+  std_gpu makes its Vulkan instance and device with the extensions the
+  runtime names (those the card lacks left out: Monado asks for fd
+  semaphores lavapipe does not have), on the physical device the runtime
+  gives (gpu_xr_pick, a fn value set by std_xr). Each eye is a std_gpu
+  render target (its colour image now also TRANSFER_SRC) blitted into the
+  swapchain image (B8G8R8A8 or R8G8B8A8 UNORM first, sRGB last), left as
+  a colour attachment. One projection layer of both eyes; the session
+  begun and ended as the runtime's events ask. Controllers: one action set
+  (grip pose, select, menu, trigger, squeeze, haptic) suggested for the
+  simple controller, Oculus Touch and Valve Index.
+- **Not done: WebXR.** std_gpu draws with WebGPU on the web, and WebXR
+  with WebGPU (XRGPUBinding) is behind a flag in Chrome only; a page that
+  works nowhere cannot be tested. xr_open says so on the web, and on macOS
+  (no OpenXR runtime; Metal there).
+
+Tests: `test_loopfast` (the same sums with and without the shapes, f32 and
+f64, local and global, a failure past an array's end at the same element,
+on Windows, Linux, ARM64 and the web); `test_ksl` (+4: halves);
+`gpu_train` (+2: halves as 16-bit floats and as words, lavapipe and
+WebGPU); `gpu_xr` (60 frames on Monado's simulated headset with its null
+compositor: the focused state, both eyes drawn, the eyes a few cm apart, each
+projection leaning to its side; skipped where there is no runtime).
+

@@ -76,7 +76,7 @@ set RUNLIST=%RUNLIST% test_cache test_rawtypes
 set RUNLIST=%RUNLIST% test_compound test_switch
 REM  --- language fundamentals ---
 set RUNLIST=%RUNLIST% test_sparam test_unsigned test_rec test_bits test_cast
-set RUNLIST=%RUNLIST% test_aparam test_bool test_stream test_slit test_mat test_nest test_slitr test_manyp test_kwfield test_enum test_fail test_size test_ufield test_pcond test_simd test_load test_chain test_strlib test_bounds test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big test_slice test_slicef32 test_thread test_chan test_tfail test_net test_args test_fneg test_dllcall test_longstr
+set RUNLIST=%RUNLIST% test_aparam test_bool test_stream test_slit test_mat test_nest test_slitr test_manyp test_kwfield test_enum test_fail test_size test_ufield test_pcond test_simd test_load test_chain test_strlib test_bounds test_bounds2 test_break test_bounds3 test_raw test_arena_lib test_arena_big test_slice test_slicef32 test_loopfast test_thread test_chan test_tfail test_net test_args test_fneg test_dllcall test_longstr
 set RUNLIST=%RUNLIST% test_packed
 set RUNLIST=%RUNLIST% test_structarray
 set RUNLIST=%RUNLIST% test_ogg test_vorbis test_opus test_castdecl

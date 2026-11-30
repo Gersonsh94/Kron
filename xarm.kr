@@ -1484,6 +1484,8 @@ fn xl_insn() -> i64 {
     if xl_streq(mn, "subpd") != 0 { return xl_fpacked("fsub", "    %s %V.2d, %V.2d, %V.2d\n"); }
     if xl_streq(mn, "mulpd") != 0 { return xl_fpacked("fmul", "    %s %V.2d, %V.2d, %V.2d\n"); }
     if xl_streq(mn, "divpd") != 0 { return xl_fpacked("fdiv", "    %s %V.2d, %V.2d, %V.2d\n"); }
+    if xl_streq(mn, "cvtps2pd") != 0 { return xl_fcvtv("    fcvtl %V.2d, %V.2s\n"); }
+    if xl_streq(mn, "cvtpd2ps") != 0 { return xl_fcvtv("    fcvtn %V.2s, %V.2d\n"); }
     if xl_streq(mn, "addps") != 0 { return xl_fpacked("fadd", "    %s %V.4s, %V.4s, %V.4s\n"); }
     if xl_streq(mn, "subps") != 0 { return xl_fpacked("fsub", "    %s %V.4s, %V.4s, %V.4s\n"); }
     if xl_streq(mn, "mulps") != 0 { return xl_fpacked("fmul", "    %s %V.4s, %V.4s, %V.4s\n"); }
@@ -2203,6 +2205,16 @@ fn xl_fscalar(op: i64, one: i64) -> i64 {
 }
 
 // packed and bitwise, on whole registers
+// cvtps2pd / cvtpd2ps between two xmm registers: the low two lanes
+fn xl_fcvtv(f: i64) -> i64 {
+    var a: i64 = xl_o1;
+    var b: i64 = xl_o2;
+    if xl_kind(a) != K_XMM || xl_kind(b) != K_XMM {
+        return xl_bad();
+    }
+    return xl_f2(f, xl_xmm(a), xl_xmm(b));
+}
+
 fn xl_fpacked(op: i64, f: i64) -> i64 {
     var a: i64 = xl_o1;
     var b: i64 = xl_o2;

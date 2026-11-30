@@ -607,6 +607,21 @@ fn kq_f3(scalar: i64, vector: i64) -> i64 {
     return 0;
 }
 
+// fcvtl vD.2d, vN.2s / fcvtn vD.2s, vN.2d
+fn kq_fcvtv(base: i64, dcls: i64, scls: i64) -> i64 {
+    if kc_need(2) == 0 {
+        return kc_bad();
+    }
+    if kc_opreg(0) != dcls {
+        return kc_bad();
+    }
+    var rd: i64 = kc_rnum();
+    if kc_opreg(1) != scls {
+        return kc_bad();
+    }
+    return kc_rrr(base, rd, kc_rnum(), 0);
+}
+
 // one source: fsqrt / fneg / fabs Fd, Fn
 fn kq_f2(base: i64) -> i64 {
     if kc_need(2) == 0 {

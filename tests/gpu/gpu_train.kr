@@ -229,8 +229,9 @@ fn test_big() -> i64 {
 
 // the web: the browser keeps the buffers, so the results are drawn: a
 // square whose colour is v[0] / 20100, keep[0] / 5050 and the product's
-// c[5][9] over what it is here, white when all three are right (checked
-// on the frame the page drew)
+// c[5][9] over what it is here, and whose alpha is what a shader of halves
+// gave over 6.75: white and opaque when all four are right (checked on the
+// frame the page drew)
 fn web_part() -> i64 {
     if gpu_open(16, 16) == 0 {
         say("  FAIL  the GPU did not open (the reason follows)");
@@ -275,12 +276,28 @@ fn web_part() -> i64 {
         k = k + 1;
     }
     gpu_batch_end();
+    // halves, two in each uint on the web: o = h * 2 + 0.5 + q.w; o[0] is
+    // checked as the fourth value (h[0] = 1.0, q[0].w = 0.25: 6.75)
+    var hs: i64 = gpu_compute("buffer h: half;\nbuffer q: half4;\nbuffer o: float;\ncompute {\n    h[item] = h[item] * 2.0 + 0.5;\n    q[item] = q[item] + vec4(1.0, 2.0, 3.0, 4.0);\n    o[item] = h[item] + q[item].w;\n}\n");
+    var hb: i64 = gpu_buffer(8, 1);
+    var qb: i64 = gpu_buffer(32, 1);
+    var ob: i64 = gpu_buffer(16, 1);
+    i = 0;
+    while i < 64 {
+        back[i] = 1.0;
+        mc[i] = 0.25;
+        i = i + 1;
+    }
+    gpu_buffer_write_half(hb, 0, &back[0], 16);
+    gpu_buffer_write_half(qb, 0, &mc[0], 64);
+    gpu_run(hs, 16, hb, qb, ob, 0);
     // the three values, then a scale for each
     var show: i64 = gpu_instances(1, 4);
     gpu_buffer_copy(show, 0, v, 0, 1);
     gpu_buffer_copy(show, 1, keep, 0, 1);
     gpu_buffer_copy(show, 2, bc, 5 * N + 9, 1);
-    var sq_src: text = "uniform { want: vec4; }\nin pos: vec3;\ninstance val: vec4;\nvar vc: vec4;\nvertex {\n    vc = vec4(val.x / want.x, val.y / want.y, val.z / want.z, 1.0);\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vc;\n}\n";
+    gpu_buffer_copy(show, 3, ob, 0, 1);
+    var sq_src: text = "uniform { want: vec4; }\nin pos: vec3;\ninstance val: vec4;\nvar vc: vec4;\nvertex {\n    vc = vec4(val.x / want.x, val.y / want.y, val.z / want.z, val.w / want.w);\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vc;\n}\n";
     var prog: i64 = gpu_shader(sq_src);
     var vl: i64 = list_new();
     var ix: i64 = list_new();
@@ -291,7 +308,7 @@ fn web_part() -> i64 {
     list_add(ix, 0); list_add(ix, 1); list_add(ix, 2);
     list_add(ix, 0); list_add(ix, 2); list_add(ix, 3);
     var sq: i64 = gpu_mesh_lists(vl, 3, ix);
-    gpu_set_vec4(prog, "want", v4(20100.0, 5050.0, acc[0], 1.0));
+    gpu_set_vec4(prog, "want", v4(20100.0, 5050.0, acc[0], 6.75));
     gpu_begin(color4(0, 0, 0, 255));
     gpu_draw_instanced(prog, sq, 0, show, 1);
     gpu_end();
@@ -324,6 +341,44 @@ fn test_half() -> i64 {
     return 0;
 }
 
+// buffers of halves in KSL: read as floats and vec4s, written back; as
+// 16-bit floats where the card keeps them, and two in each uint
+fn test_half_buffers(words: i64) -> i64 {
+    gpu_half_words_on(words);
+    var cs: i64 = gpu_compute("buffer h: half;\nbuffer q: half4;\nbuffer o: float;\ncompute {\n    h[item] = h[item] * 2.0 + 0.5;\n    q[item] = q[item] + vec4(1.0, 2.0, 3.0, 4.0);\n    o[item] = h[item] + q[item].w;\n}\n");
+    gpu_half_words_on(0);
+    var hb: i64 = gpu_buffer(500, 1);        // 1000 halves
+    var qb: i64 = gpu_buffer(2000, 1);       // 1000 half4s
+    var ob: i64 = gpu_buffer(1000, 1);
+    var i: i64 = 0;
+    while i < 1000 {
+        mc[i] = (i % 64) as f64 * 0.5;
+        i = i + 1;
+    }
+    gpu_buffer_write_half(hb, 0, &mc[0], 1000);
+    i = 0;
+    while i < 4000 {
+        back[i] = 0.25;
+        i = i + 1;
+    }
+    gpu_buffer_write_half(qb, 0, &back[0], 4000);
+    gpu_run(cs, 1000, hb, qb, ob, 0);
+    gpu_buffer_read(ob, &back[0], 1000);
+    var ok: i64 = 1;
+    i = 0;
+    while i < 1000 {
+        if back[i] != mc[i] * 2.0 + 0.5 + 4.25 { ok = 0; }
+        i = i + 1;
+    }
+    gpu_buffer_read_half(qb, 0, &back[0], 8);
+    var w: text = "halves in buffers, as 16-bit floats: read, written, read again";
+    if words == 1 || gpu_half_native() == 0 {
+        w = "halves in buffers, two in each uint: read, written, read again";
+    }
+    report(ok == 1 && back[4] == 1.25 && back[7] == 4.25, w);
+    return 0;
+}
+
 fn main() -> i64 {
     say("GPU training test");
     if gpu_backend() == 3 { return web_part(); }
@@ -337,6 +392,8 @@ fn main() -> i64 {
     test_batch();
     test_big();
     test_half();
+    test_half_buffers(0);
+    test_half_buffers(1);
     var dev: i64 = gpu_buffer(16, 1);
     report(gpu_instance_put(dev, 0, 1.0, 0.0, 0.0, 0.0) == 0 && failed(), "put on a buffer of the card's memory is refused");
     report(gpu_shader("in pos: vec3;\nvertex {\n    position = vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0);\n}\n") == 0 && failed(), "drawing is refused after gpu_open_compute");

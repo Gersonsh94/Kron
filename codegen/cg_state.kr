@@ -268,6 +268,16 @@ var gs_count: i64;
 var gs_toks: [i64; 4096];
 var gs_shared: [i64; 4096];
 var cg_cur_fn: i64;
+// cg_loop.kr: loops made faster
+var lp_nsafe: i64;                       // loops whose counter cannot pass their bound
+var lp_safe_tok: [i64; 8];               // their counters
+var lp_safe_n: [i64; 8];                 // and bounds
+var lp_bound: i64;                       // lp_shape1's answer
+var lp_nvec: i64;                        // loops given a loop of pairs
+var lp_sk: i64;                          // the reals of a loop of pairs, counted as met
+var cg_lp_off: i64;                      // 1: neither (a test of the slow path)
+var cg_lp_fn: i64;                       // the body of the function being generated
+var cg_prev_stmt: i64;                   // the statement before the one emitted now, in its block
 var fn_gtok: [i64; 4096];                // first access to a non-shared global
 var fn_root: [i64; 4096];                // passed to thread_start
 var fn_addr: [i64; 4096];                // its address is taken

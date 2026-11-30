@@ -242,7 +242,10 @@ fn cg_emit_index_value(n: ptr<Ast>) -> i64 {
     }
     i = cg_index_len(n.data);
     if cg_u32(i) != 0 {
-        cg_emit_bounds(i);
+        // inside a counted loop that cannot pass the array's end: no check
+        if cg_lp_index_safe(n, cg_u32(i)) == 0 {
+            cg_emit_bounds(i);
+        }
     }
     return 0;
 }

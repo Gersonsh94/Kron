@@ -80,7 +80,10 @@ kron_definitions
 // for. barrier() is never inside an if: every run of the workgroup has to
 // reach it; a shader with one does not skip the runs past item_count by
 // itself (it checks item < item_count where it writes). pack_half2(v) and
-// unpack_half2(u) keep two 16-bit floats in a uint.
+// unpack_half2(u) keep two 16-bit floats in a uint. buffer w: half; (or
+// half4) is a buffer of 16-bit floats, read and written as floats (vec4s):
+// 16-bit floats in the SPIR-V where the card has 16-bit storage and MSL's
+// half, two in each uint in WGSL and on older cards (shader_half_native).
 //
 //     uniform {                      // values the program sets per draw
 //         mvp: mat4;
@@ -152,6 +155,8 @@ const SH_VEC4: i64 = 4;
 const SH_MAT4: i64 = 5;
 const SH_BOOL: i64 = 6;
 const SH_UINT: i64 = 11;           // a 32-bit unsigned integer (11: SPIR-V's uint key)
+const SH_HALF: i64 = 14;           // a buffer of 16-bit floats, read and written as floats
+const SH_HALF4: i64 = 15;          // and of four of them an item, as vec4s
 
 // node kinds
 const NK_NUM: i64 = 1;
@@ -239,6 +244,8 @@ var wg_len: i64;
 var sh_barrier: i64;   // 1 when the compute part has a barrier();
 var sh_if_depth: i64;  // while checking: inside how many ifs
 var sh_loop_depth: i64; // and how many real loops
+var sh_half_spv: i64;  // 1: SPIR-V keeps half buffers as 16-bit floats (the card has
+                       // 16-bit storage, set by std_gpu); 0: two in each uint
 // scopes of the part being checked
 var sc_name: i64;
 var sc_decl: i64;
@@ -839,6 +846,8 @@ fn sh_align(t: i64) -> i64 {
 }
 
 fn sh_size(t: i64) -> i64 {
+    if t == SH_HALF { return 2; }
+    if t == SH_HALF4 { return 8; }
     if t == SH_VEC2 { return 8; }
     if t == SH_VEC3 || t == SH_VEC4 { return 16; }
     if t == SH_MAT4 { return 64; }
@@ -906,9 +915,18 @@ fn sh_program() -> i64 {
             shk_next();
             list_add(bf_name, shk_name());
             shk_expect(":");
-            var bt: i64 = sh_parse_type();
-            if bt != SH_FLOAT && bt != SH_VEC2 && bt != SH_VEC4 && bt != SH_UINT && !sh_bad() {
-                sh_fail("a buffer holds floats, vec2s, vec4s or uints");
+            var bt: i64 = 0;
+            if shk_is("half") || shk_is("f16") {
+                bt = SH_HALF;
+                shk_next();
+            } else if shk_is("half4") {
+                bt = SH_HALF4;
+                shk_next();
+            } else {
+                bt = sh_parse_type();
+            }
+            if bt != SH_FLOAT && bt != SH_VEC2 && bt != SH_VEC4 && bt != SH_UINT && bt != SH_HALF && bt != SH_HALF4 && !sh_bad() {
+                sh_fail("a buffer holds floats, vec2s, vec4s, uints, halves or half4s");
             }
             list_add(bf_type, bt);
             list_add(bf_atomic, 0);
@@ -1623,8 +1641,21 @@ fn sh_check_index(nd: i64) -> i64 {
         return sh_fail_at(nd, "an item's number is a float or a uint: name[index]");
     }
     list_set(nidx, nd, b);
-    list_set(nty, nd, list_get(bf_type, b));
+    var bty: i64 = list_get(bf_type, b);
+    // a half is read and written as a float, a half4 as a vec4
+    if bty == SH_HALF { bty = SH_FLOAT; }
+    if bty == SH_HALF4 { bty = SH_VEC4; }
+    list_set(nty, nd, bty);
     return 1;
+}
+
+// the item of a buffer of halves: 1 half, 2 half4, 0 other
+fn sh_half_kind(e: i64) -> i64 {
+    if list_get(nk, e) != NK_INDEX || list_get(nres, e) == RS_WG { return 0; }
+    var bt: i64 = list_get(bf_type, list_get(nidx, e));
+    if bt == SH_HALF { return 1; }
+    if bt == SH_HALF4 { return 2; }
+    return 0;
 }
 
 fn sh_check_stmt(s: i64) -> i64 {
@@ -1827,6 +1858,86 @@ fn tb_item(e: i64) -> i64 {
     return 0;
 }
 
+// the clamped number of a buffer's item: min(u32(e), u.len<k>_ - 1u)
+fn tb_item_index(e: i64) -> i64 {
+    if sh_msl == 1 {
+        text_add(sh_out, "min(uint(");
+    } else {
+        text_add(sh_out, "min(u32(");
+    }
+    tb_expr(list_get(na, e));
+    text_add(sh_out, "), u.len");
+    text_add_int(sh_out, list_get(nidx, e));
+    text_add(sh_out, "_ - 1u)");
+    return 0;
+}
+
+// an item of a buffer of halves, read: MSL keeps halves (device half*);
+// WGSL two in each uint, through the functions kh_get<k>_
+fn tb_half_get(e: i64) -> i64 {
+    var hk: i64 = sh_half_kind(e);
+    if sh_msl == 1 {
+        if hk == 1 { text_add(sh_out, "float("); } else { text_add(sh_out, "float4("); }
+        text_add(sh_out, list_get(ntx, e));
+        text_add(sh_out, "_b[");
+        tb_item_index(e);
+        text_add(sh_out, "])");
+        return 0;
+    }
+    text_add(sh_out, "kh_get");
+    text_add_int(sh_out, list_get(nidx, e));
+    text_add(sh_out, "_(");
+    tb_item_index(e);
+    text_add(sh_out, ")");
+    return 0;
+}
+
+// and written (a statement)
+fn tb_half_set(e: i64, v: i64) -> i64 {
+    var hk: i64 = sh_half_kind(e);
+    if sh_msl == 1 {
+        text_add(sh_out, list_get(ntx, e));
+        text_add(sh_out, "_b[");
+        tb_item_index(e);
+        if hk == 1 { text_add(sh_out, "] = half("); } else { text_add(sh_out, "] = half4("); }
+        tb_expr(v);
+        text_add(sh_out, ");\n");
+        return 0;
+    }
+    text_add(sh_out, "kh_set");
+    text_add_int(sh_out, list_get(nidx, e));
+    text_add(sh_out, "_(");
+    tb_item_index(e);
+    text_add(sh_out, ", ");
+    tb_expr(v);
+    text_add(sh_out, ");\n");
+    return 0;
+}
+
+// WGSL: the functions that read and write buffer k of halves, kept two in
+// each uint (atomic for half: the run writing one half leaves the other's
+// alone); a half4 is two uints
+fn tb_half_fns(k: i64) -> i64 {
+    var n: text = list_get(bf_name, k);
+    if list_get(bf_type, k) == SH_HALF {
+        text_add(sh_out, "fn kh_get"); text_add_int(sh_out, k);
+        text_add(sh_out, "_(i: u32) -> f32 {\n    return unpack2x16float(atomicLoad(&"); text_add(sh_out, n);
+        text_add(sh_out, "_b[i >> 1u]))[i & 1u];\n}\nfn kh_set"); text_add_int(sh_out, k);
+        text_add(sh_out, "_(i: u32, v: f32) {\n    let s = (i & 1u) * 16u;\n    atomicAnd(&"); text_add(sh_out, n);
+        text_add(sh_out, "_b[i >> 1u], ~(65535u << s));\n    atomicOr(&"); text_add(sh_out, n);
+        text_add(sh_out, "_b[i >> 1u], (pack2x16float(vec2<f32>(v, 0.0)) & 65535u) << s);\n}\n");
+        return 0;
+    }
+    text_add(sh_out, "fn kh_get"); text_add_int(sh_out, k);
+    text_add(sh_out, "_(i: u32) -> vec4<f32> {\n    return vec4<f32>(unpack2x16float("); text_add(sh_out, n);
+    text_add(sh_out, "_b[2u * i]), unpack2x16float("); text_add(sh_out, n);
+    text_add(sh_out, "_b[2u * i + 1u]));\n}\nfn kh_set"); text_add_int(sh_out, k);
+    text_add(sh_out, "_(i: u32, v: vec4<f32>) {\n    "); text_add(sh_out, n);
+    text_add(sh_out, "_b[2u * i] = pack2x16float(v.xy);\n    "); text_add(sh_out, n);
+    text_add(sh_out, "_b[2u * i + 1u] = pack2x16float(v.zw);\n}\n");
+    return 0;
+}
+
 fn tb_expr(e: i64) -> i64 {
     var k: i64 = list_get(nk, e);
     if k == NK_NUM {
@@ -1890,6 +2001,10 @@ fn tb_expr(e: i64) -> i64 {
         text_add(sh_out, "(!");
         tb_expr(list_get(na, e));
         text_add(sh_out, ")");
+        return 0;
+    }
+    if k == NK_INDEX && sh_half_kind(e) != 0 {
+        tb_half_get(e);
         return 0;
     }
     if k == NK_INDEX {
@@ -2150,6 +2265,10 @@ fn tb_stmt(s: i64) -> i64 {
     }
     if k == NK_SET {
         var tg: i64 = list_get(nb, s);
+        if sh_half_kind(tg) != 0 {
+            tb_half_set(tg, list_get(na, s));
+            return 0;
+        }
         if list_get(nk, tg) == NK_INDEX && list_get(nres, tg) != RS_WG && list_get(bf_atomic, list_get(nidx, tg)) == 1 {
             // an item of an atomic buffer is written atomically
             if sh_msl == 1 {
@@ -2355,12 +2474,21 @@ fn sh_gen_wgsl_cs() -> text {
         text_add(sh_out, ") var<storage, read_write> ");
         text_add(sh_out, list_get(bf_name, i));
         text_add(sh_out, "_b: array<");
-        if list_get(bf_atomic, i) == 1 {
+        if list_get(bf_atomic, i) == 1 || list_get(bf_type, i) == SH_HALF {
             text_add(sh_out, "atomic<u32>");
+        } else if list_get(bf_type, i) == SH_HALF4 {
+            text_add(sh_out, "u32");
         } else {
             text_add(sh_out, tb_type(list_get(bf_type, i)));
         }
         text_add(sh_out, ">;\n");
+        i = i + 1;
+    }
+    i = 0;
+    while i < list_len(bf_name) {
+        if list_get(bf_type, i) == SH_HALF || list_get(bf_type, i) == SH_HALF4 {
+            tb_half_fns(i);
+        }
         i = i + 1;
     }
     sh_wgsl_textures(2);
@@ -2411,6 +2539,10 @@ fn sh_gen_msl_cs() -> text {
         text_add(sh_out, ", device ");
         if list_get(bf_atomic, i) == 1 {
             text_add(sh_out, "atomic_uint");
+        } else if list_get(bf_type, i) == SH_HALF {
+            text_add(sh_out, "half");
+        } else if list_get(bf_type, i) == SH_HALF4 {
+            text_add(sh_out, "half4");
         } else {
             text_add(sh_out, tb_type(list_get(bf_type, i)));
         }
@@ -2775,6 +2907,13 @@ fn sv_type(t: i64) -> i64 {
         var it2: i64 = sv_type(7);
         id = sv_id();
         sv_i3(sv_types, 23, id, it2, 2);        // ivec2
+    } else if t == SH_HALF {
+        id = sv_id();
+        sv_i2(sv_types, 22, id, 16);            // a 16-bit float (storage only)
+    } else if t == SH_HALF4 {
+        var h1: i64 = sv_type(SH_HALF);
+        id = sv_id();
+        sv_i3(sv_types, 23, id, h1, 4);
     } else if t > 40 && t < 60 {
         // a buffer's items: a run-time array of type t - 40
         var et: i64 = sv_type(t - 40);
@@ -2926,7 +3065,19 @@ fn sv_index_ptr(e: i64) -> i64 {
         sv_i4(sv_body, 65, sv_ptr(4, t), wac, list_get(sv_wg, wk), ui);
         return wac;
     }
-    // past the last item: the last (len<k>_ - 1, set by gpu_run)
+    ui = sv_item_clamp(e, ui);
+    var ac: i64 = sv_id();
+    sv_op(sv_body, 65, 6);
+    list_add(sv_body, sv_ptr(2, t));
+    list_add(sv_body, ac);
+    list_add(sv_body, list_get(sv_buf, list_get(nidx, e)));
+    list_add(sv_body, sv_iconst(0));
+    list_add(sv_body, ui);
+    return ac;
+}
+
+// a buffer item's number ui past the last: the last (len<k>_ - 1, set by gpu_run)
+fn sv_item_clamp(e: i64, ui: i64) -> i64 {
     var bk: i64 = list_get(nidx, e);
     var ln: text = "len";
     text_add_int(ln, bk);
@@ -2938,15 +3089,135 @@ fn sv_index_ptr(e: i64) -> i64 {
     var margs: i64 = list_new();
     list_add(margs, ui);
     list_add(margs, last);
-    ui = sv_ext(SH_UINT, 38, margs);               // UMin
+    return sv_ext(SH_UINT, 38, margs);             // UMin
+}
+
+// the number of an item of a buffer, as a uint, clamped
+fn sv_item_uint(e: i64) -> i64 {
+    var ix: i64 = list_get(na, e);
+    var ui: i64 = sv_expr(ix);
+    if list_get(nty, ix) == SH_FLOAT {
+        var fi: i64 = ui;
+        ui = sv_id();
+        sv_i3(sv_body, 109, sv_type(11), ui, fi);  // OpConvertFToU
+    }
+    return sv_item_clamp(e, ui);
+}
+
+// a pointer into buffer k's member at word (or element) w, of type et
+fn sv_buf_at(k: i64, w: i64, et: i64) -> i64 {
     var ac: i64 = sv_id();
     sv_op(sv_body, 65, 6);
-    list_add(sv_body, sv_ptr(2, t));
+    list_add(sv_body, sv_ptr(2, et));
     list_add(sv_body, ac);
-    list_add(sv_body, list_get(sv_buf, list_get(nidx, e)));
+    list_add(sv_body, list_get(sv_buf, k));
     list_add(sv_body, sv_iconst(0));
-    list_add(sv_body, ui);
+    list_add(sv_body, w);
     return ac;
+}
+
+// an item of a buffer of halves, read as a float or a vec4
+fn sv_half_get(e: i64) -> i64 {
+    var k: i64 = list_get(nidx, e);
+    var hk: i64 = sh_half_kind(e);
+    var i: i64 = sv_item_uint(e);
+    if sh_half_spv == 1 {
+        var st: i64 = SH_HALF;
+        var vt: i64 = SH_FLOAT;
+        if hk == 2 { st = SH_HALF4; vt = SH_VEC4; }
+        var h: i64 = sv_load(st, sv_buf_at(k, i, st));
+        var f: i64 = sv_id();
+        sv_i3(sv_body, 115, sv_type(vt), f, h);       // OpFConvert
+        return f;
+    }
+    if hk == 1 {
+        var w: i64 = sv_load(SH_UINT, sv_buf_at(k, sv_bin(194, SH_UINT, i, sv_uconst(1)), SH_UINT));
+        var a1: i64 = list_new();
+        list_add(a1, w);
+        var v2: i64 = sv_ext(SH_VEC2, 62, a1);        // UnpackHalf2x16
+        var r: i64 = sv_id();
+        sv_i4(sv_body, 77, sv_type(SH_FLOAT), r, v2, sv_bin(199, SH_UINT, i, sv_uconst(1)));
+        return r;
+    }
+    var i2: i64 = sv_bin(132, SH_UINT, i, sv_uconst(2));
+    var w0: i64 = sv_load(SH_UINT, sv_buf_at(k, i2, SH_UINT));
+    var w1: i64 = sv_load(SH_UINT, sv_buf_at(k, sv_bin(128, SH_UINT, i2, sv_uconst(1)), SH_UINT));
+    var b0: i64 = list_new();
+    list_add(b0, w0);
+    var lo: i64 = sv_ext(SH_VEC2, 62, b0);
+    var b1: i64 = list_new();
+    list_add(b1, w1);
+    var hi: i64 = sv_ext(SH_VEC2, 62, b1);
+    var r4: i64 = sv_id();
+    sv_i4(sv_body, 80, sv_type(SH_VEC4), r4, lo, hi);    // OpCompositeConstruct
+    return r4;
+}
+
+// and written: the value's id v
+fn sv_half_set(e: i64, v: i64) -> i64 {
+    var k: i64 = list_get(nidx, e);
+    var hk: i64 = sh_half_kind(e);
+    var i: i64 = sv_item_uint(e);
+    if sh_half_spv == 1 {
+        var st: i64 = SH_HALF;
+        if hk == 2 { st = SH_HALF4; }
+        var h: i64 = sv_id();
+        sv_i3(sv_body, 115, sv_type(st), h, v);
+        sv_i2(sv_body, 62, sv_buf_at(k, i, st), h);
+        return 0;
+    }
+    if hk == 1 {
+        // the other half of the word may be another run's: atomically
+        var p: i64 = sv_buf_at(k, sv_bin(194, SH_UINT, i, sv_uconst(1)), SH_UINT);
+        var sh: i64 = sv_bin(132, SH_UINT, sv_bin(199, SH_UINT, i, sv_uconst(1)), sv_uconst(16));
+        var keep: i64 = sv_id();
+        sv_i3(sv_body, 200, sv_type(SH_UINT), keep, sv_bin(196, SH_UINT, sv_uconst(65535), sh));   // OpNot
+        var pv: i64 = sv_id();
+        sv_i4(sv_body, 80, sv_type(SH_VEC2), pv, v, sv_const(0.0));
+        var pa: i64 = list_new();
+        list_add(pa, pv);
+        var bits: i64 = sv_bin(199, SH_UINT, sv_ext(SH_UINT, 58, pa), sv_uconst(65535));
+        bits = sv_bin(196, SH_UINT, bits, sh);
+        sv_half_atomic(240, p, keep);                 // OpAtomicAnd
+        sv_half_atomic(241, p, bits);                 // OpAtomicOr
+        return 0;
+    }
+    var i2: i64 = sv_bin(132, SH_UINT, i, sv_uconst(2));
+    var xy: i64 = sv_shuffle2(v, 0, 1);
+    var zw: i64 = sv_shuffle2(v, 2, 3);
+    var ax: i64 = list_new();
+    list_add(ax, xy);
+    var az: i64 = list_new();
+    list_add(az, zw);
+    sv_i2(sv_body, 62, sv_buf_at(k, i2, SH_UINT), sv_ext(SH_UINT, 58, ax));
+    sv_i2(sv_body, 62, sv_buf_at(k, sv_bin(128, SH_UINT, i2, sv_uconst(1)), SH_UINT), sv_ext(SH_UINT, 58, az));
+    return 0;
+}
+
+// components a and b of vector v, as a vec2 (OpVectorShuffle)
+fn sv_shuffle2(v: i64, a: i64, b: i64) -> i64 {
+    var id: i64 = sv_id();
+    var t2: i64 = sv_type(SH_VEC2);
+    sv_op(sv_body, 79, 7);
+    list_add(sv_body, t2);
+    list_add(sv_body, id);
+    list_add(sv_body, v);
+    list_add(sv_body, v);
+    list_add(sv_body, a);
+    list_add(sv_body, b);
+    return id;
+}
+
+fn sv_half_atomic(op: i64, p: i64, v: i64) -> i64 {
+    var id: i64 = sv_id();
+    sv_op(sv_body, op, 7);
+    list_add(sv_body, sv_type(SH_UINT));
+    list_add(sv_body, id);
+    list_add(sv_body, p);
+    list_add(sv_body, sv_iconst(1));              // the Device scope
+    list_add(sv_body, sv_iconst(0));              // relaxed
+    list_add(sv_body, v);
+    return id;
 }
 
 fn sv_name_ptr(e: i64) -> i64 {
@@ -2973,6 +3244,7 @@ fn sv_expr(e: i64) -> i64 {
         return sv_uconst(list_get_real(nnum, e) as i64);
     }
     if k == NK_INDEX {
+        if sh_half_kind(e) != 0 { return sv_half_get(e); }
         return sv_load(t, sv_index_ptr(e));
     }
     if k == NK_NAME {
@@ -3304,6 +3576,10 @@ fn sv_stmt(s: i64) -> i64 {
     }
     if k == NK_SET {
         var val: i64 = sv_expr(list_get(na, s));
+        if sh_half_kind(list_get(nb, s)) != 0 {
+            sv_half_set(list_get(nb, s), val);
+            return 0;
+        }
         sv_i2(sv_body, 62, sv_name_ptr(list_get(nb, s)), val);
         return 0;
     }
@@ -3457,6 +3733,7 @@ fn sv_module(stage: i64) -> i64 {
         sv_i3(sv_deco, 71, sv_ubo, 33, 0);
     }
     sv_buf = list_new();
+    var uses16: i64 = 0;
     var gid: i64 = 0;
     var lidv: i64 = 0;
     var widv: i64 = 0;
@@ -3465,7 +3742,12 @@ fn sv_module(stage: i64) -> i64 {
     if stage == 2 {
         i = 0;
         while i < list_len(bf_name) {
-            var bv: i64 = sv_var(2, 60 + list_get(bf_type, i));
+            var bty: i64 = list_get(bf_type, i);
+            if (bty == SH_HALF || bty == SH_HALF4) && sh_half_spv == 0 {
+                bty = SH_UINT;                // two halves in each uint
+            }
+            if bty == SH_HALF || bty == SH_HALF4 { uses16 = 1; }
+            var bv: i64 = sv_var(2, 60 + bty);
             list_add(sv_buf, bv);
             sv_i3(sv_deco, 71, bv, 34, 1);
             sv_i3(sv_deco, 71, bv, 33, i);
@@ -3634,6 +3916,11 @@ fn sv_module(stage: i64) -> i64 {
     list_add(m, sv_next);
     list_add(m, 0);
     sv_i1(m, 17, 1);                  // Capability Shader
+    if uses16 == 1 {
+        sv_i1(m, 17, 4433);           // StorageUniformBufferBlock16
+        sv_op(m, 10, 1 + sv_str_words("SPV_KHR_16bit_storage"));
+        sv_str(m, "SPV_KHR_16bit_storage");
+    }
     sv_op(m, 11, 2 + sv_str_words("GLSL.std.450"));
     list_add(m, sv_glsl);
     sv_str(m, "GLSL.std.450");
@@ -3926,7 +4213,24 @@ fn shader_workgroup_size(s: i64, k: i64) -> i64 {
 }
 
 // the floats an item of a buffer of type t takes in an instance buffer
+// (a buffer of halves: 0, any; it is read as words, two halves each)
 fn sh_item_floats(t: i64) -> i64 {
     if t == SH_UINT { return 1; }
+    if t == SH_HALF || t == SH_HALF4 { return 0; }
     return sh_comps(t);
+}
+
+// the halves an item of a buffer of type t takes: 1 a half, 4 a half4, 0 other
+fn sh_item_halves(t: i64) -> i64 {
+    if t == SH_HALF { return 1; }
+    if t == SH_HALF4 { return 4; }
+    return 0;
+}
+
+// SPIR-V of the shaders compiled after: half buffers as 16-bit floats (on
+// 1: the card has 16-bit storage and std_gpu turned it on) or two halves
+// in each uint (0, the start: every card)
+fn shader_half_native(on: i64) -> i64 {
+    sh_half_spv = on;
+    return on;
 }

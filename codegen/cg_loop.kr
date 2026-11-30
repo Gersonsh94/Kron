@@ -1,0 +1,618 @@
+kron_program
+kron_domain cg_loop;
+kron_imports
+acquire_domain "codegen/cg_state.kr";
+kron_definitions
+
+// =========================================================================
+// Loops made faster, without changing what they do.
+//
+// Two shapes of `while` are recognised:
+//
+//   1. var i: i64 = 0;              (or i = 0; any number 0 or more)
+//      while i < N {                (N a number or a const)
+//          ... a[i] ...             (i not written, its address not taken)
+//          i = i + 1;               (the last statement)
+//      }
+//
+//      Every a[i] in the body, for an array of N elements or more, cannot
+//      be outside it: its bounds check is left out.
+//
+//   2. while i < n {                (n a number, a const or a variable)
+//          x[i] = y[i] * s + z[i];  (statements of this kind only: an
+//          ...                       element of a real array at i, made of
+//          i = i + 1;                elements at i of real arrays, reals,
+//      }                             + - * /)
+//
+//      Two elements at a time first (SSE2: addpd, mulpd ...; an f32 array
+//      is widened to f64 lanes and narrowed back, as the scalar code does
+//      one element at a time), while i + 2 <= n and every array with a
+//      known length holds i + 1; then the loop as written, from where the
+//      pairs stopped, for the rest -- including the element whose check
+//      fails, at the same element as before. The arithmetic is the same:
+//      each element computed in f64 by the same operations, rounded the
+//      same way.
+//
+// A tree this does not understand is left as it is: the walk answers
+// "unsafe" for any node kind it does not know.
+// =========================================================================
+
+const KLX_TOKEN_SIZE_CG: i64 = 24;       // a token, as the lexer writes it
+
+// ---- the tree ------------------------------------------------------------
+
+fn lp_is_ident(e: ptr<Ast>, t: i64) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type != AST_IDENTIFIER { return 0; }
+    return tok_equal(e.data, t);
+}
+
+// a decimal literal's value, -1 when it is not one
+fn lp_lit(e: ptr<Ast>) -> i64 {
+    if e == 0 { return -1; }
+    if e.node_type != AST_INTEGER_LIT { return -1; }
+    var t: ptr<Tok> = e.data;
+    if t == 0 { return -1; }
+    var n: i64 = t.length;
+    if n < 1 || n > 12 { return -1; }
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = cg_b(t.value + i);
+        if c < 48 || c > 57 { return -1; }
+        v = v * 10 + c - 48;
+        i += 1;
+    }
+    return v;
+}
+
+// a number known now: a literal, or a const of the program given one
+fn lp_known(e: ptr<Ast>) -> i64 {
+    var v: i64 = lp_lit(e);
+    if v != -1 { return v; }
+    if e == 0 { return -1; }
+    if e.node_type != AST_IDENTIFIER { return -1; }
+    if cg_find_var_idx(e.data) != -1 { return -1; }
+    var p: ptr<Ast> = cg_root;
+    while p != 0 {
+        if p.node_type != AST_PROGRAM { return -1; }
+        var d: ptr<Ast> = p.left;
+        if d != 0 {
+            // const N = 1001: a declaration whose name comes after the
+            // word const (the tokens of a file are 24 bytes each, in order)
+            if d.node_type == AST_VAR_DECL || d.node_type == AST_CONST_DECL {
+                if tok_equal(d.data, e.data) == 1 {
+                    var kw: ptr<Tok> = d.data - KLX_TOKEN_SIZE_CG;
+                    if kw.kind == KW_CONST {
+                        return lp_lit(d.right);
+                    }
+                    return -1;
+                }
+            }
+        }
+        p = p.right;
+    }
+    return -1;
+}
+
+// i = i + 1 (or 1 + i)
+fn lp_is_inc(s: ptr<Ast>, t: i64) -> i64 {
+    if s == 0 { return 0; }
+    if s.node_type != AST_ASSIGN { return 0; }
+    if lp_is_ident(s.left, t) == 0 { return 0; }
+    var r: ptr<Ast> = s.right;
+    if r == 0 { return 0; }
+    if r.node_type != AST_BINOP || r.data != TOK_PLUS { return 0; }
+    if lp_is_ident(r.left, t) == 1 && lp_lit(r.right) == 1 { return 1; }
+    if lp_is_ident(r.right, t) == 1 && lp_lit(r.left) == 1 { return 1; }
+    return 0;
+}
+
+// a local integer, in a slot of its own (not an array, a pointer, a real,
+// a struct)
+fn lp_plain_local(t: i64) -> i64 {
+    var i: i64 = cg_find_var_idx(t);
+    if i == -1 { return 0; }
+    if cg_q(&var_isfloat, i) != 0 || cg_q(&var_arrlen, i) != 0 || cg_q(&var_isref, i) != 0 { return 0; }
+    if cg_q(&var_elemsz, i) != 0 || cg_q(&var_structs, i) != -1 || cg_q(&var_vtag, i) != 0 { return 0; }
+    return 1;
+}
+
+// the walk: 1 when the tree may change name t (assigns it, declares it
+// again, takes its address) or holds a node it does not know
+fn lp_touches(n: ptr<Ast>, t: i64) -> i64 {
+    if n == 0 { return 0; }
+    var k: i64 = n.node_type;
+    if k == AST_IDENTIFIER || k == AST_INTEGER_LIT || k == AST_FLOAT_LIT || k == AST_STRING_LIT || k == AST_BOOL_LIT {
+        return 0;
+    }
+    if k == AST_BREAK || k == AST_CONTINUE || k == AST_FAILED {
+        return 0;
+    }
+    if k == AST_BLOCK {
+        while n != 0 {
+            if n.node_type != AST_BLOCK {
+                return lp_touches(n, t);
+            }
+            if lp_touches(n.left, t) == 1 { return 1; }
+            n = n.right;
+        }
+        return 0;
+    }
+    if k == AST_ASSIGN {
+        if lp_is_ident(n.left, t) == 1 { return 1; }
+        if lp_touches(n.left, t) == 1 { return 1; }
+        return lp_touches(n.right, t);
+    }
+    if k == AST_VAR_DECL || k == AST_CONST_DECL {
+        if tok_equal(n.data, t) == 1 { return 1; }
+        return lp_touches(n.right, t);
+    }
+    if k == AST_ADDR_OF {
+        if tok_equal(n.data, t) == 1 { return 1; }
+        return lp_touches(n.right, t);
+    }
+    if k == AST_IF || k == AST_WHILE {
+        if lp_touches(n.data, t) == 1 { return 1; }
+        if lp_touches(n.left, t) == 1 { return 1; }
+        return lp_touches(n.right, t);
+    }
+    if k == AST_MEMBER || k == AST_CAST || k == AST_UNOP || k == AST_PRINT || k == AST_DEREF || k == AST_TRUNC {
+        return lp_touches(n.right, t);
+    }
+    if k == AST_CALL {
+        return lp_touches(n.right, t);
+    }
+    if k == AST_BINOP || k == AST_ARG || k == AST_INDEX || k == AST_RETURN {
+        if lp_touches(n.left, t) == 1 { return 1; }
+        return lp_touches(n.right, t);
+    }
+    return 1;
+}
+
+// the statement before the loop gives i a number 0 or more
+fn lp_starts_nonneg(s: ptr<Ast>, t: i64) -> i64 {
+    if s == 0 { return 0; }
+    if s.node_type == AST_VAR_DECL {
+        if tok_equal(s.data, t) == 1 && lp_lit(s.right) >= 0 { return 1; }
+        return 0;
+    }
+    if s.node_type == AST_ASSIGN {
+        if lp_is_ident(s.left, t) == 1 && lp_lit(s.right) >= 0 { return 1; }
+    }
+    return 0;
+}
+
+// the last statement of a block, and how many it has
+fn lp_last(b: ptr<Ast>) -> ptr<Ast> {
+    var s: ptr<Ast> = 0;
+    while b != 0 {
+        if b.node_type != AST_BLOCK { return b; }
+        s = b.left;
+        b = b.right;
+    }
+    return s;
+}
+
+fn lp_count(b: ptr<Ast>) -> i64 {
+    var n: i64 = 0;
+    while b != 0 {
+        if b.node_type != AST_BLOCK { return n + 1; }
+        n += 1;
+        b = b.right;
+    }
+    return n;
+}
+
+// ---- 1: bounds checks left out ----------------------------------------------
+
+// with the loop's counter t and bound, the index nodes of its body that
+// cannot go outside; a stack, for loops inside loops
+fn lp_safe_push(t: i64, bound: i64) -> i64 {
+    if lp_nsafe < 8 {
+        cg_qs(&lp_safe_tok, lp_nsafe, t);
+        cg_qs(&lp_safe_n, lp_nsafe, bound);
+    }
+    lp_nsafe += 1;
+    return 0;
+}
+
+fn lp_safe_pop() -> i64 {
+    if lp_nsafe > 0 { lp_nsafe -= 1; }
+    return 0;
+}
+
+// 1 when a[i] (index node n, the array of len elements) is inside: i is
+// the counter of a loop around it that cannot pass len
+fn cg_lp_index_safe(n: ptr<Ast>, len: i64) -> i64 {
+    if lp_nsafe == 0 || n.left != 0 { return 0; }
+    var r: ptr<Ast> = n.right;
+    if r == 0 { return 0; }
+    if r.node_type != AST_IDENTIFIER { return 0; }
+    var k: i64 = 0;
+    while k < lp_nsafe && k < 8 {
+        if tok_equal(r.data, cg_q(&lp_safe_tok, k)) == 1 && len >= cg_q(&lp_safe_n, k) {
+            return 1;
+        }
+        k += 1;
+    }
+    return 0;
+}
+
+// the loop's counter when the loop has shape 1, else 0; its bound in lp_bound
+fn lp_shape1(n: ptr<Ast>, before: ptr<Ast>) -> i64 {
+    var c: ptr<Ast> = n.data;
+    if c == 0 || n.left != 0 { return 0; }
+    if c.node_type != AST_BINOP || c.data != TOK_LT { return 0; }
+    var iv: ptr<Ast> = c.left;
+    if iv == 0 { return 0; }
+    if iv.node_type != AST_IDENTIFIER { return 0; }
+    var t: i64 = iv.data;
+    if lp_plain_local(t) == 0 { return 0; }
+    var b: i64 = lp_known(c.right);
+    if b < 0 { return 0; }
+    if lp_starts_nonneg(before, t) == 0 { return 0; }
+    if lp_is_inc(lp_last(n.right), t) == 0 { return 0; }
+    if lp_body_keeps(n.right, t) == 0 { return 0; }
+    if lp_addr_in(cg_lp_fn, t) == 1 { return 0; }
+    lp_bound = b;
+    return t;
+}
+
+// every statement of the body but the last leaves t alone
+fn lp_body_keeps(b: ptr<Ast>, t: i64) -> i64 {
+    while b != 0 {
+        if b.node_type != AST_BLOCK { return 0; }
+        if b.right == 0 { return 1; }         // the last: the increment
+        if lp_touches(b.left, t) == 1 { return 0; }
+        b = b.right;
+    }
+    return 1;
+}
+
+// &t anywhere in the function: a write through it could come from a call
+fn lp_addr_in(n: ptr<Ast>, t: i64) -> i64 {
+    if n == 0 { return 0; }
+    var k: i64 = n.node_type;
+    if k == AST_ADDR_OF {
+        if tok_equal(n.data, t) == 1 { return 1; }
+        return lp_addr_in(n.right, t);
+    }
+    if k == AST_IDENTIFIER || k == AST_INTEGER_LIT || k == AST_FLOAT_LIT || k == AST_STRING_LIT || k == AST_BOOL_LIT {
+        return 0;
+    }
+    if k == AST_BREAK || k == AST_CONTINUE || k == AST_FAILED {
+        return 0;
+    }
+    if k == AST_BLOCK {
+        while n != 0 {
+            if n.node_type != AST_BLOCK {
+                return lp_addr_in(n, t);
+            }
+            if lp_addr_in(n.left, t) == 1 { return 1; }
+            n = n.right;
+        }
+        return 0;
+    }
+    if k == AST_VAR_DECL || k == AST_CONST_DECL || k == AST_MEMBER || k == AST_CAST || k == AST_UNOP {
+        return lp_addr_in(n.right, t);
+    }
+    if k == AST_PRINT || k == AST_DEREF || k == AST_TRUNC || k == AST_CALL {
+        return lp_addr_in(n.right, t);
+    }
+    if k == AST_IF || k == AST_WHILE {
+        if lp_addr_in(n.data, t) == 1 { return 1; }
+        if lp_addr_in(n.left, t) == 1 { return 1; }
+        return lp_addr_in(n.right, t);
+    }
+    if k == AST_ASSIGN || k == AST_BINOP || k == AST_ARG || k == AST_INDEX || k == AST_RETURN {
+        if lp_addr_in(n.left, t) == 1 { return 1; }
+        return lp_addr_in(n.right, t);
+    }
+    return 1;
+}
+
+// ---- 2: two elements at a time ---------------------------------------------
+
+// an array of reals, 1-D, at index t: its width (4 or 8), 0 when not
+fn lp_vec_elem(e: ptr<Ast>, t: i64) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type != AST_INDEX || e.left != 0 { return 0; }
+    if lp_is_ident(e.right, t) == 0 { return 0; }
+    if cg_index_is_float(e) == 0 { return 0; }
+    var i: i64 = cg_find_var_idx(e.data);
+    if i != -1 {
+        // a local array, or an array parameter (its address in the slot)
+        if cg_q(&var_elemsz, i) != 0 || cg_q(&var_estruct, i) != 0 || cg_q(&var_stride, i) != 0 { return 0; }
+        if cg_q(&var_arrlen, i) == 0 && cg_q(&var_isref, i) == 0 { return 0; }
+    } else {
+        var g: i64 = cg_find_global(e.data);
+        if g == -1 { return 0; }
+        if cg_q(&g_arrlen, g) == 0 || cg_q(&g_estruct, g) != 0 { return 0; }
+    }
+    var w: i64 = cg_arr_aw(e.data);
+    if w == 4 || w == 8 { return w; }
+    return 0;
+}
+
+// a real a pair of lanes can be made of: + - * / of elements at t, real
+// literals and real variables (not arrays)
+fn lp_vec_expr(e: ptr<Ast>, t: i64) -> i64 {
+    if e == 0 { return 0; }
+    var k: i64 = e.node_type;
+    if k == AST_BINOP {
+        var op: i64 = e.data;
+        if op != TOK_PLUS && op != TOK_MINUS && op != TOK_STAR && op != TOK_SLASH { return 0; }
+        if lp_vec_expr(e.left, t) == 0 { return 0; }
+        return lp_vec_expr(e.right, t);
+    }
+    if k == AST_INDEX {
+        if lp_vec_elem(e, t) == 0 { return 0; }
+        return 1;
+    }
+    if k == AST_FLOAT_LIT { return 1; }
+    if k == AST_IDENTIFIER {
+        if tok_equal(e.data, t) == 1 { return 0; }
+        if cg_expr_is_float_ident(e.data) == 0 { return 0; }
+        var i: i64 = cg_find_var_idx(e.data);
+        if i != -1 {
+            if cg_q(&var_arrlen, i) != 0 || cg_q(&var_isref, i) != 0 || cg_q(&var_elemsz, i) != 0 { return 0; }
+            return 1;
+        }
+        var g: i64 = cg_find_global(e.data);
+        if g == -1 { return 0; }
+        if cg_q(&g_arrlen, g) != 0 { return 0; }
+        return 1;
+    }
+    return 0;
+}
+
+// the bound of shape 2: a literal, a const, an integer variable other than t
+fn lp_vec_bound(e: ptr<Ast>, t: i64) -> i64 {
+    if lp_known(e) >= 0 { return 1; }
+    if e == 0 { return 0; }
+    if e.node_type != AST_IDENTIFIER { return 0; }
+    if tok_equal(e.data, t) == 1 { return 0; }
+    if cg_expr_is_float_ident(e.data) != 0 { return 0; }
+    var i: i64 = cg_find_var_idx(e.data);
+    if i != -1 { return lp_plain_local(e.data); }
+    var g: i64 = cg_find_global(e.data);
+    if g == -1 { return 0; }
+    if cg_q(&g_arrlen, g) != 0 { return 0; }
+    return 1;
+}
+
+// the counter of shape 2, else 0
+fn lp_shape2(n: ptr<Ast>) -> i64 {
+    var c: ptr<Ast> = n.data;
+    if c == 0 || n.left != 0 { return 0; }
+    if c.node_type != AST_BINOP || c.data != TOK_LT { return 0; }
+    var iv: ptr<Ast> = c.left;
+    if iv == 0 { return 0; }
+    if iv.node_type != AST_IDENTIFIER { return 0; }
+    var t: i64 = iv.data;
+    if lp_plain_local(t) == 0 { return 0; }
+    if lp_vec_bound(c.right, t) == 0 { return 0; }
+    var b: ptr<Ast> = n.right;
+    if lp_count(b) < 2 || lp_count(b) > 9 { return 0; }
+    while b != 0 {
+        if b.node_type != AST_BLOCK { return 0; }
+        if b.type_info == BLOCK_RAW { return 0; }
+        var s: ptr<Ast> = b.left;
+        if b.right == 0 {
+            if lp_is_inc(s, t) == 0 { return 0; }
+        } else {
+            if s == 0 { return 0; }
+            if s.node_type != AST_ASSIGN { return 0; }
+            if lp_vec_elem(s.left, t) == 0 { return 0; }
+            if lp_vec_expr(s.right, t) == 0 { return 0; }
+        }
+        b = b.right;
+    }
+    return t;
+}
+
+// the fewest elements of the arrays the loop names, -1 when none is known
+fn lp_min_len(e: ptr<Ast>, m: i64) -> i64 {
+    if e == 0 { return m; }
+    var k: i64 = e.node_type;
+    if k == AST_INDEX {
+        var l: i64 = cg_index_len(e.data);
+        if l > 0 && (m == -1 || l < m) { return l; }
+        return m;
+    }
+    if k == AST_BINOP {
+        return lp_min_len(e.right, lp_min_len(e.left, m));
+    }
+    return m;
+}
+
+// the registers a tree of depth d needs: xmm0 .. xmm5 are the scratch the
+// code generator leaves (xmm6 .. xmm15 hold real locals)
+fn lp_depth(e: ptr<Ast>) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type != AST_BINOP { return 1; }
+    var l: i64 = lp_depth(e.left);
+    var r: i64 = lp_depth(e.right);
+    if r + 1 > l { l = r + 1; }
+    return l;
+}
+
+// the reals of the tree (literals, variables), in the order lp_vemit
+// meets them: each one's pair is made once, before the loop, on the stack
+fn lp_scalars(e: ptr<Ast>) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type == AST_BINOP { return lp_scalars(e.left) + lp_scalars(e.right); }
+    if e.node_type == AST_INDEX { return 0; }
+    return 1;
+}
+
+fn lp_scalar_pairs(e: ptr<Ast>) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type == AST_BINOP {
+        lp_scalar_pairs(e.left);
+        return lp_scalar_pairs(e.right);
+    }
+    if e.node_type == AST_INDEX { return 0; }
+    // the real into both lanes of its slot: [rsp + 16 * k]
+    cg_emit_float(e);
+    emit_cstr("    mov rdx, rsp\n    add rdx, ");
+    emit_u32(lp_sk * 16);
+    emit_cstr("\n    movsd [rdx], xmm0\n    add rdx, 8\n    movsd [rdx], xmm0\n");
+    lp_sk += 1;
+    return 0;
+}
+
+fn lp_xmm(r: i64) -> i64 {
+    emit_cstr("xmm");
+    return emit_u32(r);
+}
+
+// the pair of lanes of e into xmm r; the counter in rcx
+fn lp_vemit(e: ptr<Ast>, r: i64) -> i64 {
+    var k: i64 = e.node_type;
+    if k == AST_BINOP {
+        lp_vemit(e.left, r);
+        lp_vemit(e.right, r + 1);
+        var op: i64 = e.data;
+        if op == TOK_PLUS { emit_cstr("    addpd "); }
+        if op == TOK_MINUS { emit_cstr("    subpd "); }
+        if op == TOK_STAR { emit_cstr("    mulpd "); }
+        if op == TOK_SLASH { emit_cstr("    divpd "); }
+        lp_xmm(r);
+        emit_cstr(", ");
+        lp_xmm(r + 1);
+        return emit_cstr("\n");
+    }
+    if k == AST_INDEX {
+        cg_emit_idx_base(e.data);
+        if cg_arr_aw(e.data) == 4 {
+            // two f32, widened to two f64
+            emit_cstr("    movsd ");
+            lp_xmm(r);
+            emit_cstr(", [rdx+rcx*4]\n    cvtps2pd ");
+            lp_xmm(r);
+            emit_cstr(", ");
+            lp_xmm(r);
+            return emit_cstr("\n");
+        }
+        emit_cstr("    lea rdx, [rdx+rcx*8]\n    movupd ");
+        lp_xmm(r);
+        return emit_cstr(", [rdx]\n");
+    }
+    // a real's pair, made before the loop
+    emit_cstr("    mov rdx, rsp\n    add rdx, ");
+    emit_u32(lp_sk * 16);
+    emit_cstr("\n    movupd ");
+    lp_xmm(r);
+    emit_cstr(", [rdx]\n");
+    lp_sk += 1;
+    return 0;
+}
+
+// shape 2: the loop of pairs, before the loop as written
+fn lp_vec_loop(n: ptr<Ast>, t: i64) -> i64 {
+    var c: ptr<Ast> = n.data;
+    // the fewest elements of the arrays named, the registers and the reals
+    var minlen: i64 = -1;
+    var nsc: i64 = 0;
+    var b: ptr<Ast> = n.right;
+    while b != 0 {
+        if b.right != 0 {
+            var s: ptr<Ast> = b.left;
+            minlen = lp_min_len(s.left, minlen);
+            minlen = lp_min_len(s.right, minlen);
+            if lp_depth(s.right) > 6 { return 0; }
+            nsc = nsc + lp_scalars(s.right);
+        }
+        b = b.right;
+    }
+    if minlen != -1 && (minlen < 2 || minlen > 2147483647) { return 0; }
+    if nsc > 16 { return 0; }
+    var slot: i64 = cg_find_var(t);
+    var top: i64 = new_label();
+    var out: i64 = new_label();
+    // the reals' pairs
+    var room: i64 = (nsc * 16 + 15) / 16 * 16;
+    if room > 0 {
+        emit_cstr("    sub rsp, ");
+        emit_u32(room);
+        emit_cstr("\n");
+        lp_sk = 0;
+        b = n.right;
+        while b != 0 {
+            if b.right != 0 {
+                var s2: ptr<Ast> = b.left;
+                lp_scalar_pairs(s2.right);
+            }
+            b = b.right;
+        }
+    }
+    ir_ctl(IR_LABEL, top);
+    // i + 2 <= n, and i + 1 inside every array of a known length
+    cg_emit(c.right);
+    emit_cstr("    mov rdx, rax\n");
+    ir_ldloc(slot);
+    emit_cstr("    mov rcx, rax\n    add rax, 2\n    cmp rax, rdx\n");
+    ir_jcc(out, CC_G);
+    if minlen != -1 {
+        emit_cstr("    cmp rcx, ");
+        emit_u32(minlen - 2);
+        emit_cstr("\n");
+        ir_jcc(out, CC_A);
+    } else {
+        emit_cstr("    cmp rcx, 0\n");
+        ir_jcc(out, CC_L);
+    }
+    lp_sk = 0;
+    b = n.right;
+    while b != 0 {
+        if b.right != 0 {
+            var st: ptr<Ast> = b.left;
+            var x: ptr<Ast> = st.left;
+            lp_vemit(st.right, 0);
+            cg_emit_idx_base(x.data);
+            if cg_arr_aw(x.data) == 4 {
+                emit_cstr("    cvtpd2ps xmm0, xmm0\n    movsd [rdx+rcx*4], xmm0\n");
+            } else {
+                emit_cstr("    lea rdx, [rdx+rcx*8]\n    movupd [rdx], xmm0\n");
+            }
+        }
+        b = b.right;
+    }
+    emit_cstr("    mov rax, rcx\n    add rax, 2\n");
+    ir_stloc(slot);
+    ir_ctl(IR_JMP, top);
+    ir_ctl(IR_LABEL, out);
+    if room > 0 {
+        emit_cstr("    add rsp, ");
+        emit_u32(room);
+        emit_cstr("\n");
+    }
+    lp_nvec += 1;
+    return 1;
+}
+
+// ---- the entry ---------------------------------------------------------------
+
+// before a while is emitted: shape 2 writes its loop of pairs; shape 1
+// marks the body's indices. Gives 1 when it pushed a mark (cg_lp_after
+// takes it off).
+fn cg_lp_before(n: ptr<Ast>, before: ptr<Ast>) -> i64 {
+    if cg_lp_off != 0 { return 0; }
+    var t2: i64 = lp_shape2(n);
+    if t2 != 0 {
+        lp_vec_loop(n, t2);
+    }
+    var t1: i64 = lp_shape1(n, before);
+    if t1 != 0 {
+        lp_safe_push(t1, lp_bound);
+        return 1;
+    }
+    return 0;
+}
+
+fn cg_lp_after(pushed: i64) -> i64 {
+    if pushed == 1 { lp_safe_pop(); }
+    return 0;
+}

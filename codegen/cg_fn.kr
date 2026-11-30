@@ -109,6 +109,8 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     kt_fn_begin(n);
     kdb_fn_begin(n);
     cg_cur_fn = cg_find_func(n.data);
+    cg_lp_fn = n.right;
+    lp_nsafe = 0;
     var_count = 0;
     ret = new_label();
     cur_ret_id = ret;

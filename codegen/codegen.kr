@@ -16,6 +16,7 @@ acquire_domain "codegen/cg_expr.kr";
 acquire_domain "codegen/cg_struct.kr";
 acquire_domain "codegen/cg_emit.kr";
 acquire_domain "codegen/cg_lend.kr";
+acquire_domain "codegen/cg_loop.kr";
 kron_definitions
 
 // =========================================================================

@@ -72,6 +72,7 @@ extern "kronc" {
     fn kq_fcmp() -> i64;
     fn kq_cvt(base: i64, to_real: i64) -> i64;
     fn kq_fcvt() -> i64;
+    fn kq_fcvtv(base: i64, dcls: i64, scls: i64) -> i64;
     fn kq_prfm() -> i64;
     fn kq_dc() -> i64;
 }
@@ -1034,7 +1035,7 @@ fn kc_reg(t: i64) -> i64 {
     return cls;
 }
 
-// vN.16b -> 7, vN.2d -> 8, vN.4s -> 9
+// vN.16b -> 7, vN.2d -> 8, vN.4s -> 9, vN.2s -> 10
 fn kc_reg_vec(t: i64) -> i64 {
     var p: i64 = t + 1;
     var d: i64 = kc_g8(p) - 48;
@@ -1077,6 +1078,10 @@ fn kc_reg_vec(t: i64) -> i64 {
     if a == 50 && b == 100 && c == 0 {
         kc_rnum_v = n;
         return 8;
+    }
+    if a == 50 && b == 115 && c == 0 {
+        kc_rnum_v = n;
+        return 10;
     }
     return 0;
 }
@@ -1563,6 +1568,9 @@ fn kc_dispatch_mem() -> i64 {
     if kc_is("fcvtzs") != 0 { return kq_cvt(0x1E380000, 0); }
     if kc_is("fcvtzu") != 0 { return kq_cvt(0x1E390000, 0); }
     if kc_is("fcvt") != 0 { return kq_fcvt(); }
+    // two f32 widened to two f64, and back (the low half; the high cleared)
+    if kc_is("fcvtl") != 0 { return kq_fcvtv(0x0E617800, 8, 10); }
+    if kc_is("fcvtn") != 0 { return kq_fcvtv(0x0E616800, 10, 8); }
     // to the nearest integer, ties to even: the x86-64 default rounding
     if kc_is("fcvtns") != 0 { return kq_cvt(0x1E200000, 0); }
     if kc_is("prfm") != 0 { return kq_prfm(); }

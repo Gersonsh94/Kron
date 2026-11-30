@@ -988,6 +988,7 @@ work the same way.
 
 | Module | What it has |
 |---|---|
+| `std_xr.kr` | a headset through OpenXR: `xr_open` `xr_start` `xr_frame` `xr_should_draw` `xr_eye_begin` `xr_eye_end` `xr_eye_view` `xr_eye_proj` `xr_frame_end` `xr_head` `xr_hand_pose` `xr_trigger` `xr_button` `xr_vibrate` `xr_close` |
 | `std_gpu.kr` | `gpu_open` `gpu_open_compute` `gpu_shader` `gpu_mesh` `gpu_mesh_lists` `gpu_cube` `gpu_plane` `gpu_sphere` `gpu_texture` `gpu_begin` `gpu_set_mat4/vec4/vec3/vec2/float` `gpu_draw` `gpu_draw_textures` `gpu_end` `gpu_pixel` `gpu_save_bmp` `gpu_close`; instances: `gpu_instances` `gpu_instance_put` `gpu_instance_list` `gpu_instance_get` `gpu_instances_free` `gpu_draw_instanced`; render targets: `gpu_target` `gpu_target_texture` `gpu_target_depth` `gpu_begin_target` `gpu_end_target`; G-buffers and light above 1: `gpu_target_ex` `gpu_target_texture_at` `gpu_hdr`; compute: `gpu_compute` `gpu_run` `gpu_run_textures` `gpu_set_buffer` `gpu_set_texture` `gpu_run_bound` `gpu_dispatch` `gpu_batch_begin` `gpu_batch_end`; buffers in the card's memory: `gpu_buffer` `gpu_buffer_write(_at)` `gpu_buffer_read(_at)` `gpu_buffer_write_slice` `gpu_buffer_read_slice` `gpu_buffer_write_half` `gpu_buffer_read_half` `gpu_buffer_copy` `gpu_buffer_free` `gpu_max_buffer_bytes`; drawn from what the card wrote: `gpu_draw_indirect` `gpu_draw_indirect_textures` `gpu_instance_put_uint` `gpu_instance_get_uint` `gpu_set_uint`; lines: `gpu_wire` `gpu_wire_mesh` `gpu_wire_mesh_lists` `gpu_line_mesh`; eight textures: `gpu_more_textures`; edited and streamed: `gpu_mesh_update` `gpu_mesh_update_list` `gpu_texture_update` `gpu_mesh_free` `gpu_texture_free` |
 | `std_shader.kr` | KSL, the shader language, translated to SPIR-V, MSL and WGSL |
 | `std_math3d.kr` | `Vec2` `Vec3` `Vec4` `Quat` `Mat4` and their functions: `m4_perspective` `m4_look_at` `m4_trs` `q_slerp` ... |
@@ -1224,9 +1225,17 @@ block functions work on instance buffers too. `gpu_max_buffer_bytes()` is
 how much of one buffer one shader can see on this card (Vulkan); a run
 given a larger one is refused with the size.
 
-**Halves.** `pack_half2(v)` and `unpack_half2(u)` keep two 16-bit floats in
-a uint of a buffer: half the memory and half the traffic of floats, on
-every card, no extension needed. `gpu_buffer_write_half(ib, first, &w[0],
+**Halves.** `buffer w: half;` (or `half4`) is a buffer of 16-bit floats: the
+shader reads `w[i]` as a float (a vec4 for half4) and writes a float into
+it, rounded. Where the card keeps 16-bit floats in buffers (Vulkan's 16-bit
+storage, turned on when the card has it; Metal's `half` always) they are
+that; elsewhere (WebGPU, older cards) two go in each uint, and a write of
+one leaves its neighbour alone. Either way the buffer is made with
+`gpu_buffer(words, 1)` (two halves a word, so 1000 halves take 500) and
+filled with `gpu_buffer_write_half`; `gpu_half_native()` says which way
+this card does it. `pack_half2(v)` and `unpack_half2(u)` keep two 16-bit
+floats in a uint by hand: half the memory and half the traffic of floats,
+on every card, no extension needed. `gpu_buffer_write_half(ib, first, &w[0],
 n)` and `gpu_buffer_read_half` move n reals of an `[f32]` array as halves
 (rounded to the nearest), from half `first` (even) of a uint buffer.
 
@@ -1238,11 +1247,52 @@ again.
 On the web the browser keeps the buffers: they are written, run and
 copied, and drawn, but not read back.
 
+### A headset: `std_xr.kr`
+
+```
+if xr_open() == 0 { say(xr_why()); return 1; }   // before gpu_open
+gpu_open(1280, 720);
+xr_start(XR_STAGE);                  // XR_LOCAL for seated
+while xr_frame() {
+    if xr_should_draw() {
+        var k: i64 = 0;
+        while k < xr_eyes() {
+            xr_eye_begin(k, color4(10, 10, 20, 255));
+            var vp: Mat4 = m4_mul(xr_eye_proj(k, 0.05, 100.0), xr_eye_view(k));
+            gpu_set_mat4(prog, "mvp", m4_mul(vp, model));
+            gpu_draw(prog, cube, 0);
+            xr_eye_end(k);
+            k = k + 1;
+        }
+    }
+    if xr_button(XR_RIGHT, XR_SELECT) { xr_vibrate(XR_RIGHT, 0.5, 0.1); }
+    xr_frame_end();
+}
+xr_close();
+```
+
+OpenXR, on Windows and Linux: SteamVR, the Oculus app, Windows Mixed
+Reality, Monado. Kron finds and loads the active runtime itself (the
+registry's ActiveRuntime on Windows, `active_runtime.json` on Linux,
+`XR_RUNTIME_JSON` first), so no `openxr_loader` library is needed. Each eye
+is a render target of std_gpu, drawn with the usual calls between
+`xr_eye_begin(k, clear)` and `xr_eye_end(k)`, which copies it into the
+headset's image; `xr_eye_view(k)` and `xr_eye_proj(k, near, far)` are its
+matrices (each eye's projection leans to its own side). `xr_head()` is the
+head's pose; the controllers: `xr_hand_active(h)`, `xr_hand_pose(h)` (the
+grip), `xr_trigger(h)`, `xr_squeeze(h)`, `xr_button(h, XR_SELECT or
+XR_MENU)`, `xr_vibrate(h, amplitude, seconds)`, with h `XR_LEFT` or
+`XR_RIGHT` (simple controllers, Oculus Touch, Valve Index). `xr_quit()`
+asks the runtime to end; `xr_frame()` gives 0 when it has. Without a
+runtime or a headset `xr_open()` gives 0 and `xr_why()` says why; on macOS
+(no OpenXR runtime) and on the web (WebXR with WebGPU is not in browsers
+yet) too.
+
 ### What is not here
 
-Kron gives the program the graphics card, the sound and the controllers.
-Virtual and augmented reality (OpenXR, WebXR) are not in the standard
-library yet: they need a headset to be written and tested against.
+Kron gives the program the graphics card, the sound, the controllers and
+a headset. Augmented reality (passthrough, anchors) and WebXR are not in
+the standard library yet.
 What a game builds on them -- a game loop, collisions, scene graphs, model
 formats -- belongs to libraries written in Kron, outside the language and
 its standard library.
@@ -1316,6 +1366,14 @@ written out. A function outside it is named in
 | Locks | 16 |
 | Thread stack (Linux, macOS, web) | 1 MB |
 
+- Loops are made faster without changing what they do: `while i < N`
+  with `i` counting up from a number 0 or more, `N` a number or a const,
+  leaves out the bounds checks of `a[i]` in its body for arrays of `N`
+  elements or more; and a loop of only `x[i] = expression;` statements
+  (elements at `i` of real arrays, reals, `+ - * /`) runs two elements at a
+  time, each computed in f64 as the one-at-a-time loop computes it (f32
+  arrays widened and narrowed), the rest and any failing element one at a
+  time as before.
 - Reals print with six decimals; from 2⁶³ up they print as `d.dddddde+N`.
   A real inside `+` with a text, or inside a printed list or map, prints
   with the digits it needs: `2.5`, `1.62`.

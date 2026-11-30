@@ -1,0 +1,105 @@
+kron_program
+kron_domain gpu_xr;
+kron_imports
+acquire_domain "std_xr.kr";
+kron_definitions
+
+// =========================================================================
+// XR test: a headset through OpenXR (std_xr.kr).
+//
+// Opens the active OpenXR runtime (SteamVR, Oculus, WMR, Monado), starts a
+// session on std_gpu's Vulkan device and draws 60 frames: each eye cleared
+// to its own colour, a cube in front. Checks that the session reaches the
+// focused state, that frames are drawn, that the eyes are apart as eyes
+// are and see more to their own side, and that the controllers' calls
+// answer. Without a runtime or a headset it says so and passes: the
+// machine has none to test. Run by GPUTESTS.bat; the exit code is the
+// number of checks that failed.
+// =========================================================================
+
+var failures: i64;
+
+fn report(ok: i64, what: i64) -> i64 {
+    var t: text = text_new();
+    if ok {
+        text_add(t, "  ok    ");
+    } else {
+        text_add(t, "  FAIL  ");
+        failures = failures + 1;
+    }
+    text_add(t, what);
+    say(t);
+    return ok;
+}
+
+fn main() -> i64 {
+    say("XR test");
+    if xr_open() == 0 {
+        say("  skipped: " + xr_why());
+        return 0;
+    }
+    report(1, "an OpenXR runtime and a headset: " + xr_name());
+    if gpu_open(64, 64) == 0 {
+        say("  FAIL  the GPU did not open with what the headset asks");
+        return 1;
+    }
+    if xr_start(XR_STAGE) == 0 {
+        say("  FAIL  the XR session did not start (the reason follows)");
+        return 1;
+    }
+    report(xr_eyes() == 2 && xr_eye_size(0, 0) > 0 && xr_eye_size(1, 1) > 0, "two eyes, each an image of the size the headset recommends");
+    var prog: i64 = gpu_shader("uniform { mvp: mat4; }\nin pos: vec3;\nin normal: vec3;\nin uv: vec2;\nvertex {\n    position = mvp * vec4(pos, 1.0);\n}\nfragment {\n    color = vec4(1.0, 1.0, 1.0, 1.0);\n}\n");
+    var cube: i64 = gpu_cube();
+    var model: Mat4 = m4_trs(v3(0.0, 1.5, -2.0), q_identity(), v3(0.3, 0.3, 0.3));
+    var frames: i64 = 0;
+    var drawn: i64 = 0;
+    var focused: i64 = 0;
+    var apart: f64 = 0.0;
+    var wide: i64 = 0;
+    while frames < 400 && drawn < 60 && xr_frame() {
+        if xr_state() == 5 { focused = 1; }
+        if xr_should_draw() {
+            var k: i64 = 0;
+            while k < xr_eyes() {
+                if k == 0 {
+                    xr_eye_begin(k, color4(200, 40, 40, 255));
+                } else {
+                    xr_eye_begin(k, color4(40, 200, 40, 255));
+                }
+                var vp: Mat4 = m4_mul(xr_eye_proj(k, 0.05, 100.0), xr_eye_view(k));
+                gpu_set_mat4(prog, "mvp", m4_mul(vp, model));
+                gpu_draw(prog, cube, 0);
+                xr_eye_end(k);
+                k = k + 1;
+            }
+            drawn = drawn + 1;
+            apart = v3_len(v3_sub(xr_eye_pos(0), xr_eye_pos(1)));
+            // eye 0 (left) sees more to the left: its projection's offset
+            var p0: Mat4 = xr_eye_proj(0, 0.05, 100.0);
+            var p1: Mat4 = xr_eye_proj(1, 0.05, 100.0);
+            if p0.m8 <= p1.m8 { wide = 1; }
+        }
+        xr_trigger(XR_RIGHT);
+        xr_button(XR_LEFT, XR_SELECT);
+        xr_hand_pose(XR_RIGHT);
+        xr_frame_end();
+        frames = frames + 1;
+    }
+    report(focused == 1, "the session reached the focused state");
+    report(drawn == 60, "60 frames drawn into the headset's images");
+    report(apart > 0.01 && apart < 0.2, "the eyes are apart as eyes are (a few centimetres)");
+    report(wide == 1, "each eye's projection leans to its own side");
+    report(xr_trigger(XR_RIGHT) >= 0.0 && xr_hand_active(XR_LEFT) >= 0, "the controllers' state answers (none may be connected)");
+    xr_quit();
+    var end: i64 = 0;
+    while end < 200 && xr_frame() {
+        xr_frame_end();
+        end = end + 1;
+    }
+    xr_close();
+    gpu_close();
+    if failures == 0 {
+        say("XR test: all passed");
+    }
+    return failures;
+}

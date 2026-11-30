@@ -75,6 +75,8 @@ fn ks_encode_line() -> i64 {
     if ks_is("subpd") == 1 { return ks_sse_packed(0x5C, 0x66); }
     if ks_is("mulpd") == 1 { return ks_sse_packed(0x59, 0x66); }
     if ks_is("divpd") == 1 { return ks_sse_packed(0x5E, 0x66); }
+    if ks_is("cvtps2pd") == 1 { return ks_sse_packed(0x5A, 0); }
+    if ks_is("cvtpd2ps") == 1 { return ks_sse_packed(0x5A, 0x66); }
     if ks_is("movaps") == 1 { return ks_sse_mov(0x28, 0); }
     if ks_is("movups") == 1 { return ks_sse_mov(0x10, 0); }
     if ks_is("movapd") == 1 { return ks_sse_mov(0x28, 0x66); }

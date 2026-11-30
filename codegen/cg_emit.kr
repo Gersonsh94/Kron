@@ -145,11 +145,15 @@ fn cg_e_jump(lbl: i64) -> i64 {
 // a "..." is an address: + moves it, it does not join.
 fn cg_e_block(n: ptr<Ast>) -> i64 {
     var s: ptr<Ast> = 0;
+    var prev: ptr<Ast> = 0;
     while n != 0 {
         if n.node_type != AST_BLOCK {
+            cg_prev_stmt = 0;
             return cg_emit(n);
         }
+        prev = s;
         s = n.left;
+        cg_prev_stmt = prev;
         if n.type_info == BLOCK_RAW {
             cg_in_raw += 1;
             kt_mark(s);
@@ -849,6 +853,9 @@ fn cg_e_if(n: ptr<Ast>) -> i64 {
 // data = the condition (0 loops forever), right = the body, left = the step
 // of a 'for'; continue lands just before the step
 fn cg_e_while(n: ptr<Ast>) -> i64 {
+    var before: ptr<Ast> = cg_prev_stmt;
+    // cg_loop.kr: a loop of pairs first, or the body's bounds checks left out
+    var marked: i64 = cg_lp_before(n, before);
     var top: i64 = new_label();
     var lend: i64 = new_label();
     var cont: i64 = new_label();
@@ -858,6 +865,8 @@ fn cg_e_while(n: ptr<Ast>) -> i64 {
         cg_cond_jz(n.data, lend);
     }
     cg_emit(n.right);
+    cg_lp_after(marked);
+    marked = 0;
     ir_ctl(IR_LABEL, cont);
     if n.left != 0 {
         kt_mark(n.left);

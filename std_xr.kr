@@ -1,0 +1,1312 @@
+kron_program
+kron_domain std_xr;
+kron_imports
+acquire_domain "std_gpu.kr";
+acquire_domain "std_json.kr";
+acquire_domain "std_os.kr";
+acquire_domain "std_file.kr";
+acquire_domain "std_time.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- virtual reality: a headset through OpenXR.
+//
+//     if xr_open() == 0 { say(xr_why()); return 1; }   // before gpu_open
+//     gpu_open(1280, 720);                // Vulkan, with what the headset asks
+//     xr_start(XR_STAGE);                 // the session, a target per eye
+//     var prog: i64 = gpu_shader(src);
+//     while xr_frame() {                  // false once the headset ends it
+//         if xr_should_draw() {
+//             var k: i64 = 0;
+//             while k < xr_eyes() {
+//                 xr_eye_begin(k, color4(10, 10, 20, 255));
+//                 var vp: Mat4 = m4_mul(xr_eye_proj(k, 0.05, 100.0), xr_eye_view(k));
+//                 gpu_set_mat4(prog, "mvp", m4_mul(vp, model));
+//                 gpu_draw(prog, cube, 0);
+//                 xr_eye_end(k);
+//                 k = k + 1;
+//             }
+//         }
+//         if xr_button(XR_RIGHT, XR_SELECT) { ... }
+//         xr_frame_end();
+//     }
+//     xr_close();
+//
+// Kron loads the OpenXR runtime itself, as the OpenXR loader does: the one
+// the system names active (Windows: the registry's ActiveRuntime; Linux:
+// active_runtime.json under XDG_CONFIG_HOME, ~/.config or /etc/xdg; the
+// XR_RUNTIME_JSON variable first, everywhere) -- SteamVR, the Oculus
+// app, Windows Mixed Reality, Monado. No openxr_loader library is needed.
+// Each eye is drawn into a render target of std_gpu (gpu_target) with the
+// usual gpu_draw calls; xr_eye_end copies it into the headset's image.
+// Vulkan only (Windows, Linux); on macOS and the web xr_open says why not.
+//
+//     xr_open()  xr_why()  xr_name()   the runtime and the headset
+//     xr_start(space)                   XR_LOCAL (seated) or XR_STAGE (room)
+//     xr_frame()  xr_should_draw()  xr_frame_end()
+//     xr_eyes()  xr_eye_size(k, 0 | 1)  width, height of eye k's image
+//     xr_eye_view(k)  xr_eye_proj(k, near, far)  xr_eye_pos(k)
+//     xr_eye_begin(k, clear)  xr_eye_end(k)  xr_eye_target(k)
+//     xr_head()                          the head's pose (Mat4, in the space)
+//     xr_hand_active(h)  xr_hand_pose(h)  h XR_LEFT or XR_RIGHT: the grip
+//     xr_trigger(h)  xr_squeeze(h)       0.0 .. 1.0
+//     xr_button(h, b)                    XR_SELECT (trigger click, A, X) or
+//                                        XR_MENU (menu, B)
+//     xr_vibrate(h, amplitude, seconds)
+//     xr_state()                         the session's state (XrSessionState)
+//     xr_quit()  xr_close()
+// =========================================================================
+
+const XR_LOCAL: i64 = 0;
+const XR_STAGE: i64 = 1;
+const XR_LEFT: i64 = 0;
+const XR_RIGHT: i64 = 1;
+const XR_SELECT: i64 = 0;
+const XR_MENU: i64 = 1;
+
+var xr_on: i64;           // 1 after xr_open
+var xr_why_t: text;       // why not
+var xr_name_t: text;
+var xr_gipa: i64;         // xrGetInstanceProcAddr of the runtime
+var xr_inst: i64;
+var xr_sys: i64;
+var xr_sess: i64;
+var xr_space: i64;
+var xr_headspace: i64;    // the VIEW space: the head
+var xr_state_now: i64;
+var xr_running: i64;      // the session was begun
+var xr_quit_asked: i64;
+var xr_in_frame: i64;     // between xrBeginFrame and xrEndFrame
+var xr_draw: i64;         // shouldRender of this frame
+var xr_time: i64;         // its predicted display time
+var xr_neyes: i64;
+var xr_drawn: i64;        // eyes drawn this frame (bits)
+var xr_s: [u8; 32768];    // structures handed to OpenXR, built in place
+var xr_sn: i64;
+var xr_fp: [i64; 64];     // functions, by XF_ number
+var xr_ext_buf: [u8; 8192]; // the Vulkan extensions the runtime asks for
+var xr_ext_ptr: [i64; 64];
+var xr_dext_buf: [u8; 8192];
+var xr_dext_ptr: [i64; 64];
+var xr_ew: [i64; 2];      // each eye: recommended width, height
+var xr_eh: [i64; 2];
+var xr_swap: [i64; 2];    // its swapchain
+var xr_simg: [i64; 16];   // its images: 8 an eye
+var xr_nsimg: [i64; 2];
+var xr_tgt: [i64; 2];     // its render target (std_gpu)
+var xr_views: [u8; 128];  // XrView x 2: pose and fov
+var xr_fmt: i64;          // the swapchain format
+var xr_aset: i64;         // the actions
+var xr_a_pose: i64;
+var xr_a_select: i64;
+var xr_a_menu: i64;
+var xr_a_trigger: i64;
+var xr_a_squeeze: i64;
+var xr_a_haptic: i64;
+var xr_hand_path: [i64; 2];
+var xr_hand_space: [i64; 2];
+var xr_hand_loc: [u8; 64]; // two poses: x y z, qx qy qz qw (f32), valid
+var xr_hand_ok: [i64; 2];
+var xr_head_loc: [u8; 32];
+var xr_head_ok: i64;
+var xr_dlopen_f: i64;     // Linux: dlopen and dlsym, found through the ELF's own imports
+var xr_f1: [f32; 1];
+
+const XF_CREATE_INSTANCE: i64 = 0;
+const XF_DESTROY_INSTANCE: i64 = 1;
+const XF_GET_SYSTEM: i64 = 2;
+const XF_GET_SYSTEM_PROPS: i64 = 3;
+const XF_VK_IEXT: i64 = 4;
+const XF_VK_DEXT: i64 = 5;
+const XF_VK_DEVICE: i64 = 6;
+const XF_VK_REQS: i64 = 7;
+const XF_CREATE_SESSION: i64 = 8;
+const XF_DESTROY_SESSION: i64 = 9;
+const XF_REF_SPACE: i64 = 10;
+const XF_VIEW_CONFIG_VIEWS: i64 = 11;
+const XF_SWAP_FORMATS: i64 = 12;
+const XF_CREATE_SWAP: i64 = 13;
+const XF_SWAP_IMAGES: i64 = 14;
+const XF_POLL: i64 = 15;
+const XF_BEGIN_SESSION: i64 = 16;
+const XF_END_SESSION: i64 = 17;
+const XF_WAIT_FRAME: i64 = 18;
+const XF_BEGIN_FRAME: i64 = 19;
+const XF_END_FRAME: i64 = 20;
+const XF_LOCATE_VIEWS: i64 = 21;
+const XF_ACQUIRE: i64 = 22;
+const XF_WAIT_IMAGE: i64 = 23;
+const XF_RELEASE: i64 = 24;
+const XF_REQUEST_EXIT: i64 = 25;
+const XF_STRING_TO_PATH: i64 = 26;
+const XF_ACTION_SET: i64 = 27;
+const XF_ACTION: i64 = 28;
+const XF_SUGGEST: i64 = 29;
+const XF_ATTACH: i64 = 30;
+const XF_SYNC: i64 = 31;
+const XF_STATE_BOOL: i64 = 32;
+const XF_STATE_FLOAT: i64 = 33;
+const XF_STATE_POSE: i64 = 34;
+const XF_ACTION_SPACE: i64 = 35;
+const XF_LOCATE_SPACE: i64 = 36;
+const XF_HAPTIC: i64 = 37;
+const XF_DESTROY_SWAP: i64 = 38;
+const XF_DESTROY_SPACE: i64 = 39;
+
+extern "libdl.so.2", "libc.so.6", "/usr/lib/libSystem.B.dylib" {
+    fn dlopen(path: i64, flags: i32) -> i64;
+}
+
+// ------------------------------------------------------------- helpers ---
+
+// a zeroed run of n bytes of xr_s, aligned to 8
+fn xs(n: i64) -> i64 {
+    var a: i64 = (xr_sn + 7) / 8 * 8;
+    if a + n > 32768 {
+        a = 0;
+    }
+    xr_sn = a + n;
+    var p: i64 = 0;
+    raw {
+        p = &xr_s[0] + a;
+        hp_zero(p, (n + 7) / 8 * 8);
+    }
+    return p;
+}
+
+fn xr_rf32(p: i64, off: i64) -> f64 {
+    raw { poke32(&xr_f1[0], peek32(p + off)); }
+    return xr_f1[0];
+}
+
+// an XrResult: the low 32 bits, signed
+fn xr_res(r: i64) -> i64 {
+    return (r << 32) >> 32;
+}
+
+fn xr_fail(what: i64, r: i64) -> i64 {
+    xr_why_t = text_new();
+    text_add(xr_why_t, what);
+    if r != 0 {
+        text_add(xr_why_t, " (XrResult ");
+        text_add_int(xr_why_t, r);
+        text_add(xr_why_t, ")");
+    }
+    return 0;
+}
+
+// C functions of the runtime: c_call with up to six arguments
+fn xc(f: i64, a: i64, b: i64, c: i64, d: i64, e: i64, g: i64) -> i64 {
+    var r: i64 = 0;
+    var p: i64 = xr_fp[f];
+    if p == 0 { return 0 - 1; }
+    raw { r = c_call(p, a, b, c, d, e, g); }
+    return xr_res(r);
+}
+
+// a function of the runtime by its name, into xr_fp[k]
+fn xr_proc(k: i64, name: i64) -> i64 {
+    var slot: i64 = 0;
+    var r: i64 = 0;
+    raw {
+        slot = &xr_fp[0] + k * 8;
+        r = c_call(xr_gipa, xr_inst, name, slot);
+    }
+    if xr_res(r) != 0 {
+        xr_fp[k] = 0;
+        return 0;
+    }
+    return 1;
+}
+
+// a path of OpenXR's: "/user/hand/left" ...
+fn xr_path(s: i64) -> i64 {
+    var out: [i64; 1];
+    var r: i64 = 0;
+    raw { r = xc(XF_STRING_TO_PATH, xr_inst, s, &out[0], 0, 0, 0); }
+    if r != 0 { return 0; }
+    return out[0];
+}
+
+// the bytes of a text into a buffer, NUL-ended
+fn xr_cpy(dst: i64, s: i64, cap: i64) -> i64 {
+    var n: i64 = text_len(s);
+    if n > cap - 1 { n = cap - 1; }
+    var i: i64 = 0;
+    raw {
+        while i < n {
+            poke8(dst + i, text_at(s, i));
+            i = i + 1;
+        }
+        poke8(dst + n, 0);
+    }
+    return n;
+}
+
+// -------------------------------------------------------- the runtime ---
+
+// the JSON file that names the active runtime, "" when none is found
+fn xr_runtime_json() -> text {
+    if env_has("XR_RUNTIME_JSON") {
+        return env_get("XR_RUNTIME_JSON");
+    }
+    if target_os() == 1 {
+        return xr_registry_runtime();
+    }
+    var cands: list<text> = [];
+    if env_has("XDG_CONFIG_HOME") {
+        list_add(cands, env_get("XDG_CONFIG_HOME") + "/openxr/1/active_runtime.json");
+    }
+    if env_has("HOME") {
+        list_add(cands, env_get("HOME") + "/.config/openxr/1/active_runtime.json");
+    }
+    list_add(cands, "/etc/xdg/openxr/1/active_runtime.json");
+    list_add(cands, "/usr/local/etc/xdg/openxr/1/active_runtime.json");
+    var i: i64 = 0;
+    while i < list_len(cands) {
+        if file_exists(list_get(cands, i)) {
+            return list_get(cands, i);
+        }
+        i = i + 1;
+    }
+    return text_new();
+}
+
+// Windows: HKLM\SOFTWARE\Khronos\OpenXR\1, ActiveRuntime
+fn xr_registry_runtime() -> text {
+    var buf: [u8; 1024];
+    var size: [i64; 1];
+    size[0] = 1000;
+    var r: i64 = 1;
+    raw {
+        var adv: i64 = dll_load("advapi32.dll");
+        if adv != 0 {
+            var get: i64 = dll_proc(adv, "RegGetValueA");
+            if get != 0 {
+                // HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ (2)
+                r = call get(0 - 2147483646, "SOFTWARE\\Khronos\\OpenXR\\1", "ActiveRuntime", 2, 0, &buf[0], &size[0]);
+            }
+        }
+    }
+    if r != 0 { return text_new(); }
+    var n: i64 = 0;
+    raw {
+        while n < 1000 && peek8(&buf[0] + n) != 0 {
+            n = n + 1;
+        }
+    }
+    var t: text = "";
+    raw { t = text_from_bytes(&buf[0], n); }
+    return t;
+}
+
+// the library the JSON names, relative to the JSON's folder when relative
+fn xr_runtime_lib(json: text) -> text {
+    var src: text = file_read_all(json);
+    if failed() { return text_new(); }
+    var v: i64 = json_parse(src);
+    if failed() || v == 0 { return text_new(); }
+    var rt: i64 = json_get(v, "runtime");
+    if rt == 0 { return text_new(); }
+    var lp: i64 = json_get(rt, "library_path");
+    if lp == 0 { return text_new(); }
+    var lib: text = json_text(lp);
+    if text_len(lib) == 0 { return lib; }
+    var c0: i64 = text_at(lib, 0);
+    var absolute: i64 = 0;
+    if c0 == 47 || c0 == 92 { absolute = 1; }
+    if text_len(lib) > 1 && text_at(lib, 1) == 58 { absolute = 1; }
+    // a bare name ("libfoo.so") is the system's to find
+    if text_find(lib, "/") < 0 && text_find(lib, "\\") < 0 { absolute = 1; }
+    if absolute == 1 { return lib; }
+    var cut: i64 = text_len(json) - 1;
+    while cut >= 0 && text_at(json, cut) != 47 && text_at(json, cut) != 92 {
+        cut = cut - 1;
+    }
+    if cut < 0 { return lib; }
+    var full: text = text_part(json, 0, cut + 1) + lib;
+    if file_exists(full) { return full; }
+    // the JSON reached through a link (active_runtime.json usually is):
+    // the library by its own name, where the system keeps libraries
+    var b: i64 = text_len(lib) - 1;
+    while b >= 0 && text_at(lib, b) != 47 && text_at(lib, b) != 92 {
+        b = b - 1;
+    }
+    return text_part(lib, b + 1, text_len(lib) - b - 1);
+}
+
+// load it and ask for xrGetInstanceProcAddr (the loader's negotiation)
+fn xr_load(lib: text) -> i64 {
+    var h: i64 = 0;
+    var neg: i64 = 0;
+    var cs: i64 = text_cstr(lib);
+    raw {
+        if target_os() == 1 {
+            h = dll_load(cs);
+            if h != 0 { neg = dll_proc(h, "xrNegotiateLoaderRuntimeInterface"); }
+        } else {
+            h = dlopen(cs, 2);
+            if h != 0 { neg = dlsym(h, "xrNegotiateLoaderRuntimeInterface"); }
+        }
+    }
+    if failed() || h == 0 {
+        return xr_fail("the OpenXR runtime's library could not be loaded", 0);
+    }
+    if neg == 0 {
+        return xr_fail("the OpenXR runtime has no xrNegotiateLoaderRuntimeInterface", 0);
+    }
+    xr_sn = 0;
+    var li: i64 = xs(40);
+    w32(li, 0, 1);                      // XR_LOADER_INTERFACE_STRUCT_LOADER_INFO
+    w32(li, 4, 1);
+    w64(li, 8, 40);
+    w32(li, 16, 1);                     // interface versions 1 .. 1
+    w32(li, 20, 1);
+    w64(li, 24, 1 << 48);               // OpenXR 1.0.0 ..
+    w64(li, 32, (1 << 48) | (1023 << 32) | 4095);
+    var rq: i64 = xs(40);
+    w32(rq, 0, 3);                      // XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST
+    w32(rq, 4, 1);
+    w64(rq, 8, 40);
+    var r: i64 = 0;
+    raw { r = c_call(neg, li, rq); }
+    if xr_res(r) != 0 {
+        return xr_fail("the OpenXR runtime refused the loader's interface", xr_res(r));
+    }
+    xr_gipa = r64(rq, 32);
+    if xr_gipa == 0 {
+        return xr_fail("the OpenXR runtime gave no xrGetInstanceProcAddr", 0);
+    }
+    return 1;
+}
+
+// the functions an instance has
+fn xr_procs() -> i64 {
+    xr_proc(XF_DESTROY_INSTANCE, "xrDestroyInstance");
+    xr_proc(XF_GET_SYSTEM, "xrGetSystem");
+    xr_proc(XF_GET_SYSTEM_PROPS, "xrGetSystemProperties");
+    xr_proc(XF_VK_IEXT, "xrGetVulkanInstanceExtensionsKHR");
+    xr_proc(XF_VK_DEXT, "xrGetVulkanDeviceExtensionsKHR");
+    xr_proc(XF_VK_DEVICE, "xrGetVulkanGraphicsDeviceKHR");
+    xr_proc(XF_VK_REQS, "xrGetVulkanGraphicsRequirementsKHR");
+    xr_proc(XF_CREATE_SESSION, "xrCreateSession");
+    xr_proc(XF_DESTROY_SESSION, "xrDestroySession");
+    xr_proc(XF_REF_SPACE, "xrCreateReferenceSpace");
+    xr_proc(XF_VIEW_CONFIG_VIEWS, "xrEnumerateViewConfigurationViews");
+    xr_proc(XF_SWAP_FORMATS, "xrEnumerateSwapchainFormats");
+    xr_proc(XF_CREATE_SWAP, "xrCreateSwapchain");
+    xr_proc(XF_SWAP_IMAGES, "xrEnumerateSwapchainImages");
+    xr_proc(XF_POLL, "xrPollEvent");
+    xr_proc(XF_BEGIN_SESSION, "xrBeginSession");
+    xr_proc(XF_END_SESSION, "xrEndSession");
+    xr_proc(XF_WAIT_FRAME, "xrWaitFrame");
+    xr_proc(XF_BEGIN_FRAME, "xrBeginFrame");
+    xr_proc(XF_END_FRAME, "xrEndFrame");
+    xr_proc(XF_LOCATE_VIEWS, "xrLocateViews");
+    xr_proc(XF_ACQUIRE, "xrAcquireSwapchainImage");
+    xr_proc(XF_WAIT_IMAGE, "xrWaitSwapchainImage");
+    xr_proc(XF_RELEASE, "xrReleaseSwapchainImage");
+    xr_proc(XF_REQUEST_EXIT, "xrRequestExitSession");
+    xr_proc(XF_STRING_TO_PATH, "xrStringToPath");
+    xr_proc(XF_ACTION_SET, "xrCreateActionSet");
+    xr_proc(XF_ACTION, "xrCreateAction");
+    xr_proc(XF_SUGGEST, "xrSuggestInteractionProfileBindings");
+    xr_proc(XF_ATTACH, "xrAttachSessionActionSets");
+    xr_proc(XF_SYNC, "xrSyncActions");
+    xr_proc(XF_STATE_BOOL, "xrGetActionStateBoolean");
+    xr_proc(XF_STATE_FLOAT, "xrGetActionStateFloat");
+    xr_proc(XF_STATE_POSE, "xrGetActionStatePose");
+    xr_proc(XF_ACTION_SPACE, "xrCreateActionSpace");
+    xr_proc(XF_LOCATE_SPACE, "xrLocateSpace");
+    xr_proc(XF_HAPTIC, "xrApplyHapticFeedback");
+    xr_proc(XF_DESTROY_SWAP, "xrDestroySwapchain");
+    xr_proc(XF_DESTROY_SPACE, "xrDestroySpace");
+    return 1;
+}
+
+// a list of names separated by spaces, as the runtime writes them, into
+// pointers to each (NUL-ended in place): how many
+fn xr_split(buf: i64, ptrs: i64) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    var start: i64 = 1;
+    raw {
+        while peek8(buf + i) != 0 && n < 63 {
+            var c: i64 = peek8(buf + i);
+            if c == 32 {
+                poke8(buf + i, 0);
+                start = 1;
+            } else if start == 1 {
+                poke(ptrs + n * 8, buf + i);
+                n = n + 1;
+                start = 0;
+            }
+            i = i + 1;
+        }
+    }
+    return n;
+}
+
+// the card the headset is attached to, for std_gpu: asked of the runtime
+// once Vulkan's instance is there
+fn xr_pick_device(vk_instance: i64) -> i64 {
+    var pd: [i64; 1];
+    pd[0] = 0;
+    var r: i64 = 0;
+    raw { r = xc(XF_VK_DEVICE, xr_inst, xr_sys, vk_instance, &pd[0], 0, 0); }
+    if r != 0 { return 0; }
+    return pd[0];
+}
+
+// the runtime and the headset: 1 when there is one, before gpu_open; else
+// 0, and xr_why() says why
+fn xr_open() -> i64 {
+    if xr_on == 1 { return 1; }
+    xr_why_t = text_new();
+    xr_name_t = text_new();
+    if target_os() != 1 && target_os() != 2 {
+        return xr_fail("OpenXR is for Windows and Linux here", 0);
+    }
+    if win_is_web() {
+        return xr_fail("WebXR is not in browsers with WebGPU yet (XRGPUBinding is experimental): no headset on the web", 0);
+    }
+    if win_is_mac() {
+        return xr_fail("there is no OpenXR runtime on macOS (and std_gpu draws with Metal there)", 0);
+    }
+    var json: text = xr_runtime_json();
+    if text_len(json) == 0 {
+        return xr_fail("no OpenXR runtime is installed: SteamVR, the Oculus app, Windows Mixed Reality or Monado sets one", 0);
+    }
+    var lib: text = xr_runtime_lib(json);
+    if text_len(lib) == 0 {
+        return xr_fail("the active OpenXR runtime's JSON names no library", 0);
+    }
+    if xr_load(lib) == 0 { return 0; }
+    // the instance, with the Vulkan extension
+    var p: i64 = 0;
+    raw {
+        p = &xr_fp[0] + XF_CREATE_INSTANCE * 8;
+        c_call(xr_gipa, 0, "xrCreateInstance", p);
+    }
+    if xr_fp[XF_CREATE_INSTANCE] == 0 {
+        return xr_fail("the OpenXR runtime has no xrCreateInstance", 0);
+    }
+    xr_sn = 0;
+    var names: i64 = xs(8);
+    raw { poke(names, "XR_KHR_vulkan_enable"); }
+    var ci: i64 = xs(328);
+    w32(ci, 0, 3);                      // XR_TYPE_INSTANCE_CREATE_INFO
+    raw {
+        hp_copy(ci + 24, "Kron", 5);
+        hp_copy(ci + 24 + 132, "Kron", 5);
+    }
+    w32(ci, 24 + 128, 1);
+    w64(ci, 24 + 264, 1 << 48);         // OpenXR 1.0
+    w32(ci, 312, 1);
+    w64(ci, 320, names);
+    var inst: [i64; 1];
+    var r: i64 = 0;
+    raw { r = xc(XF_CREATE_INSTANCE, ci, &inst[0], 0, 0, 0, 0); }
+    if r != 0 {
+        return xr_fail("the OpenXR runtime refused an instance with Vulkan (XR_KHR_vulkan_enable)", r);
+    }
+    xr_inst = inst[0];
+    xr_procs();
+    // the headset
+    var gi: i64 = xs(24);
+    w32(gi, 0, 4);                      // XR_TYPE_SYSTEM_GET_INFO
+    w32(gi, 16, 1);                     // a head-mounted display
+    var sys: [i64; 1];
+    raw { r = xc(XF_GET_SYSTEM, xr_inst, gi, &sys[0], 0, 0, 0); }
+    if r != 0 {
+        xr_close_instance();
+        if r == 0 - 50 {
+            return xr_fail("no headset is connected (the runtime has none to give)", r);
+        }
+        return xr_fail("the OpenXR runtime gave no headset", r);
+    }
+    xr_sys = sys[0];
+    var sp: i64 = xs(304);
+    w32(sp, 0, 5);                      // XR_TYPE_SYSTEM_PROPERTIES
+    raw { r = xc(XF_GET_SYSTEM_PROPS, xr_inst, xr_sys, sp, 0, 0, 0); }
+    if r == 0 {
+        var n: i64 = 0;
+        raw {
+            while n < 255 && peek8(sp + 28 + n) != 0 {
+                n = n + 1;
+            }
+            xr_name_t = text_from_bytes(sp + 28, n);
+        }
+    }
+    // what Vulkan has to have: the instance's and the device's extensions
+    var count: [i64; 1];
+    count[0] = 0;
+    var eb: i64 = 0;
+    var ep: i64 = 0;
+    raw {
+        eb = &xr_ext_buf[0];
+        ep = &xr_ext_ptr[0];
+        r = xc(XF_VK_IEXT, xr_inst, xr_sys, 8000, &count[0], eb, 0);
+    }
+    if r != 0 {
+        xr_close_instance();
+        return xr_fail("the OpenXR runtime does not say what Vulkan needs", r);
+    }
+    gpu_xr_ni = xr_split(eb, ep);
+    gpu_xr_pi = ep;
+    raw {
+        eb = &xr_dext_buf[0];
+        ep = &xr_dext_ptr[0];
+        r = xc(XF_VK_DEXT, xr_inst, xr_sys, 8000, &count[0], eb, 0);
+    }
+    if r != 0 {
+        xr_close_instance();
+        return xr_fail("the OpenXR runtime does not say what the Vulkan device needs", r);
+    }
+    gpu_xr_nd = xr_split(eb, ep);
+    gpu_xr_pd = ep;
+    // asked before a session, as the extension requires
+    var req: i64 = xs(32);
+    w32(req, 0, 1000025002);
+    raw { r = xc(XF_VK_REQS, xr_inst, xr_sys, req, 0, 0, 0); }
+    gpu_xr_pick = xr_pick_device;
+    gpu_xr_on = 1;
+    xr_on = 1;
+    return 1;
+}
+
+fn xr_close_instance() -> i64 {
+    if xr_inst != 0 {
+        xc(XF_DESTROY_INSTANCE, xr_inst, 0, 0, 0, 0, 0);
+        xr_inst = 0;
+    }
+    return 0;
+}
+
+fn xr_why() -> text {
+    return xr_why_t;
+}
+
+fn xr_name() -> text {
+    return xr_name_t;
+}
+
+// ------------------------------------------------------------ session ---
+
+// the session on std_gpu's Vulkan device; space XR_LOCAL or XR_STAGE.
+// Each eye gets a render target of the size the headset recommends, and a
+// swapchain the target is copied into.
+fn xr_start(space: i64) -> i64 {
+    if xr_on == 0 {
+        fail "OpenXR is not open" hint "xr_open first, then gpu_open";
+    }
+    if gpu_on == 0 || gpu_kind != 1 {
+        fail "the GPU is not open with Vulkan" hint "gpu_open after xr_open";
+    }
+    if xr_sess != 0 {
+        fail "the session is started already" hint "xr_close ends it";
+    }
+    xr_sn = 0;
+    var bind: i64 = xs(48);
+    w32(bind, 0, 1000025000);           // XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR
+    w64(bind, 16, vk_inst);
+    w64(bind, 24, vk_pd);
+    w64(bind, 32, vk_dev);
+    w32(bind, 40, vk_family);
+    w32(bind, 44, 0);
+    var sc: i64 = xs(32);
+    w32(sc, 0, 8);                      // XR_TYPE_SESSION_CREATE_INFO
+    w64(sc, 8, bind);
+    w64(sc, 24, xr_sys);
+    var out: [i64; 1];
+    var r: i64 = 0;
+    raw { r = xc(XF_CREATE_SESSION, xr_inst, sc, &out[0], 0, 0, 0); }
+    if r != 0 {
+        xr_fail("the OpenXR runtime refused the session on this Vulkan device", r);
+        say(xr_why_t);
+        fail "the XR session could not be made" hint "the line above says why";
+    }
+    xr_sess = out[0];
+    xr_state_now = 0;
+    // the space the poses are given in, and the head's
+    var rs: i64 = xs(48);
+    w32(rs, 0, 37);                     // XR_TYPE_REFERENCE_SPACE_CREATE_INFO
+    if space == XR_STAGE {
+        w32(rs, 16, 3);
+    } else {
+        w32(rs, 16, 2);
+    }
+    wf32(rs, 20 + 12, 1.0);             // the identity: w of the orientation
+    raw { r = xc(XF_REF_SPACE, xr_sess, rs, &out[0], 0, 0, 0); }
+    if r != 0 && space == XR_STAGE {
+        // a headset without a room set up: the local space
+        w32(rs, 16, 2);
+        raw { r = xc(XF_REF_SPACE, xr_sess, rs, &out[0], 0, 0, 0); }
+    }
+    if r != 0 {
+        fail "the XR runtime gave no reference space" hint "the headset's software may need setting up";
+    }
+    xr_space = out[0];
+    w32(rs, 16, 1);                     // XR_REFERENCE_SPACE_TYPE_VIEW: the head
+    raw { r = xc(XF_REF_SPACE, xr_sess, rs, &out[0], 0, 0, 0); }
+    if r == 0 { xr_headspace = out[0]; }
+    // the eyes: their recommended sizes
+    var cnt: [i64; 1];
+    cnt[0] = 0;
+    var vv: i64 = xs(40 * 4);
+    var k: i64 = 0;
+    while k < 4 {
+        w32(vv + k * 40, 0, 41);        // XR_TYPE_VIEW_CONFIGURATION_VIEW
+        k = k + 1;
+    }
+    raw { r = xc(XF_VIEW_CONFIG_VIEWS, xr_inst, xr_sys, 2, 4, &cnt[0], vv); }
+    if r != 0 || cnt[0] < 1 {
+        fail "the XR runtime gave no eyes for a stereo headset" hint "update the headset's software";
+    }
+    xr_neyes = cnt[0];
+    if xr_neyes > 2 { xr_neyes = 2; }
+    var e: i64 = 0;
+    while e < xr_neyes {
+        xr_ew[e] = r32(vv + e * 40, 16);
+        xr_eh[e] = r32(vv + e * 40, 24);
+        if xr_ew[e] > 4096 { xr_ew[e] = 4096; }
+        if xr_eh[e] > 4096 { xr_eh[e] = 4096; }
+        e = e + 1;
+    }
+    // the format: B8G8R8A8 as std_gpu's targets, else R8G8B8A8 (the blit
+    // swaps them), the sRGB ones last
+    var fm: i64 = xs(8 * 64);
+    raw { r = xc(XF_SWAP_FORMATS, xr_sess, 64, &cnt[0], fm, 0, 0); }
+    xr_fmt = 0;
+    var want: [i64; 4];
+    want[0] = 44; want[1] = 37; want[2] = 50; want[3] = 43;
+    var wi: i64 = 0;
+    while wi < 4 && xr_fmt == 0 {
+        var j: i64 = 0;
+        while j < cnt[0] {
+            if r64(fm, j * 8) == want[wi] { xr_fmt = want[wi]; }
+            j = j + 1;
+        }
+        wi = wi + 1;
+    }
+    if xr_fmt == 0 {
+        fail "the XR runtime offers no 8-bit colour format" hint "update the headset's software";
+    }
+    k = 0;
+    while k < xr_neyes {
+        xr_sn = 0;
+        var ci: i64 = xs(64);
+        w32(ci, 0, 9);                  // XR_TYPE_SWAPCHAIN_CREATE_INFO
+        w64(ci, 24, 1 | 16);            // colour attachment, copied into
+        w64(ci, 32, xr_fmt);
+        w32(ci, 40, 1);
+        w32(ci, 44, xr_ew[k]);
+        w32(ci, 48, xr_eh[k]);
+        w32(ci, 52, 1);
+        w32(ci, 56, 1);
+        w32(ci, 60, 1);
+        raw { r = xc(XF_CREATE_SWAP, xr_sess, ci, &out[0], 0, 0, 0); }
+        if r != 0 {
+            fail "the XR runtime refused a swapchain" hint "update the headset's software";
+        }
+        xr_swap[k] = out[0];
+        var im: i64 = xs(24 * 8);
+        var q: i64 = 0;
+        while q < 8 {
+            w32(im + q * 24, 0, 1000025001);   // XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR
+            q = q + 1;
+        }
+        raw { r = xc(XF_SWAP_IMAGES, xr_swap[k], 8, &cnt[0], im, 0, 0); }
+        if r != 0 || cnt[0] < 1 {
+            fail "the XR swapchain has no images" hint "update the headset's software";
+        }
+        xr_nsimg[k] = cnt[0];
+        q = 0;
+        while q < cnt[0] && q < 8 {
+            xr_simg[k * 8 + q] = r64(im + q * 24, 16);
+            q = q + 1;
+        }
+        xr_tgt[k] = gpu_target(xr_ew[k], xr_eh[k]);
+        k = k + 1;
+    }
+    xr_actions();
+    return 1;
+}
+
+// the controllers: a pose, select, menu, trigger, squeeze and vibration a
+// hand, suggested for the simple controller, Oculus Touch and Valve Index
+fn xr_actions() -> i64 {
+    xr_sn = 0;
+    var r: i64 = 0;
+    var out: [i64; 1];
+    var ai: i64 = xs(216);
+    w32(ai, 0, 28);                     // XR_TYPE_ACTION_SET_CREATE_INFO
+    raw {
+        hp_copy(ai + 16, "kron", 5);
+        hp_copy(ai + 80, "Kron", 5);
+    }
+    raw { r = xc(XF_ACTION_SET, xr_inst, ai, &out[0], 0, 0, 0); }
+    if r != 0 { return 0; }
+    xr_aset = out[0];
+    xr_hand_path[0] = xr_path("/user/hand/left");
+    xr_hand_path[1] = xr_path("/user/hand/right");
+    xr_a_pose = xr_action("grip", "Grip", 4);
+    xr_a_select = xr_action("select", "Select", 1);
+    xr_a_menu = xr_action("menu", "Menu", 1);
+    xr_a_trigger = xr_action("trigger", "Trigger", 2);
+    xr_a_squeeze = xr_action("squeeze", "Squeeze", 2);
+    xr_a_haptic = xr_action("haptic", "Haptic", 100);
+    xr_suggest_simple();
+    xr_suggest_touch();
+    xr_suggest_index();
+    // attached, and a space a hand for its pose
+    xr_sn = 0;
+    var sets: i64 = xs(8);
+    w64(sets, 0, xr_aset);
+    var at: i64 = xs(32);
+    w32(at, 0, 60);                     // XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO
+    w32(at, 16, 1);
+    w64(at, 24, sets);
+    raw { r = xc(XF_ATTACH, xr_sess, at, 0, 0, 0, 0); }
+    var h: i64 = 0;
+    while h < 2 {
+        var sp: i64 = xs(64);
+        w32(sp, 0, 38);                 // XR_TYPE_ACTION_SPACE_CREATE_INFO
+        w64(sp, 16, xr_a_pose);
+        w64(sp, 24, xr_hand_path[h]);
+        wf32(sp, 32 + 12, 1.0);
+        raw { r = xc(XF_ACTION_SPACE, xr_sess, sp, &out[0], 0, 0, 0); }
+        if r == 0 { xr_hand_space[h] = out[0]; }
+        h = h + 1;
+    }
+    return 1;
+}
+
+fn xr_action(name: i64, local: i64, kind: i64) -> i64 {
+    var ac: i64 = xs(224);
+    var subs: i64 = xs(16);
+    w64(subs, 0, xr_hand_path[0]);
+    w64(subs, 8, xr_hand_path[1]);
+    w32(ac, 0, 29);                     // XR_TYPE_ACTION_CREATE_INFO
+    raw {
+        hp_copy(ac + 16, name, text_len(name) + 1);
+        hp_copy(ac + 96, local, text_len(local) + 1);
+    }
+    w32(ac, 80, kind);
+    w32(ac, 84, 2);
+    w64(ac, 88, subs);
+    var out: [i64; 1];
+    var r: i64 = 0;
+    raw { r = xc(XF_ACTION, xr_aset, ac, &out[0], 0, 0, 0); }
+    if r != 0 { return 0; }
+    return out[0];
+}
+
+// suggested bindings: n pairs (action, path) for a profile
+fn xr_suggest(profile: i64, acts: i64, paths: i64, n: i64) -> i64 {
+    var sb: i64 = xs(16 * n);
+    var k: i64 = 0;
+    var m: i64 = 0;
+    while k < n {
+        var pth: i64 = xr_path(r64(paths, k * 8));
+        if pth != 0 && r64(acts, k * 8) != 0 {
+            w64(sb, m * 16, r64(acts, k * 8));
+            w64(sb, m * 16 + 8, pth);
+            m = m + 1;
+        }
+        k = k + 1;
+    }
+    var ip: i64 = xs(40);
+    w32(ip, 0, 51);                     // XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING
+    w64(ip, 16, xr_path(profile));
+    w32(ip, 24, m);
+    w64(ip, 32, sb);
+    return xc(XF_SUGGEST, xr_inst, ip, 0, 0, 0, 0);
+}
+
+fn xr_put2(acts: i64, paths: i64, k: i64, a: i64, p: i64) -> i64 {
+    w64(acts, k * 8, a);
+    raw { poke(paths + k * 8, p); }
+    return k + 1;
+}
+
+fn xr_suggest_simple() -> i64 {
+    xr_sn = 0;
+    var a: i64 = xs(8 * 16);
+    var p: i64 = xs(8 * 16);
+    var k: i64 = 0;
+    k = xr_put2(a, p, k, xr_a_pose, "/user/hand/left/input/grip/pose");
+    k = xr_put2(a, p, k, xr_a_pose, "/user/hand/right/input/grip/pose");
+    k = xr_put2(a, p, k, xr_a_select, "/user/hand/left/input/select/click");
+    k = xr_put2(a, p, k, xr_a_select, "/user/hand/right/input/select/click");
+    k = xr_put2(a, p, k, xr_a_menu, "/user/hand/left/input/menu/click");
+    k = xr_put2(a, p, k, xr_a_menu, "/user/hand/right/input/menu/click");
+    k = xr_put2(a, p, k, xr_a_haptic, "/user/hand/left/output/haptic");
+    k = xr_put2(a, p, k, xr_a_haptic, "/user/hand/right/output/haptic");
+    return xr_suggest("/interaction_profiles/khr/simple_controller", a, p, k);
+}
+
+fn xr_suggest_touch() -> i64 {
+    xr_sn = 0;
+    var a: i64 = xs(8 * 16);
+    var p: i64 = xs(8 * 16);
+    var k: i64 = 0;
+    k = xr_put2(a, p, k, xr_a_pose, "/user/hand/left/input/grip/pose");
+    k = xr_put2(a, p, k, xr_a_pose, "/user/hand/right/input/grip/pose");
+    k = xr_put2(a, p, k, xr_a_select, "/user/hand/left/input/x/click");
+    k = xr_put2(a, p, k, xr_a_select, "/user/hand/right/input/a/click");
+    k = xr_put2(a, p, k, xr_a_menu, "/user/hand/left/input/menu/click");
+    k = xr_put2(a, p, k, xr_a_menu, "/user/hand/right/input/b/click");
+    k = xr_put2(a, p, k, xr_a_trigger, "/user/hand/left/input/trigger/value");
+    k = xr_put2(a, p, k, xr_a_trigger, "/user/hand/right/input/trigger/value");
+    k = xr_put2(a, p, k, xr_a_squeeze, "/user/hand/left/input/squeeze/value");
+    k = xr_put2(a, p, k, xr_a_squeeze, "/user/hand/right/input/squeeze/value");
+    k = xr_put2(a, p, k, xr_a_haptic, "/user/hand/left/output/haptic");
+    k = xr_put2(a, p, k, xr_a_haptic, "/user/hand/right/output/haptic");
+    return xr_suggest("/interaction_profiles/oculus/touch_controller", a, p, k);
+}
+
+fn xr_suggest_index() -> i64 {
+    xr_sn = 0;
+    var a: i64 = xs(8 * 16);
+    var p: i64 = xs(8 * 16);
+    var k: i64 = 0;
+    k = xr_put2(a, p, k, xr_a_pose, "/user/hand/left/input/grip/pose");
+    k = xr_put2(a, p, k, xr_a_pose, "/user/hand/right/input/grip/pose");
+    k = xr_put2(a, p, k, xr_a_select, "/user/hand/left/input/a/click");
+    k = xr_put2(a, p, k, xr_a_select, "/user/hand/right/input/a/click");
+    k = xr_put2(a, p, k, xr_a_menu, "/user/hand/left/input/b/click");
+    k = xr_put2(a, p, k, xr_a_menu, "/user/hand/right/input/b/click");
+    k = xr_put2(a, p, k, xr_a_trigger, "/user/hand/left/input/trigger/value");
+    k = xr_put2(a, p, k, xr_a_trigger, "/user/hand/right/input/trigger/value");
+    k = xr_put2(a, p, k, xr_a_squeeze, "/user/hand/left/input/squeeze/value");
+    k = xr_put2(a, p, k, xr_a_squeeze, "/user/hand/right/input/squeeze/value");
+    k = xr_put2(a, p, k, xr_a_haptic, "/user/hand/left/output/haptic");
+    k = xr_put2(a, p, k, xr_a_haptic, "/user/hand/right/output/haptic");
+    return xr_suggest("/interaction_profiles/valve/index_controller", a, p, k);
+}
+
+// ------------------------------------------------------------- frames ---
+
+// the runtime's events: the session's state, begun and ended as it asks
+fn xr_events() -> i64 {
+    var ev: i64 = 0;
+    var r: i64 = 0;
+    var guard: i64 = 0;
+    while guard < 64 {
+        xr_sn = 0;
+        ev = xs(4016);
+        w32(ev, 0, 16);                 // XR_TYPE_EVENT_DATA_BUFFER
+        raw { r = xc(XF_POLL, xr_inst, ev, 0, 0, 0, 0); }
+        if r != 0 { return 1; }         // XR_EVENT_UNAVAILABLE: no more
+        var t: i64 = r32(ev, 0);
+        if t == 17 {                    // instance loss pending
+            xr_quit_asked = 2;
+        }
+        if t == 18 {                    // session state changed
+            xr_state_now = r32(ev, 24);
+            if xr_state_now == 2 {      // ready: begun
+                var bi: i64 = xs(24);
+                w32(bi, 0, 10);
+                w32(bi, 16, 2);         // primary stereo
+                raw { r = xc(XF_BEGIN_SESSION, xr_sess, bi, 0, 0, 0, 0); }
+                if r == 0 { xr_running = 1; }
+            }
+            if xr_state_now == 6 {      // stopping: ended
+                xc(XF_END_SESSION, xr_sess, 0, 0, 0, 0, 0);
+                xr_running = 0;
+            }
+            if xr_state_now == 8 || xr_state_now == 7 {
+                xr_quit_asked = 2;      // exiting, loss pending
+            }
+        }
+        guard = guard + 1;
+    }
+    return 1;
+}
+
+// a frame: 1 while the session lasts (its state may not draw yet: see
+// xr_should_draw), 0 once it has ended. Every 1 is followed by
+// xr_frame_end.
+fn xr_frame() -> i64 {
+    if xr_sess == 0 {
+        fail "the session is not started" hint "xr_start first";
+    }
+    xr_events();
+    if xr_quit_asked == 2 { return 0; }
+    xr_draw = 0;
+    xr_drawn = 0;
+    xr_in_frame = 0;
+    if xr_running == 0 {
+        // not begun yet (or stopped): wait a little for the runtime
+        time_sleep(10);
+        return 1;
+    }
+    xr_sn = 0;
+    var wi: i64 = xs(16);
+    w32(wi, 0, 33);                     // XR_TYPE_FRAME_WAIT_INFO
+    var fs: i64 = xs(40);
+    w32(fs, 0, 44);                     // XR_TYPE_FRAME_STATE
+    var r: i64 = 0;
+    raw { r = xc(XF_WAIT_FRAME, xr_sess, wi, fs, 0, 0, 0); }
+    if r != 0 { return 1; }
+    xr_time = r64(fs, 16);
+    xr_draw = r32(fs, 32);
+    var bi: i64 = xs(16);
+    w32(bi, 0, 46);                     // XR_TYPE_FRAME_BEGIN_INFO
+    raw { r = xc(XF_BEGIN_FRAME, xr_sess, bi, 0, 0, 0, 0); }
+    if r < 0 { return 1; }
+    xr_in_frame = 1;
+    // where the eyes are, and the head and the hands
+    var li: i64 = xs(40);
+    w32(li, 0, 6);                      // XR_TYPE_VIEW_LOCATE_INFO
+    w32(li, 16, 2);
+    w64(li, 24, xr_time);
+    w64(li, 32, xr_space);
+    var vs2: i64 = xs(24);
+    w32(vs2, 0, 11);                    // XR_TYPE_VIEW_STATE
+    var vw: i64 = 0;
+    raw { vw = &xr_views[0]; }
+    hp_zero(vw, 128);
+    w32(vw, 0, 7);
+    w32(vw + 64, 0, 7);
+    var cnt: [i64; 1];
+    raw { r = xc(XF_LOCATE_VIEWS, xr_sess, li, vs2, 2, &cnt[0], vw); }
+    xr_sync_input();
+    return 1;
+}
+
+// the actions synced, the hands and the head located
+fn xr_sync_input() -> i64 {
+    var r: i64 = 0;
+    if xr_aset != 0 {
+        var act: i64 = xs(16);
+        w64(act, 0, xr_aset);
+        var si: i64 = xs(32);
+        w32(si, 0, 61);                 // XR_TYPE_ACTIONS_SYNC_INFO
+        w32(si, 16, 1);
+        w64(si, 24, act);
+        raw { r = xc(XF_SYNC, xr_sess, si, 0, 0, 0, 0); }
+    }
+    var h: i64 = 0;
+    while h < 2 {
+        xr_hand_ok[h] = 0;
+        if xr_hand_space[h] != 0 {
+            var loc: i64 = xs(56);
+            w32(loc, 0, 42);            // XR_TYPE_SPACE_LOCATION
+            raw { r = xc(XF_LOCATE_SPACE, xr_hand_space[h], xr_space, xr_time, loc, 0, 0); }
+            if r == 0 && (r64(loc, 16) & 3) == 3 {
+                xr_hand_ok[h] = 1;
+                raw { hp_copy(&xr_hand_loc[0] + h * 32, loc + 24, 28); }
+            }
+        }
+        h = h + 1;
+    }
+    xr_head_ok = 0;
+    if xr_headspace != 0 {
+        var hl: i64 = xs(56);
+        w32(hl, 0, 42);
+        raw { r = xc(XF_LOCATE_SPACE, xr_headspace, xr_space, xr_time, hl, 0, 0); }
+        if r == 0 && (r64(hl, 16) & 3) == 3 {
+            xr_head_ok = 1;
+            raw { hp_copy(&xr_head_loc[0], hl + 24, 28); }
+        }
+    }
+    return 1;
+}
+
+fn xr_should_draw() -> i64 {
+    return xr_in_frame & xr_draw;
+}
+
+fn xr_state() -> i64 {
+    return xr_state_now;
+}
+
+fn xr_eyes() -> i64 {
+    return xr_neyes;
+}
+
+// eye k's image: its width (which 0) or height (1)
+fn xr_eye_size(k: i64, which: i64) -> i64 {
+    if k < 0 || k >= xr_neyes {
+        fail "no such eye" hint "from 0 to xr_eyes() minus one";
+    }
+    if which == 1 { return xr_eh[k]; }
+    return xr_ew[k];
+}
+
+fn xr_eye_target(k: i64) -> i64 {
+    if k < 0 || k >= xr_neyes {
+        fail "no such eye" hint "from 0 to xr_eyes() minus one";
+    }
+    return xr_tgt[k];
+}
+
+// a pose (x y z, then the quaternion qx qy qz qw, f32) as a matrix
+fn xr_pose_m4(p: i64) -> Mat4 {
+    var q: Quat;
+    q.x = xr_rf32(p, 0);
+    q.y = xr_rf32(p, 4);
+    q.z = xr_rf32(p, 8);
+    q.w = xr_rf32(p, 12);
+    var t: Vec3 = v3(xr_rf32(p, 16), xr_rf32(p, 20), xr_rf32(p, 24));
+    return m4_trs(t, q, v3(1.0, 1.0, 1.0));
+}
+
+// the pose of eye k in the space: where it is, which way it looks
+fn xr_eye_pose(k: i64) -> Mat4 {
+    var p: i64 = 0;
+    raw { p = &xr_views[0] + k * 64 + 16; }
+    return xr_pose_m4(p);
+}
+
+// the view matrix of eye k: the space seen from it
+fn xr_eye_view(k: i64) -> Mat4 {
+    if k < 0 || k >= xr_neyes {
+        fail "no such eye" hint "from 0 to xr_eyes() minus one";
+    }
+    return m4_inverse(xr_eye_pose(k));
+}
+
+fn xr_eye_pos(k: i64) -> Vec3 {
+    var p: i64 = 0;
+    raw { p = &xr_views[0] + k * 64 + 16; }
+    return v3(xr_rf32(p, 16), xr_rf32(p, 20), xr_rf32(p, 24));
+}
+
+// the projection of eye k, from its four angles (they are not even: each
+// eye sees more to its own side), as m4_perspective's: depth 0 .. 1
+fn xr_eye_proj(k: i64, near: f64, far: f64) -> Mat4 {
+    if k < 0 || k >= xr_neyes {
+        fail "no such eye" hint "from 0 to xr_eyes() minus one";
+    }
+    var p: i64 = 0;
+    raw { p = &xr_views[0] + k * 64 + 44; }
+    var tl: f64 = ftan(xr_rf32(p, 0));
+    var tr: f64 = ftan(xr_rf32(p, 4));
+    var tu: f64 = ftan(xr_rf32(p, 8));
+    var td: f64 = ftan(xr_rf32(p, 12));
+    var m: Mat4;
+    var w: f64 = tr - tl;
+    var h: f64 = tu - td;
+    if w == 0.0 { w = 1.0; }
+    if h == 0.0 { h = 1.0; }
+    m.m0 = 2.0 / w;
+    m.m5 = 2.0 / h;
+    m.m8 = (tr + tl) / w;
+    m.m9 = (tu + td) / h;
+    m.m10 = far / (near - far);
+    m.m11 = 0.0 - 1.0;
+    m.m14 = near * far / (near - far);
+    return m;
+}
+
+fn xr_head() -> Mat4 {
+    var p: i64 = 0;
+    raw { p = &xr_head_loc[0]; }
+    if xr_head_ok == 0 { return m4_identity(); }
+    return xr_pose_m4(p);
+}
+
+// eye k drawn: gpu_begin_target on its target; draw as usual, then
+// xr_eye_end(k)
+fn xr_eye_begin(k: i64, clear: Vec4) -> i64 {
+    if xr_in_frame == 0 {
+        fail "no XR frame is begun" hint "inside while xr_frame() { ... }, when xr_should_draw()";
+    }
+    if k < 0 || k >= xr_neyes {
+        fail "no such eye" hint "from 0 to xr_eyes() minus one";
+    }
+    return gpu_begin_target(xr_tgt[k], clear);
+}
+
+// eye k's target copied into the headset's image for it
+fn xr_eye_end(k: i64) -> i64 {
+    gpu_end_target();
+    if k < 0 || k >= xr_neyes { return 0; }
+    xr_sn = 0;
+    var ai: i64 = xs(16);
+    w32(ai, 0, 55);                     // XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO
+    var idx: [i64; 1];
+    idx[0] = 0;
+    var r: i64 = 0;
+    raw { r = xc(XF_ACQUIRE, xr_swap[k], ai, &idx[0], 0, 0, 0); }
+    if r != 0 { return 0; }
+    var wi: i64 = xs(24);
+    w32(wi, 0, 56);                     // XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO
+    w64(wi, 16, 1000000000);            // a second at most
+    raw { r = xc(XF_WAIT_IMAGE, xr_swap[k], wi, 0, 0, 0, 0); }
+    var dst: i64 = xr_simg[k * 8 + (idx[0] & 4294967295)];
+    var src: i64 = list_get(gr_cimg, xr_tgt[k] - 1);
+    vk_xr_blit(src, dst, xr_ew[k], xr_eh[k]);
+    var ri: i64 = xs(16);
+    w32(ri, 0, 57);                     // XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO
+    raw { r = xc(XF_RELEASE, xr_swap[k], ri, 0, 0, 0, 0); }
+    xr_drawn = xr_drawn | (1 << k);
+    return 1;
+}
+
+// the frame handed to the headset: the eyes drawn, as one projection layer
+fn xr_frame_end() -> i64 {
+    if xr_in_frame == 0 { return 1; }
+    xr_in_frame = 0;
+    xr_sn = 0;
+    var views: i64 = xs(96 * 2);
+    var k: i64 = 0;
+    var all: i64 = 1;
+    while k < xr_neyes {
+        if ((xr_drawn >> k) & 1) == 0 { all = 0; }
+        var v: i64 = views + k * 96;
+        w32(v, 0, 48);                  // XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW
+        raw {
+            hp_copy(v + 16, &xr_views[0] + k * 64 + 16, 44);   // pose and fov
+        }
+        w64(v, 64, xr_swap[k]);
+        w32(v, 72 + 8, xr_ew[k]);
+        w32(v, 72 + 12, xr_eh[k]);
+        k = k + 1;
+    }
+    var layer: i64 = xs(48);
+    w32(layer, 0, 35);                  // XR_TYPE_COMPOSITION_LAYER_PROJECTION
+    w64(layer, 24, xr_space);
+    w32(layer, 32, xr_neyes);
+    w64(layer, 40, views);
+    var lp: i64 = xs(8);
+    w64(lp, 0, layer);
+    var ei: i64 = xs(40);
+    w32(ei, 0, 12);                     // XR_TYPE_FRAME_END_INFO
+    w64(ei, 16, xr_time);
+    w32(ei, 24, 1);                     // opaque
+    if all == 1 && xr_draw == 1 && xr_neyes > 0 {
+        w32(ei, 28, 1);
+        w64(ei, 32, lp);
+    }
+    var r: i64 = 0;
+    raw { r = xc(XF_END_FRAME, xr_sess, ei, 0, 0, 0, 0); }
+    if r < 0 {
+        xr_fail("xrEndFrame refused the frame", r);
+        return 0;
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------- the hands ---
+
+fn xr_hand_check(h: i64) -> i64 {
+    if h != XR_LEFT && h != XR_RIGHT {
+        fail "no such hand" hint "XR_LEFT or XR_RIGHT";
+    }
+    return 1;
+}
+
+// 1 when hand h's controller is tracked this frame
+fn xr_hand_active(h: i64) -> i64 {
+    if xr_hand_check(h) == 0 { return 0; }
+    return xr_hand_ok[h];
+}
+
+// its grip's pose in the space (the identity when not tracked)
+fn xr_hand_pose(h: i64) -> Mat4 {
+    if xr_hand_check(h) == 0 { return m4_identity(); }
+    if xr_hand_ok[h] == 0 { return m4_identity(); }
+    var p: i64 = 0;
+    raw { p = &xr_hand_loc[0] + h * 32; }
+    return xr_pose_m4(p);
+}
+
+fn xr_get_info(action: i64, h: i64) -> i64 {
+    xr_sn = 0;
+    var gi: i64 = xs(32);
+    w32(gi, 0, 58);                     // XR_TYPE_ACTION_STATE_GET_INFO
+    w64(gi, 16, action);
+    w64(gi, 24, xr_hand_path[h]);
+    return gi;
+}
+
+fn xr_float_of(action: i64, h: i64) -> f64 {
+    if xr_hand_check(h) == 0 || action == 0 || xr_sess == 0 { return 0.0; }
+    var gi: i64 = xr_get_info(action, h);
+    var st: i64 = xs(40);
+    w32(st, 0, 24);                     // XR_TYPE_ACTION_STATE_FLOAT
+    var r: i64 = 0;
+    raw { r = xc(XF_STATE_FLOAT, xr_sess, gi, st, 0, 0, 0); }
+    if r != 0 || r32(st, 32) == 0 { return 0.0; }
+    return xr_rf32(st, 16);
+}
+
+fn xr_trigger(h: i64) -> f64 {
+    return xr_float_of(xr_a_trigger, h);
+}
+
+fn xr_squeeze(h: i64) -> f64 {
+    return xr_float_of(xr_a_squeeze, h);
+}
+
+// XR_SELECT or XR_MENU of hand h, held now
+fn xr_button(h: i64, b: i64) -> i64 {
+    if xr_hand_check(h) == 0 || xr_sess == 0 { return 0; }
+    var action: i64 = xr_a_select;
+    if b == XR_MENU { action = xr_a_menu; }
+    if action == 0 { return 0; }
+    var gi: i64 = xr_get_info(action, h);
+    var st: i64 = xs(40);
+    w32(st, 0, 23);                     // XR_TYPE_ACTION_STATE_BOOLEAN
+    var r: i64 = 0;
+    raw { r = xc(XF_STATE_BOOL, xr_sess, gi, st, 0, 0, 0); }
+    if r != 0 || r32(st, 32) == 0 { return 0; }
+    return r32(st, 16) & 1;
+}
+
+// a buzz of hand h: amplitude 0.0 .. 1.0 for seconds
+fn xr_vibrate(h: i64, amplitude: f64, seconds: f64) -> i64 {
+    if xr_hand_check(h) == 0 || xr_a_haptic == 0 || xr_sess == 0 { return 0; }
+    xr_sn = 0;
+    var hi: i64 = xs(32);
+    w32(hi, 0, 59);                     // XR_TYPE_HAPTIC_ACTION_INFO
+    w64(hi, 16, xr_a_haptic);
+    w64(hi, 24, xr_hand_path[h]);
+    var hv: i64 = xs(32);
+    w32(hv, 0, 13);                     // XR_TYPE_HAPTIC_VIBRATION
+    w64(hv, 16, (seconds * 1000000000.0) as i64);
+    wf32(hv, 24, 0.0);                  // XR_FREQUENCY_UNSPECIFIED
+    wf32(hv, 28, amplitude);
+    var r: i64 = 0;
+    raw { r = xc(XF_HAPTIC, xr_sess, hi, hv, 0, 0, 0); }
+    if r != 0 { return 0; }
+    return 1;
+}
+
+// ------------------------------------------------------------- the end ---
+
+// asks the runtime to end the session: xr_frame gives 0 soon after
+fn xr_quit() -> i64 {
+    if xr_sess != 0 {
+        xc(XF_REQUEST_EXIT, xr_sess, 0, 0, 0, 0, 0);
+    }
+    return 1;
+}
+
+// the session and the instance given back (the GPU stays open)
+fn xr_close() -> i64 {
+    if xr_sess != 0 {
+        raw { vk_res = vkDeviceWaitIdle(vk_dev); }
+        if xr_running == 1 {
+            xc(XF_END_SESSION, xr_sess, 0, 0, 0, 0, 0);
+            xr_running = 0;
+        }
+        var k: i64 = 0;
+        while k < xr_neyes {
+            if xr_swap[k] != 0 { xc(XF_DESTROY_SWAP, xr_swap[k], 0, 0, 0, 0, 0); }
+            xr_swap[k] = 0;
+            k = k + 1;
+        }
+        xc(XF_DESTROY_SESSION, xr_sess, 0, 0, 0, 0, 0);
+        xr_sess = 0;
+    }
+    xr_close_instance();
+    xr_on = 0;
+    gpu_xr_on = 0;
+    xr_quit_asked = 0;
+    return 1;
+}

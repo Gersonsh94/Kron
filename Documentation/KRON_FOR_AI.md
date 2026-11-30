@@ -210,6 +210,10 @@ it:
     same name is an error at the second one. Modules are found next to the
     program, then in each `-I folder` of the command line, the folders of
     `KRON_PATH` (`;` between them) and the compiler's own folder.
+13. **Fast loops are plain loops**: `while i < N { x[i] = a[i] * k + b[i];
+    i = i + 1; }` with arrays of reals is run two elements at a time, and a
+    counted loop's `a[i]` checks are left out; write the loop simply (index
+    `i` itself, the increment last) and the compiler does it.
 
 ## 8. The standard library
 
@@ -230,6 +234,7 @@ used. Read that comment for the module the task needs, not the whole file.
 | sound | `std_audio.kr`; `std_vorbis.kr` (Ogg Vorbis), `std_mp3.kr` (MP3), `std_opus.kr` (Ogg Opus files; raw Opus packets: `opus_decoder(ch)`, `opus_decode(d, p, n)`, `opus_decoded(c, i)`) |
 | video | `std_video.kr` (MPEG-1 `.mpg`) |
 | controllers | `std_gamepad.kr` |
+| a VR headset | `std_xr.kr` (OpenXR: `xr_open`, `xr_start`, `xr_frame`, `xr_eye_begin/end`, `xr_eye_view/proj`, `xr_frame_end`) |
 | JSON | `std_json.kr` |
 | phone apps | `std_app.kr` |
 

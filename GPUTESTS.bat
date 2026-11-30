@@ -39,6 +39,10 @@ REM                                buffers in the card's memory moved in blocks,
 REM                                16 buffers, a batch of 200 dispatches,
 REM                                20 million items, a buffer of 300 million
 REM                                floats, halves, gpu_open_compute
+REM     tests\gpu\gpu_xr.kr       a headset through OpenXR (SteamVR, Oculus,
+REM                                WMR): 60 frames into it, each eye its own
+REM                                colour; without a runtime or a headset it
+REM                                says so and passes
 REM     tests\gpu\gpu_window.kr    three seconds of a sphere and a cube in a
 REM                                window: frames a second, and that they
 REM                                reach the window
@@ -85,6 +89,7 @@ call :gputest gpu_mrt
 call :gputest gpu_indirect
 call :gputest gpu_edit
 call :gputest gpu_train
+call :gputest gpu_xr
 call :gputest gpu_window
 call :gputest gpu_devices
 

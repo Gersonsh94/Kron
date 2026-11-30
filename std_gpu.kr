@@ -66,6 +66,8 @@ kron_definitions
 //                                       reals as 16-bit floats, two a uint
 //     gpu_buffer_copy(dst, dfirst, src, sfirst, n)  copied by the card
 //     gpu_buffer_free(ib)  gpu_max_buffer_bytes()
+//     gpu_half_native()                 1: KSL's half buffers are 16-bit
+//                                       floats on this card (else two a uint)
 //     gpu_set_buffer(cs, k, ib)         buffer k (0 .. 15) of a compute shader
 //     gpu_set_texture(cs, k, tex)       texture k (0 .. 3)
 //     gpu_run_bound(cs, count)          count items on the buffers set
@@ -211,6 +213,14 @@ var gpu_in_batch: i64;    // 1 between gpu_batch_begin and gpu_batch_end
 var gpu_batch_n: i64;     // the dispatches recorded in it
 var gpu_cs_only: i64;     // 1 when opened with gpu_open_compute: no drawing
 var mt_batch_cb: i64;     // Metal: the command buffer of a batch, 0 outside one
+var gpu_xr_on: i64;       // std_xr: Vulkan made as the headset's runtime asks
+var gpu_xr_ni: i64;       // the instance extensions it names: how many, their pointers
+var gpu_xr_pi: i64;
+var gpu_xr_nd: i64;       // the device's
+var gpu_xr_pd: i64;
+var gpu_xr_pick: fn(i64) -> i64;   // the card the headset is on, given the VkInstance
+var gpu_half_words: i64;  // 1: the compute shaders made after keep halves two in a uint even
+                          // where the card has 16-bit storage (gpu_half_words_on)
 
 fn gpu_lists() -> i64 {
     gp_shader = list_new();
@@ -277,6 +287,8 @@ extern "vulkan-1.dll", "libvulkan.so.1", "libvulkan.so" {
     fn vkGetPhysicalDeviceMemoryProperties(pd: i64, out: i64);
     fn vkCreateDevice(pd: i64, info: i64, alloc: i64, out: i64) -> i32;
     fn vkGetPhysicalDeviceFeatures(pd: i64, out: i64);
+    fn vkGetPhysicalDeviceFeatures2(pd: i64, out: i64);
+    fn vkEnumerateDeviceExtensionProperties(pd: i64, layer: i64, count: i64, out: i64) -> i32;
     fn vkGetDeviceQueue(dev: i64, family: u32, index: u32, out: i64);
     fn vkCreateCommandPool(dev: i64, info: i64, alloc: i64, out: i64) -> i32;
     fn vkAllocateCommandBuffers(dev: i64, info: i64, out: i64) -> i32;
@@ -381,6 +393,7 @@ var vk_stage: i64;        // the buffer moves to and from the card's memory go t
 var vk_stage_mem: i64;
 var vk_stage_map: i64;
 var vk_stage_size: i64;
+var vk_has16: i64;        // 1 when the device keeps 16-bit floats in buffers (turned on)
 
 // a zeroed run of n bytes of vk_s, aligned to 8
 fn vs(n: i64) -> i64 {
@@ -613,6 +626,10 @@ fn vk_device(compute: i64) -> i64 {
     var ci: i64 = vs(64);
     w32(ci, 0, 1);
     w64(ci, 24, app);
+    if gpu_xr_on == 1 && gpu_xr_ni > 0 {
+        w32(ci, 48, gpu_xr_ni);         // what OpenXR asks of the instance
+        w64(ci, 56, gpu_xr_pi);
+    }
     raw { vk_res = vkCreateInstance(ci, 0, vk_slot(0)); }
     if failed() {
         fail "there is no Vulkan on this computer" hint "install the graphics card's driver (it brings vulkan-1.dll / libvulkan.so.1)";
@@ -639,6 +656,11 @@ fn vk_device(compute: i64) -> i64 {
             i = n;
         }
         i = i + 1;
+    }
+    if gpu_xr_on == 1 {
+        // the card the headset is attached to
+        var xpd: i64 = gpu_xr_pick(vk_inst);
+        if xpd != 0 { vk_pd = xpd; }
     }
     raw {
         vkGetPhysicalDeviceProperties(vk_pd, props);
@@ -701,11 +723,36 @@ fn vk_device(compute: i64) -> i64 {
         w32(en, 88, 1);
         gpu_bc_on = 1;
     }
+    // 16-bit floats in buffers (KSL's half), when the card has them: Vulkan
+    // 1.1's VkPhysicalDevice16BitStorageFeatures, asked and turned on
+    vk_has16 = 0;
+    var s16: i64 = vs(32);
+    w32(s16, 0, 1000083000);
+    if (r32(props, 0) >> 22) >= 1 && ((r32(props, 0) >> 12) & 1023) >= 1 || (r32(props, 0) >> 22) >= 2 {
+        var f2: i64 = vs(240);
+        w32(f2, 0, 1000059000);
+        w64(f2, 8, s16);
+        raw { vkGetPhysicalDeviceFeatures2(vk_pd, f2); }
+        if r32(s16, 16) != 0 {
+            vk_has16 = 1;
+        }
+    }
+    var e16: i64 = vs(32);
+    w32(e16, 0, 1000083000);
+    w32(e16, 16, vk_has16);
     var di: i64 = vs(72);
     w32(di, 0, 3);
+    if vk_has16 == 1 { w64(di, 8, e16); }
     w32(di, 20, 1);
     w64(di, 24, qi);
     w64(di, 64, en);
+    if gpu_xr_on == 1 && gpu_xr_nd > 0 {
+        // what OpenXR asks of the device, as far as the card has it (a
+        // runtime asks for some it can do without)
+        var nk: i64 = vk_xr_have_exts();
+        w32(di, 48, nk);
+        w64(di, 56, gpu_xr_pd);
+    }
     raw { vk_res = vkCreateDevice(vk_pd, di, 0, vk_slot(0)); }
     if !vk_check(vk_res, "vkCreateDevice") { return 0; }
     vk_dev = vk_got(0);
@@ -1778,7 +1825,8 @@ fn vk_target_make(w: i64, h: i64, kind: i64) -> i64 {
     var cviews: i64 = list_new();
     var c: i64 = 0;
     while c < ncol {
-        if vk_image(w, h, vk_color_format(kind), 16 | 4) == 0 { return 0; }
+        // drawn into, read by shaders, copied from (a headset's image)
+        if vk_image(w, h, vk_color_format(kind), 16 | 4 | 1) == 0 { return 0; }
         list_add(imgs, vk_out[7]);
         list_add(mems, vk_out[8]);
         list_add(cviews, vk_out[9]);
@@ -1885,6 +1933,74 @@ fn vk_begin_target(i: i64, clear: Vec4) -> i64 {
     w32(sc, 12, h);
     raw { vkCmdSetScissor(vk_cmd, 0, 1, sc); }
     return 1;
+}
+
+// the device extensions OpenXR named that the card has, moved to the front
+// of gpu_xr_pd: how many
+var vk_xr_props: [u8; 133120];             // 512 VkExtensionProperties
+fn vk_xr_have_exts() -> i64 {
+    var cnt: [i64; 1];
+    cnt[0] = 512;
+    var props: i64 = 0;
+    raw {
+        props = &vk_xr_props[0];
+        vk_res = vkEnumerateDeviceExtensionProperties(vk_pd, 0, &cnt[0], props);
+    }
+    var n: i64 = cnt[0] & 4294967295;
+    if n > 512 { n = 512; }
+    var kept: i64 = 0;
+    var i: i64 = 0;
+    while i < gpu_xr_nd {
+        var name: i64 = r64(gpu_xr_pd, i * 8);
+        var j: i64 = 0;
+        var have: i64 = 0;
+        while j < n && have == 0 {
+            if vk_cstr_same(name, props + j * 260) == 1 { have = 1; }
+            j = j + 1;
+        }
+        if have == 1 {
+            w64(gpu_xr_pd, kept * 8, name);
+            kept = kept + 1;
+        }
+        i = i + 1;
+    }
+    return kept;
+}
+
+fn vk_cstr_same(a: i64, b: i64) -> i64 {
+    var i: i64 = 0;
+    var r: i64 = 0;
+    raw {
+        while i < 256 && peek8(a + i) == peek8(b + i) && peek8(a + i) != 0 {
+            i = i + 1;
+        }
+        if i < 256 && peek8(a + i) == peek8(b + i) { r = 1; }
+    }
+    return r;
+}
+
+// std_xr: a target's colour (left ready for shaders) blitted into a
+// headset's image, which is left as a colour attachment, as OpenXR wants
+fn vk_xr_blit(src: i64, dst: i64, w: i64, h: i64) -> i64 {
+    vk_sn = 0;
+    if vk_once_begin() == 0 { return 0; }
+    vk_barrier(src, 5, 6, 32, 2048, 128 | 2048, 4096);
+    vk_barrier(dst, 0, 7, 0, 4096, 1, 4096);
+    var rg: i64 = vs(80);
+    w32(rg, 0, 1);
+    w32(rg, 12, 1);
+    w32(rg, 28, w);
+    w32(rg, 32, h);
+    w32(rg, 36, 1);
+    w32(rg, 40, 1);
+    w32(rg, 52, 1);
+    w32(rg, 68, w);
+    w32(rg, 72, h);
+    w32(rg, 76, 1);
+    raw { vkCmdBlitImage(vk_cmd, src, 6, dst, 7, 1, rg, 0); }
+    vk_barrier(src, 6, 5, 2048, 32, 4096, 128 | 2048);
+    vk_barrier(dst, 7, 2, 4096, 256, 4096, 1024);
+    return vk_once_end();
 }
 
 fn vk_end_target() -> i64 {
@@ -3070,6 +3186,12 @@ fn gpu_compute(source: i64) -> i64 {
     if list_len(gp_shader) >= 256 {
         fail "too many shaders" hint "256 at most";
     }
+    // halves in the SPIR-V as 16-bit floats when the card keeps them
+    if gpu_half_words == 1 {
+        shader_half_native(0);
+    } else {
+        shader_half_native(gpu_half_native());
+    }
     var sh: i64 = shader_compile(source);
     if sh == 0 {
         say(shader_error());
@@ -3260,7 +3382,8 @@ fn gpu_cs_ready(p: i64, count: i64) -> i64 {
         }
         if gpu_ib(ib, 0) == 0 { return 0; }
         var b: i64 = ib - 1;
-        if list_get(gi_floats, b) != sh_item_floats(shader_buffer_type(sh, k)) {
+        var want: i64 = sh_item_floats(shader_buffer_type(sh, k));
+        if want != 0 && list_get(gi_floats, b) != want {
             fail "a buffer's floats an item are not what the shader declares" hint "1 for a float or a uint, 2 a vec2, 4 a vec4";
         }
         var bytes: i64 = list_get(gi_cap, b) * list_get(gi_floats, b) * 4;
@@ -3278,7 +3401,16 @@ fn gpu_cs_ready(p: i64, count: i64) -> i64 {
         text_add_int(lname, k);
         text_add(lname, "_");
         var lo: i64 = p * GPU_MAX_UNIFORM + shader_uniform_offset(sh, lname);
-        raw { poke32(&gp_ublock[0] + lo, list_get(gi_cap, b)); }
+        var items: i64 = list_get(gi_cap, b);
+        var halves: i64 = sh_item_halves(shader_buffer_type(sh, k));
+        if halves > 0 {
+            // a buffer of halves: two in each of its floats' words
+            items = list_get(gi_cap, b) * list_get(gi_floats, b) * 2 / halves;
+            if items == 0 {
+                fail "a buffer of half4s takes at least two floats' words" hint "make it of two floats or more";
+            }
+        }
+        raw { poke32(&gp_ublock[0] + lo, items); }
         if gpu_kind == 3 { wg_inst_sync(b); }
         k = k + 1;
     }
@@ -3465,6 +3597,22 @@ fn gpu_buf_zero(buf: i64, bytes: i64) -> i64 {
         done = done + part;
     }
     return 1;
+}
+
+// 1 when this card keeps KSL's halves as 16-bit floats (Vulkan with 16-bit
+// storage, Metal); 0 when they go two in each uint (WebGPU, older cards).
+// Either way a shader reads and writes them the same.
+fn gpu_half_native() -> i64 {
+    if gpu_kind == 1 { return vk_has16; }
+    if gpu_kind == 2 { return 1; }
+    return 0;
+}
+
+// on 1: the compute shaders made after keep halves two in each uint on
+// every card (what the web does), to compare; 0: as the card allows
+fn gpu_half_words_on(on: i64) -> i64 {
+    gpu_half_words = on;
+    return on;
 }
 
 fn gpu_buffer_free(ib: i64) -> i64 {
@@ -4259,7 +4407,7 @@ extern "/usr/lib/libobjc.A.dylib" {
     fn objc_getClass(name: i64) -> i64;
     fn sel_registerName(name: i64) -> i64;
 }
-extern "/usr/lib/libSystem.B.dylib" {
+extern "/usr/lib/libSystem.B.dylib", "libdl.so.2", "libc.so.6" {
     fn dlsym(handle: i64, name: i64) -> i64;
 }
 extern "/System/Library/Frameworks/Metal.framework/Metal" {

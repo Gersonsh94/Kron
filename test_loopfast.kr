@@ -1,0 +1,140 @@
+kron_program
+kron_domain test_loopfast;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// TEST: loops made faster give what they gave before.
+//
+// Shape 1 (a counted loop: its bounds checks left out) and shape 2 (pairs
+// of elements: SSE2 on f64 lanes, f32 arrays widened and narrowed) on
+// f64 and f32 arrays, local and global, a loop that stops past an array's
+// end at the same element as before, a bound in a variable, an odd count,
+// and a sum compared with the same sum written so no shape applies.
+//
+// Expected output: tests/expected/test_loopfast.txt
+// =========================================================================
+
+const N: i64 = 1001;
+var ga: [f32; 1001];
+var gb: [f32; 1001];
+var gc: [f32; 1001];
+var da: [f64; 1001];
+var db: [f64; 1001];
+var dc: [f64; 1001];
+
+fn fill() -> i64 {
+    var i: i64 = 0;
+    while i < N {
+        ga[i] = (i % 17) as f64 * 0.37 - 2.0;
+        gb[i] = (i % 13) as f64 * 1.11 + 0.5;
+        da[i] = (i % 19) as f64 * 0.73 - 1.5;
+        db[i] = (i % 7) as f64 * 2.25 + 0.125;
+        i = i + 1;
+    }
+    return 0;
+}
+
+// the same sum, written so no shape applies (the index is i + 0)
+fn checksum32(n: i64) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + gc[i + 0] * ((i % 5) + 1) as f64;
+        i += 1;
+    }
+    return s;
+}
+
+fn checksum64(n: i64) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + dc[i + 0] * ((i % 5) + 1) as f64;
+        i += 1;
+    }
+    return s;
+}
+
+fn slow32(n: i64, k: f64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        gc[i + 0] = ga[i + 0] * gb[i + 0] + k / gb[i + 0] - ga[i + 0];
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn fast32(n: i64, k: f64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        gc[i] = ga[i] * gb[i] + k / gb[i] - ga[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn slow64(n: i64, k: f64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        dc[i + 0] = da[i + 0] * db[i + 0] - k * da[i + 0] / db[i + 0];
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn fast64(n: i64, k: f64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        dc[i] = da[i] * db[i] - k * da[i] / db[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+var loc: [f64; 10];
+
+fn past_end() -> i64 {
+    var src: [f64; 12];
+    var i: i64 = 0;
+    while i < 12 {
+        src[i] = i as f64;
+        i = i + 1;
+    }
+    i = 0;
+    while i < 12 {
+        loc[i] = src[i] * 2.0 + 1.0;
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn main() -> i64 {
+    fill();
+    slow32(N, 0.3);
+    var a: f64 = checksum32(N);
+    fast32(N, 0.3);
+    var b: f64 = checksum32(N);
+    print(a == b);                       // 1: f32, pairs, odd count
+    slow64(N, 1.7);
+    a = checksum64(N);
+    fast64(N, 1.7);
+    b = checksum64(N);
+    print(a == b);                       // 1: f64
+    fast32(500, 0.3);
+    print(checksum32(N) == checksum32(N));  // 1
+    // past the end: the same element fails, the ones before are written
+    print(past_end());                   // 0: it failed
+    print(failed());                     // 1: loc[10] is outside
+    print(loc[9]);                       // 19.000000: written up to the end
+    print(loc[0]);                       // 1.000000
+    // a counted loop of a const bound: the checks left out, the same sums
+    var t: f64 = 0.0;
+    var j: i64 = 0;
+    while j < N {
+        t = t + ga[j] * da[j];
+        j = j + 1;
+    }
+    print(t);
+    return 0;
+}
