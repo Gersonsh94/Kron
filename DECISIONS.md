@@ -2381,3 +2381,16 @@ a global, a list element and a text kept then returned are not freed);
 Tests: `test_failkeep` (two calls failing twice each, shown as the first
 with 3 more; shown and failed again; read and failed again; the _or
 functions; text_to_int("") still failing).
+
+# Functions with an array parameter (04-12-2026)
+
+- `ld_scan` reads a function from its name to the body's `{` and stops at
+  a `;` there, the end of a declaration without a body. An array
+  parameter's size has one, `xs: [f64; 8192]`, so every function taking
+  an array was refused by the walk: its parameters taken as kept, its
+  text locals owning nothing, its result never a new text. Lending,
+  owned locals and found results all start from that walk, so all three
+  were off for those functions. A `;` inside `[ ]` is now passed over.
+  `test_textfree` has a function taking an array that makes a text local
+  each call (a global array and a local one passed), one that returns a
+  new text, and one that a new text is lent to, 1500 rounds each.

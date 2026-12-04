@@ -549,10 +549,16 @@ fn ld_scan(d: ptr<Ast>) -> i64 {
     if t.kind != TOK_LPAREN {
         return 0;
     }
-    // the body's '{'
+    // the body's '{'; a ';' outside brackets ends a declaration with no
+    // body, one inside them is an array parameter's size: [f64; 8192]
     while t.kind != TOK_LBRACE {
-        if t.kind == TOK_EOF || t.kind == TOK_SEMICOLON {
+        if t.kind == TOK_EOF || (t.kind == TOK_SEMICOLON && depth == 0) {
             return 0;
+        }
+        if t.kind == TOK_LBRACKET {
+            depth += 1;
+        } else if t.kind == TOK_RBRACKET {
+            depth -= 1;
         }
         at += 24;
         t = at;

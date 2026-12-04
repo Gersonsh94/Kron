@@ -21,6 +21,7 @@ kron_definitions
 // Expected output: tests/expected/test_textfree.txt
 
 var g_name: text;
+var ga: [f64; 8192];
 var kept: list<text>;
 
 // a new text: built in a local and returned
@@ -73,6 +74,24 @@ fn width(s: text) -> i64 {
     return text_len(s);
 }
 
+// an array parameter: its size's ';' in the header once kept the function
+// out of the analysis, so its text locals were never freed, what it made
+// was never new, and nothing was lent to it
+fn small(xs: [f64; 8192], d: i64) -> i64 {
+    var hit: text = text_from_real(xs[0], d);
+    return text_len(hit);
+}
+
+fn label(xs: [f64; 8192], i: i64) -> text {
+    var t: text = text_from_real(xs[i], 2);
+    text_add(t, "!");
+    return t;
+}
+
+fn width_of(xs: [f64; 8192], s: text) -> i64 {
+    return text_len(s) + (xs[1] as i64);
+}
+
 fn main() -> i64 {
     file_write_all("tests/tmp/textfree.txt", "some words in a file\n");
     g_name = "global";
@@ -121,6 +140,22 @@ fn main() -> i64 {
     }
     print(total);                                  // 7500
     print(ob_count - base < 8);                    // 1: list_free_texts
+    ga[0] = 1.5;
+    ga[1] = 2.0;
+    ga[3] = 0.25;
+    var la: [f64; 8192];
+    la[0] = 3.0;
+    base = ob_count;
+    total = 0;
+    i = 0;
+    while i < 1500 {
+        total = total + small(ga, 3) + small(la, 1);
+        var lb: text = label(ga, 3);
+        total = total + text_len(lb) + width_of(ga, text_from_int(i));
+        i += 1;
+    }
+    print(total);
+    print(ob_count - base < 8);                    // 1: functions with an array parameter
     base = ob_count;
     i = 0;
     while i < 200 {
