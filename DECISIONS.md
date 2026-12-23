@@ -2735,3 +2735,25 @@ web_harbor.kr in Chromium; 1800 pages a second, memory flat.
 
 Tests: `test_web` (every block with hostile texts in the 13 styles; colors;
 charts; memory).
+
+# The thirteen looks, drawn by Kron (23-12-2026, Gerson: without CSS)
+
+- **A module of its own.** The compiler keeps every function of the modules a
+  program acquires, so with the styles inside std_ui each program would have
+  grown by half a megabyte. std_ui only asks, through one function value
+  (`ui_look`), how a thing is drawn; std_ui_styles answers. A program of std_ui
+  alone grew by 2 KB, and its pictures are the same to the pixel.
+- **One painter.** A shape is a rounded rectangle seen from its edge: the
+  distance to it, through a table, gives the alpha. Fills, lines, shadows,
+  glows and dents are other tables. Only integers, but for the ring and the
+  circles of the scenes, so the picture is the same on every system.
+- **The background is drawn once** and copied each frame; the glass takes its
+  color from a second copy out of focus (three means of eleven at a quarter of
+  the size). So what is blurred is the scene, not the controls under a menu.
+- **Letters are pictures**, made here from free fonts, 191 a face, at two sizes:
+  they do not grow with the window.
+- **Every control stays where it was**, title included, so a layout fits all.
+- A frame of ui_styles.kr (1160 x 612) takes 4 to 17 ms on one core.
+
+Tests: `test_ui`, with no window: every style against the others and itself,
+its contrast, its controls clicked, the plain look before and after.

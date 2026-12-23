@@ -1,0 +1,50 @@
+48871797570122
+165229502118564
+1 0: 1 1121111 10 1
+1 1: 1 1121111 10 1
+2 0: 1 1121111 10 1
+2 1: 1 1121111 10 1
+3 0: 1 1121111 10 1
+3 1: 1 1121111 10 1
+4 0: 1 1121111 10 1
+4 1: 1 1121111 10 1
+5 0: 1 1121111 10 1
+5 1: 1 1121111 10 1
+6 0: 1 1121111 10 1
+6 1: 1 1121111 10 1
+7 0: 1 1121111 10 1
+7 1: 1 1121111 10 1
+8 0: 1 1121111 10 1
+8 1: 1 1121111 10 1
+9 0: 1 1121111 10 1
+9 1: 1 1121111 10 1
+10 0: 1 1121111 10 1
+10 1: 1 1121111 10 1
+11 0: 1 1121111 10 1
+11 1: 1 1121111 10 1
+12 0: 1 1121111 10 1
+12 1: 1 1121111 10 1
+13 0: 1 1121111 10 1
+13 1: 1 1121111 10 1
+10
+16777215
+0
+10
+fail: letters of that color are not read on the others
+hint: a darker or a lighter ink: ui_contrast(a, b) of 450 at the least
+  at ui_colors (std_ui_styles.kr:2006)
+  called from main (test_ui.kr:224)
+fail: there is no such style
+hint: UI_GLASS, UI_PAPER, UI_BRUTAL... the first lines of std_ui_styles.kr have them all
+  at ui_style (std_ui_styles.kr:1963)
+  called from main (test_ui.kr:226)
+fail: there is no such scene
+hint: UI_HARBOR, UI_ORCHARD, UI_CITY, UI_REEF or UI_POSTER
+  at ui_scene (std_ui_styles.kr:2028)
+  called from main (test_ui.kr:228)
+1
+fail: there is no style to change
+hint: ui_style(UI_SOFT), or another, first
+  at ui_corners (std_ui_styles.kr:2019)
+  called from main (test_ui.kr:240)
+1

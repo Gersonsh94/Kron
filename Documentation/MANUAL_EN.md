@@ -724,6 +724,48 @@ programs: `notes_demo.kr` (a notes program: menus, a list of files, an
 editor), `ui_gallery.kr` (every control), `ui_demo.kr` (a sign-up form) and
 `calculator.kr`.
 
+#### Thirteen looks: `std_ui_styles.kr`
+
+The same program with another face, drawn by Kron as well: no HTML, no CSS, the
+same pixels in a window and in a web page (`--target=web`).
+
+```
+kron_imports
+acquire_domain "std_ui_styles.kr";           // std_ui comes with it
+...
+ui_style(UI_PAPER);
+```
+
+`UI_GLASS` `UI_PAPER` `UI_BRUTAL` `UI_SOFT` `UI_TERMINAL` `UI_SWISS` `UI_DESK`
+`UI_NEON` `UI_CLAY` `UI_BLUEPRINT` `UI_DECO` `UI_SKETCH` `UI_BLOCKS`, and
+`UI_PLAIN` to go back. Each has its letters, its light and its dark colors
+(`ui_dark(on)`), and leaves every control where it was. A design of your own
+starts from one of them:
+
+```
+ui_style(UI_SOFT);
+ui_colors(0xF3D9C6, 0xFFF6EE, 0x3A1420);     // behind, the sheets, the letters
+ui_accent(0xA3123F);
+ui_corners(4);
+```
+
+`ui_colors` fails when those letters would not be read on those colors. Behind
+the glass there is a scene, `ui_scene(UI_HARBOR)` (or `UI_ORCHARD` `UI_CITY`
+`UI_REEF` `UI_POSTER`), or a picture, `ui_scene_image(img)`: keep the words on
+cards there.
+
+| Function | Purpose |
+|---|---|
+| `ui_tag(x, y, "late", 2)` | a word in a box: 0 plain, 1 good, 2 with care, 3 bad; returns its width |
+| `ui_number(x, y, "label", "1,204", "note")` | a figure, large |
+| `ui_bars(x, y, w, "One\|Two", values)` | a bar for each integer of a list, 28 pixels each; returns the height |
+| `ui_curve(x, y, w, h, "Mon\|Tue", values)` | how they went; shows the value under the pointer |
+| `ui_ring(x, y, size, value, total)` | a part of a whole |
+
+They add half a megabyte to the program, most of it letters. `ui_styles.kr`
+is one shop in all of them, to choose. For a site whose text is searched and
+copied, std_web has the same thirteen.
+
 ---
 
 ## 13. Built-ins
@@ -811,6 +853,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_image.kr` | PNG, BMP and JPEG pictures |
 | `std_window.kr` | a window to draw in, with keyboard, mouse, wheel and clipboard (on a web page, its canvas) |
 | `std_ui.kr` | controls: buttons, text boxes, lists, menus, dropdowns, tabs, pictures |
+| `std_ui_styles.kr` | thirteen looks for them, colors of your own, charts: `ui_style` `ui_colors` `ui_corners` `ui_scene` `ui_tag` `ui_number` `ui_bars` `ui_curve` `ui_ring` `ui_contrast` |
 | `std_app.kr` | a whole app on a phone (Android, iOS), section 18 |
 | `std_gpu.kr` `std_shader.kr` `std_math3d.kr` `std_audio.kr` `std_gamepad.kr` | the graphics card, sound and controllers (section 19) |
 | `std_json.kr` | reading JSON |

@@ -1,0 +1,253 @@
+kron_program
+kron_domain test_ui;
+kron_imports
+acquire_domain "std_ui_styles.kr";
+kron_definitions
+
+// TEST: std_ui, with no window: its controls are drawn on the picture of
+// std_window, and the mouse and the keys are put where a system would.
+// Every style is another picture, the same one in the next frame; its letters
+// are read on what is under them; its controls answer; going back to the
+// plain look gives the picture of before; colors that would not be read are
+// refused.
+
+var items: i64;
+var values: i64;
+var name: i64;
+var clicked: i64;
+var chosen: i64;
+var on: i64;
+var level: i64;
+var tab: i64;
+var file: i64;
+
+fn frame() -> i64 {
+    ui_begin();
+    ui_menubar();
+    if ui_menu("File") {
+        if ui_menu_item("Open") { file = file + 1; }
+        ui_menu_line();
+        ui_menu_item("Close");
+    }
+    tab = ui_tabs(20, 44, "One|Two", tab);
+    ui_card(20, 100, 280, 260, "Ñandú");
+    ui_edit(40, 150, 240, name, "a name");
+    chosen = ui_select(40, 200, 240, items, chosen);
+    on = ui_check(40, 250, "yes", on);
+    on = ui_switch(140, 250, "yes", on);
+    level = ui_slider(40, 280, 240, level, 0, 10);
+    ui_progress(40, 312, 240, level, 10);
+    if ui_button(40, 326, 100, 28, "Go") { clicked = clicked + 1; }
+    ui_button_alt(150, 326, 100, 28, "No");
+    ui_list(320, 100, 200, 120, items, chosen);
+    ui_radio(320, 232, "a", 1, 1);
+    ui_radio(400, 232, "b", 1, 2);
+    if us_now {
+        ui_tag(320, 262, "late", 2);
+        ui_bars(320, 290, 200, "a|b|c", values);
+        ui_curve(540, 100, 200, 140, "a|b|c", values);
+        ui_ring(560, 260, 90, 1, 3);
+        ui_number(660, 260, "all", "1,204", "more");
+    }
+    ui_end();
+    win_presses = 0;
+    win_releases = 0;
+    return 1;
+}
+
+fn mouse(x: i64, y: i64) -> i64 {
+    win_mx = x;
+    win_my = y;
+    return 1;
+}
+
+fn click(x: i64, y: i64) -> i64 {
+    mouse(x, y);
+    frame();
+    win_down = 1;
+    win_presses = 1;
+    frame();
+    win_down = 0;
+    win_releases = 1;
+    frame();
+    mouse(790, 3);
+    return 1;
+}
+
+// time for what eases to arrive, and one number for all the pixels
+fn settle() -> i64 {
+    var i: i64 = 0;
+    while i < 8 { frame(); i = i + 1; }
+    var sum: i64 = 7;
+    raw {
+        var p: i64 = &win_fb;
+        var e: i64 = p + win_w * win_h * 4;
+        while p < e {
+            sum = (sum * 31 + peek32(p)) & 0xFFFFFFFFFFFF;
+            p = p + 4;
+        }
+    }
+    return sum;
+}
+
+fn read_well(over: i64, under: i64) -> i64 {
+    return ui_contrast(over, under) >= 450;
+}
+
+fn letters() -> i64 {
+    var n: i64 = 0;
+    var i: i64 = US_GOOD;
+    n = n + read_well(us_c[US_INK], us_c[US_SHEET]);
+    n = n + read_well(us_c[US_INK], us_c[US_BACK]);
+    n = n + read_well(us_c[US_INK], us_c[US_WELL]);
+    n = n + read_well(us_c[US_SOFT], us_c[US_SHEET]);
+    n = n + read_well(us_c[US_SOFT], us_c[US_WELL]);
+    n = n + read_well(us_c[US_ON], us_c[US_ACCENT]);
+    while i <= US_BAD { n = n + read_well(us_c[i], us_c[US_SHEET]); i = i + 1; }
+    if us_now == UI_CLAY || us_now == UI_BLOCKS {
+        var most: i64 = 4;
+        if us_now == UI_BLOCKS { most = 6; }
+        var bad: i64 = 0;
+        i = 0;
+        while i < most {
+            bad = bad + (read_well(us_c[US_SOFT], us_c[US_X + i]) == 0);
+            i = i + 1;
+        }
+        n = n + (bad == 0);
+    } else {
+        n = n + 1;
+    }
+    return n;                                                      // 10
+}
+
+// the worst of the glass: its thinnest letters over every part of the scene
+fn through_glass() -> i64 {
+    var worst: i64 = 100000;
+    var tint: i64 = 0xFFFFFF;
+    if us_dark { tint = 0x0E1626; }
+    var i: i64 = 0;
+    while i < win_w * win_h {
+        var c: i64 = 0;
+        raw { c = us_blend(peek32(us_blur + i * 4), tint, 152); }
+        c = ui_contrast(us_c[US_SOFT], c);
+        if c < worst { worst = c; }
+        i = i + 97;
+    }
+    return worst >= 450;
+}
+
+fn main() -> i64 {
+    win_w = 800;
+    win_h = 380;
+    window_unclip();
+    items = text_split("one,two,three,four,five,six", ",");
+    values = list_new();
+    list_add(values, 5);
+    list_add(values, -2);
+    list_add(values, 11);
+    name = text_new();
+    level = 4;
+    mouse(790, 3);
+
+    var plain: i64 = settle();
+    print(plain);
+    ui_dark(1);
+    print(settle());
+    ui_dark(0);
+
+    var seen: i64 = list_new();
+    var s: i64 = 1;
+    while s < 14 {
+        var dark: i64 = 0;
+        while dark < 2 {
+            ui_style(s);
+            ui_dark(dark);
+            clicked = 0;
+            on = 0;
+            chosen = 0;
+            file = 0;
+            tab = 0;
+            level = 4;
+            text_clear(name);
+            var before: i64 = settle();
+            var same: i64 = settle() == before;
+            var i: i64 = 0;
+            while i < list_len(seen) {
+                if list_get(seen, i) == before { same = 0; }
+                i = i + 1;
+            }
+            list_add(seen, before);
+            click(90, 340);                      // Go
+            click(50, 260);                      // yes
+            click(100, 220);                     // the box, and its third line
+            click(100, 320);
+            click(100, 60);                      // the second tab
+            click(280, 292);                     // the end of the slider
+            click(30, 18);                       // File, Open
+            click(60, 56);
+            click(100, 170);
+            win_push_char(107);
+            frame();
+            mouse(790, 379);
+            click(790, 375);
+            var fine: i64 = clicked * 1000000 + on * 100000 + chosen * 10000 + tab * 1000 + (level == 10) * 100 + file * 10 + text_len(name);
+            var glass: i64 = 1;
+            if s == UI_GLASS {
+                i = 0;
+                while i < 5 {
+                    ui_scene(i);
+                    frame();
+                    glass = glass && through_glass();
+                    i = i + 1;
+                }
+                ui_scene(UI_HARBOR);
+            }
+            say(text_from_int(s) + " " + text_from_int(dark) + ": " + text_from_int(same) + " " + text_from_int(fine) + " " + text_from_int(letters()) + " " + text_from_int(glass));
+            dark = dark + 1;
+        }
+        s = s + 1;
+    }
+    if failed() { print_fail(); }
+
+    // a design of one's own, and what is refused
+    ui_dark(0);
+    ui_style(UI_SOFT);
+    ui_colors(0xF3D9C6, 0xFFF6EE, 0x3A1420);
+    ui_accent(0xA3123F);
+    ui_corners(4);
+    print(letters());
+    print(us_c[US_ON]);                          // white letters: 16777215
+    ui_accent(0xFFD08A);
+    print(us_c[US_ON]);                          // black: 0
+    ui_colors(0xFFFFFF, 0xFFFFFF, 0x767676);     // only just
+    print(letters());
+    ui_colors(0xFFFFFF, 0xFFFFFF, 0x999999);
+    if failed() { print_fail(); }
+    ui_style(14);
+    if failed() { print_fail(); }
+    ui_scene(5);
+    if failed() { print_fail(); }
+
+    // and back
+    ui_style(UI_PLAIN);
+    clicked = 0;
+    on = 0;
+    chosen = 0;
+    tab = 0;
+    level = 4;
+    text_clear(name);
+    print(settle() == plain);
+    ui_corners(3);
+    if failed() { print_fail(); }
+
+    // what a style takes is given back
+    var k: i64 = 0;
+    while k < 42 {
+        ui_style(k % 14);
+        frame();
+        k = k + 1;
+    }
+    ui_style(UI_PLAIN);
+    print(us_back == 0 && us_blur == 0);
+    return 0;
+}

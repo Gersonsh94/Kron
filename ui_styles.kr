@@ -1,0 +1,145 @@
+kron_program
+kron_domain ui_styles;
+kron_imports
+acquire_domain "std_ui_styles.kr";
+kron_definitions
+
+// =========================================================================
+// EXAMPLE: one record shop in every style of std_ui, to choose one.
+//
+//     kronc ui_styles.kr --window                 Windows
+//     kronc ui_styles.kr --target=linux           Linux / WSL
+//     kronc ui_styles.kr --target=web             a page: ui_styles.html
+//
+// The box at the top, or the left and right arrows, change the style; the
+// switch its light or dark colors. All that is drawn here is drawn by Kron:
+// the page is the same pixels as the window.
+// =========================================================================
+
+var styles: i64;
+var scenes: i64;
+var sizes: i64;
+var records: i64;
+var weeks: i64;
+var shelves: i64;
+var who: i64;
+
+var style: i64;
+var dark: i64;
+var scene: i64;
+var tab: i64;
+var size: i64;
+var picked: i64;
+var pay: i64;
+var gift: i64;
+var news: i64;
+var volume: i64;
+var asked: i64;
+
+fn numbers(x: text) -> i64 {
+    var l: list<i64> = list_new();
+    var parts: list<text> = text_split(x, " ");
+    var i: i64 = 0;
+    while i < list_len(parts) {
+        list_add(l, text_to_int(list_get(parts, i)));
+        i = i + 1;
+    }
+    list_free_texts(parts);
+    return l;
+}
+
+fn shop() -> i64 {
+    ui_card(28, 92, 600, 210, "");
+    ui_title(56, 112, "Records that were");
+    ui_title(56, 150, "never on the radio");
+    ui_muted(56, 198, "Small pressings from eleven harbors, bought from the");
+    ui_muted(56, 218, "people who played on them.");
+    if ui_button(56, 250, 200, 36, "Hear this week's five") { tab = 1; }
+    if ui_button_alt(272, 250, 160, 36, "Ask for a record") { tab = 1; }
+
+    ui_card(652, 92, 480, 210, "Open today until nine");
+    ui_number(672, 148, "On the shelves", "3,418", "26 came in on Friday");
+    ui_label(900, 148, "Booth 1, until six");
+    ui_progress(900, 180, 208, 70, 100);
+    var x: i64 = 672;
+    x = x + ui_tag(x, 258, "Booths free", 1) + 10;
+    x = x + ui_tag(x, 258, "Cash only", 2) + 10;
+    ui_tag(x, 258, "No repairs", 3);
+
+    ui_card(28, 330, 420, 250, "Records each week");
+    ui_curve(48, 376, 380, 192, "Oct 5|Oct 12|Oct 19|Oct 26|Nov 2|Nov 9|Nov 16|Nov 23", weeks);
+
+    ui_card(472, 330, 400, 250, "Where they come from");
+    ui_bars(492, 384, 360, "Lisbon|Veracruz|Oran|Bergen|Cochin", shelves);
+    ui_muted(492, 540, "Records on the shelves");
+
+    ui_card(896, 330, 236, 250, "Winter order");
+    ui_ring(954, 384, 120, volume, 100);
+    ui_muted(916, 518, "Paid so far");
+    volume = ui_slider(916, 542, 196, volume, 0, 100);
+    return 1;
+}
+
+fn desk() -> i64 {
+    ui_card(28, 92, 540, 488, "Ask for a record");
+    ui_label(48, 148, "Your name");
+    ui_edit(48, 170, 500, who, "Ana Reyes");
+    ui_label(48, 220, "Size");
+    size = ui_select(48, 242, 230, sizes, size);
+    ui_label(310, 220, "How you pay");
+    pay = ui_radio(310, 250, "Cash", pay, 0);
+    pay = ui_radio(400, 250, "Trade", pay, 1);
+    gift = ui_check(48, 306, "It is a present", gift);
+    news = ui_switch(310, 304, "Tell me when it comes", news);
+    ui_label(48, 350, "How much of the order you pay now");
+    volume = ui_slider(48, 374, 500, volume, 0, 100);
+    ui_progress(48, 418, 500, volume, 100);
+    if ui_button(48, 450, 150, 38, "Send") { asked = asked + 1; }
+    if ui_button_alt(220, 450, 130, 38, "Clear") { text_clear(who); asked = 0; }
+    if asked > 0 { ui_tag(368, 457, "We will write to you", 1); }
+
+    ui_card(596, 92, 536, 488, "On the shelves");
+    picked = ui_list(616, 148, 496, 340, records, picked);
+    ui_muted(616, 506, "Chosen");
+    ui_bold(616, 528, list_get(records, picked));
+    return 1;
+}
+
+fn main() -> i64 {
+    if window_open(1160, 612, "Kron - styles") == 0 {
+        print_fail();
+        return 1;
+    }
+    styles = text_split("Plain|Glass|Paper|Brutal|Soft|Terminal|Swiss|Desk|Neon|Clay|Blueprint|Deco|Sketch|Blocks", "|");
+    scenes = text_split("Harbor|Orchard|City|Reef|Poster", "|");
+    sizes = text_split("Seven inches|Ten inches|Twelve inches", "|");
+    records = text_split("Salt and Wire, Trío Marea|Night Ferry, Ondine Bay|Seven Bells, The Pilots|Low Water, Nour & Sons|Año de Nieve, Las Peñas|Cable Street, Ida Holm|Two Lamps, Paulo Reis|Rope Songs, Bergen Choir|The Long Pier, Mina Odu|Grey Gulls, Tomás Ruiz", "|");
+    weeks = numbers("41 38 54 49 70 64 78 93");
+    shelves = numbers("812 640 355 298 120");
+    who = text_new();
+    style = UI_GLASS;
+    volume = 64;
+    size = 2;
+    news = 1;
+    while window_show() {
+        ui_style(style);
+        ui_dark(dark);
+        ui_scene(scene);
+        ui_begin();
+        ui_title(28, 22, "Low Tide");
+        tab = ui_tabs(200, 24, "Shop|Desk", tab);
+        if style == UI_GLASS { scene = ui_select(560, 25, 170, scenes, scene); }
+        style = ui_select(750, 25, 200, styles, style);
+        dark = ui_switch(980, 32, "Dark colors", dark);
+        if tab == 0 { shop(); } else { desk(); }
+        if ui_focus == 0 {
+            if ui_key(39) { style = (style + 1) % 14; }
+            if ui_key(37) { style = (style + 13) % 14; }
+        }
+        if failed() { print_fail(); }
+        if ui_key(27) { window_close(); }
+        ui_end();
+        window_sleep(16);
+    }
+    return 0;
+}

@@ -1,0 +1,2239 @@
+kron_program
+kron_domain std_ui_styles;
+kron_imports
+acquire_domain "std_window.kr";
+acquire_domain "std_image.kr";
+acquire_domain "std_ui.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_ui_fonts.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- thirteen looks for the programs of std_ui.
+//
+//     acquire_domain "std_ui_styles.kr";       (std_ui comes with it)
+//
+//     ui_style(UI_PAPER);          // once, or again whenever it should change
+//
+// The same calls draw another program: std_ui asks here how a card, a button
+// or a box looks. Kron draws all of it, pixel by pixel: there is no system
+// control, no HTML and no CSS, so it is the same picture on Windows, on Linux
+// and in a web page. Half a megabyte more in the program, most of it letters;
+// one that acquires only std_ui carries none of it.
+//
+//   UI_PLAIN       std_ui as it always was
+//   UI_GLASS       panels of frosted glass over a scene
+//   UI_PAPER       a newspaper: serifs, rules and columns
+//   UI_BRUTAL      flat color, thick black lines and hard shadows
+//   UI_SOFT        forms pressed out of one soft sheet
+//   UI_TERMINAL    a computer that answers in one kind of letter
+//   UI_SWISS       one grid, one letter, one red
+//   UI_DESK        windows of an office computer of the nineties
+//   UI_NEON        tubes of light in the dark
+//   UI_CLAY        soft toys of colored clay
+//   UI_BLUEPRINT   a technical drawing, with its grid and its corners
+//   UI_DECO        a theater of the twenties: gold lines and fans
+//   UI_SKETCH      drawn by hand in a notebook, or on a blackboard
+//   UI_BLOCKS      blocks of strong color
+//
+// Each has its light and its dark colors: ui_dark(on). A design of your own
+// starts from the nearest one:
+//
+//   ui_colors(back, sheet, ink)   0xRRGGBB each; fails when letters of that
+//                                 ink would not be read on the other two
+//   ui_accent(color)              buttons; their letters turn black or white
+//   ui_corners(n)                 how round, in pixels; -1 is the style's own
+//   ui_scene(UI_HARBOR)           what is seen behind the glass: UI_HARBOR
+//                                 UI_ORCHARD UI_CITY UI_REEF UI_POSTER
+//   ui_scene_image(img)           or a picture (std_image)
+//
+// A new style takes back the colors, the accent and the corners of before.
+// Every style keeps the places and the sizes of the controls, so a layout made
+// for one fits the others.
+//
+// To look at (in UI_PLAIN too)
+//   ui_tag(x, y, "text", kind)                a word in a box: 0 plain, 1 good,
+//                                             2 with care, 3 bad; its width back
+//   ui_number(x, y, "label", "1,204", "note") a figure, large
+//   ui_bars(x, y, w, "One|Two", values)       a bar for each integer of a list,
+//                                             28 pixels each; the height back
+//   ui_curve(x, y, w, h, "Mon|Tue", values)   how they went; the value of the
+//                                             one under the pointer is shown
+//   ui_ring(x, y, size, value, total)         a part of a whole
+//   ui_contrast(a, b)                         of two colors, by a hundred: 450
+//                                             and more is read well
+// =========================================================================
+
+const UI_PLAIN: i64 = 0;
+const UI_GLASS: i64 = 1;
+const UI_PAPER: i64 = 2;
+const UI_BRUTAL: i64 = 3;
+const UI_SOFT: i64 = 4;
+const UI_TERMINAL: i64 = 5;
+const UI_SWISS: i64 = 6;
+const UI_DESK: i64 = 7;
+const UI_NEON: i64 = 8;
+const UI_CLAY: i64 = 9;
+const UI_BLUEPRINT: i64 = 10;
+const UI_DECO: i64 = 11;
+const UI_SKETCH: i64 = 12;
+const UI_BLOCKS: i64 = 13;
+
+const UI_HARBOR: i64 = 0;
+const UI_ORCHARD: i64 = 1;
+const UI_CITY: i64 = 2;
+const UI_REEF: i64 = 3;
+const UI_POSTER: i64 = 4;
+
+// the colors of a style, in us_c
+const US_INK: i64 = 0;
+const US_SOFT: i64 = 1;
+const US_BACK: i64 = 2;
+const US_SHEET: i64 = 3;
+const US_ACCENT: i64 = 4;
+const US_ON: i64 = 5;
+const US_WELL: i64 = 6;
+const US_EDGE: i64 = 7;
+const US_LINE: i64 = 8;
+const US_GOOD: i64 = 9;
+const US_WARN: i64 = 10;
+const US_BAD: i64 = 11;
+const US_X: i64 = 12;                // six more, of each style's own
+
+var us_now: i64;                     // the style in use, 0 plain
+var us_dark: i64;
+var us_c: [i64; 18];
+var us_own_accent: i64;              // -1: the style's
+var us_own_colors: i64;
+var us_own_back: i64;
+var us_own_sheet: i64;
+var us_own_ink: i64;
+var us_r: i64;                       // corners: cards, buttons, boxes
+var us_rb: i64;
+var us_rf: i64;
+var us_own_r: i64;
+var us_scene: i64;
+var us_photo: i64;                   // a picture behind, 0 none
+var us_count: i64;                   // the cards drawn this frame
+var us_set_up: i64;
+
+var us_back: i64;                    // the background, drawn once and copied
+var us_blur: i64;                    // the same out of focus, for the glass
+var us_back_w: i64;                  // ... of this size
+var us_back_h: i64;
+var us_stale: i64;                   // to be drawn again
+
+var us_len: [i64; 16384];            // len[a * 128 + b]: 8 * the distance of
+                                     // (a / 2, b / 2) pixels from 0
+var us_ramp: [i64; 1536];            // alpha (0..256) by distance to the edge
+var us_full: i64;                    // alpha further inside than the ramp
+var us_top: i64;                     // the color of the first row and the last
+var us_low: i64;
+var us_src: i64;                     // a picture the color is laid on, 0 none
+var us_tint: i64;                    // and how much of it, 0..256
+
+// ---- the painter -----------------------------------------------------------
+
+// All the shapes are rounded rectangles seen from their edge: how far a pixel
+// is from it says how much color it takes. A fill, a line, a shadow and a
+// glow are that with another ramp.
+
+fn us_blend(under: i64, over: i64, a: i64) -> i64 {
+    var b: i64 = 256 - a;
+    return ((((under & 0xFF00FF) * b + (over & 0xFF00FF) * a) >> 8) & 0xFF00FF)
+         | ((((under & 0xFF00) * b + (over & 0xFF00) * a) >> 8) & 0xFF00);
+}
+
+fn us_tables() -> i64 {
+    var a: i64 = 0;
+    while a < 128 {
+        var s: i64 = a * 4;
+        var b: i64 = 0;
+        while b < 128 {
+            var want: i64 = 16 * (a * a + b * b);
+            while (s + 1) * (s + 1) <= want { s = s + 1; }
+            us_len[a * 128 + b] = s;
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return 1;
+}
+
+// n pixels of a row from x, alpha a
+fn us_run(x: i64, y: i64, n: i64, color: i64, a: i64) -> i64 {
+    var x0: i64 = x;
+    var x1: i64 = x + n;
+    if y < win_cy0 || y >= win_cy1 || a <= 0 { return 0; }
+    if x0 < win_cx0 { x0 = win_cx0; }
+    if x1 > win_cx1 { x1 = win_cx1; }
+    if x0 >= x1 { return 0; }
+    raw {
+        var p: i64 = &win_fb + (y * win_w + x0) * 4;
+        var e: i64 = &win_fb + (y * win_w + x1) * 4;
+        if us_src != 0 {
+            var q: i64 = us_src + (y * win_w + x0) * 4;
+            while p < e {
+                poke32(p, us_blend(peek32(p), us_blend(peek32(q), color, us_tint), a));
+                p = p + 4;
+                q = q + 4;
+            }
+        } else if a >= 256 {
+            while p < e {
+                poke32(p, color);
+                p = p + 4;
+            }
+        } else {
+            var b: i64 = 256 - a;
+            var orb: i64 = (color & 0xFF00FF) * a;
+            var og: i64 = (color & 0xFF00) * a;
+            while p < e {
+                var c: i64 = peek32(p);
+                poke32(p, ((((c & 0xFF00FF) * b + orb) >> 8) & 0xFF00FF) | ((((c & 0xFF00) * b + og) >> 8) & 0xFF00));
+                p = p + 4;
+            }
+        }
+    }
+    return 1;
+}
+
+fn us_dot(x: i64, y: i64, color: i64, a: i64) -> i64 {
+    if x < win_cx0 || y < win_cy0 || x >= win_cx1 || y >= win_cy1 || a <= 0 { return 0; }
+    raw {
+        var p: i64 = &win_fb + (y * win_w + x) * 4;
+        poke32(p, us_blend(peek32(p), color, a));
+    }
+    return 1;
+}
+
+// us_ramp over the rectangle, from `depth` pixels inside its edge to `out`
+// outside of it: ramp[(distance + depth) * 8]. us_full is for further inside.
+fn us_paint(x: i64, y: i64, w: i64, h: i64, r: i64, depth: i64, out: i64) -> i64 {
+    if w <= 0 || h <= 0 { return 0; }
+    var rr: i64 = r;
+    if rr * 2 > w { rr = w / 2; }
+    if rr * 2 > h { rr = h / 2; }
+    if rr < 0 { rr = 0; }
+    var m: i64 = depth + 1;
+    if m < rr { m = rr; }
+    if m * 2 > w { m = (w + 1) / 2; }
+    var lo: i64 = depth * 8;
+    var hi: i64 = (depth + out) * 8;
+    var y0: i64 = y - out;
+    var y1: i64 = y + h + out;
+    if y0 < win_cy0 { y0 = win_cy0; }
+    if y1 > win_cy1 { y1 = win_cy1; }
+    var py: i64 = y0;
+    while py < y1 {
+        var qy: i64 = 2 * (py - y) + 1 - h;
+        if qy < 0 { qy = 0 - qy; }
+        qy = qy - h + 2 * rr;
+        var color: i64 = us_top;
+        if us_low != us_top && py >= y {
+            var k: i64 = (py - y) * 256 / h;
+            if k > 256 { k = 256; }
+            color = us_blend(us_top, us_low, k);
+        }
+        // the middle: all of it as far from the edge
+        var at: i64 = qy * 4 - rr * 8 + lo;
+        var a: i64 = us_full;
+        if at >= 0 {
+            a = 0;
+            if at <= hi { a = us_ramp[at]; }
+        }
+        if a > 0 { us_run(x + m, py, w - 2 * m, color, a); }
+        var side: i64 = 0;
+        while side < 2 {
+            var px: i64 = x - out;
+            var end: i64 = x + m;
+            if side == 1 {
+                px = x + w - m;
+                if px < end { px = end; }
+                end = x + w + out;
+            }
+            if px < win_cx0 { px = win_cx0; }
+            if end > win_cx1 { end = win_cx1; }
+            while px < end {
+                var qx: i64 = 2 * (px - x) + 1 - w;
+                if qx < 0 { qx = 0 - qx; }
+                qx = qx - w + 2 * rr;
+                var d: i64 = 0;
+                if qx > 0 && qy > 0 {
+                    if qx > 127 || qy > 127 { d = 9999; } else { d = us_len[(qx << 7) + qy]; }
+                } else if qx > qy {
+                    d = qx * 4;
+                } else {
+                    d = qy * 4;
+                }
+                d = d - rr * 8 + lo;
+                var c: i64 = us_full;
+                if d >= 0 {
+                    c = 0;
+                    if d <= hi { c = us_ramp[d]; }
+                }
+                if c > 0 {
+                    raw {
+                        var p: i64 = &win_fb + (py * win_w + px) * 4;
+                        var ink: i64 = color;
+                        if us_src != 0 {
+                            ink = us_blend(peek32(us_src + (py * win_w + px) * 4), color, us_tint);
+                        }
+                        if c >= 256 {
+                            poke32(p, ink);
+                        } else {
+                            poke32(p, us_blend(peek32(p), ink, c));
+                        }
+                    }
+                }
+                px = px + 1;
+            }
+            side = side + 1;
+        }
+        py = py + 1;
+    }
+    return 1;
+}
+
+// how much of a pixel is inside, by the distance of its middle in eighths
+fn us_part(d: i64) -> i64 {
+    if d <= -4 { return 256; }
+    if d >= 4 { return 0; }
+    return (4 - d) * 32;
+}
+
+fn us_fill2(x: i64, y: i64, w: i64, h: i64, r: i64, top: i64, low: i64, alpha: i64) -> i64 {
+    var i: i64 = 0;
+    while i <= 16 {
+        us_ramp[i] = us_part(i - 8) * alpha / 256;
+        i = i + 1;
+    }
+    us_full = alpha;
+    us_top = top;
+    us_low = low;
+    return us_paint(x, y, w, h, r, 1, 1);
+}
+
+fn us_fill(x: i64, y: i64, w: i64, h: i64, r: i64, color: i64, alpha: i64) -> i64 {
+    return us_fill2(x, y, w, h, r, color, color, alpha);
+}
+
+// a line t eighths of a pixel thick along the inside of the edge
+fn us_edge(x: i64, y: i64, w: i64, h: i64, r: i64, t: i64, color: i64, alpha: i64) -> i64 {
+    var depth: i64 = t / 8 + 2;
+    var i: i64 = 0;
+    while i <= (depth + 1) * 8 {
+        var d: i64 = i - depth * 8;
+        us_ramp[i] = (us_part(d) - us_part(d + t)) * alpha / 256;
+        i = i + 1;
+    }
+    us_full = 0;
+    us_top = color;
+    us_low = color;
+    return us_paint(x, y, w, h, r, depth, 1);
+}
+
+// what a shape throws around it, s pixels far; `in` pixels of its inside too
+// (all that something laid on it, a little to the side, would leave to see)
+fn us_halo(x: i64, y: i64, w: i64, h: i64, r: i64, s: i64, inner: i64, color: i64, alpha: i64) -> i64 {
+    var n: i64 = s * 8;
+    var i: i64 = 0;
+    while i <= inner * 8 + n {
+        var d: i64 = i - inner * 8;
+        var a: i64 = alpha;
+        if d > 0 { a = alpha * (n - d) / n * (n - d) / n; }
+        us_ramp[i] = a;
+        i = i + 1;
+    }
+    us_full = 0;
+    us_top = color;
+    us_low = color;
+    return us_paint(x, y, w, h, r, inner, s);
+}
+
+fn us_far(px: i64, py: i64, x: i64, y: i64, w: i64, h: i64, r: i64) -> i64 {
+    var qx: i64 = 2 * (px - x) + 1 - w;
+    var qy: i64 = 2 * (py - y) + 1 - h;
+    if qx < 0 { qx = 0 - qx; }
+    if qy < 0 { qy = 0 - qy; }
+    qx = qx - w + 2 * r;
+    qy = qy - h + 2 * r;
+    if qx > 0 && qy > 0 {
+        if qx > 127 || qy > 127 { return 9999; }
+        return us_len[(qx << 7) + qy] - r * 8;
+    }
+    if qx > qy { return qx * 4 - r * 8; }
+    return qy * 4 - r * 8;
+}
+
+// a shade on the inside of the edge, s pixels deep, as if the hole were
+// lit from (0 - ox, 0 - oy)
+fn us_dent(x: i64, y: i64, w: i64, h: i64, r: i64, s: i64, ox: i64, oy: i64, color: i64, alpha: i64) -> i64 {
+    var rr: i64 = r;
+    if rr * 2 > w { rr = w / 2; }
+    if rr * 2 > h { rr = h / 2; }
+    var band: i64 = s + rr + 1;
+    if ox > 0 { band = band + ox; } else { band = band - ox; }
+    if oy > 0 { band = band + oy; } else { band = band - oy; }
+    var n: i64 = s * 8;
+    var py: i64 = y;
+    while py < y + h {
+        var inside: i64 = py - y >= band && y + h - py > band;
+        var px: i64 = x;
+        if py < win_cy0 || py >= win_cy1 { px = x + w; }
+        while px < x + w {
+            if inside && px == x + band && w > 2 * band { px = x + w - band; }
+            var d: i64 = us_far(px, py, x + ox, y + oy, w, h, rr);
+            if d > 0 - n {
+                var a: i64 = alpha;
+                if d < 0 { a = alpha * (n + d) / n * (n + d) / n; }
+                us_dot(px, py, color, a * us_part(us_far(px, py, x, y, w, h, rr)) / 256);
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+    return 1;
+}
+
+// from one color at the left to another at the right
+fn us_side(x: i64, y: i64, w: i64, h: i64, left: i64, right: i64) -> i64 {
+    var i: i64 = 0;
+    while i < w {
+        window_rect(x + i, y, 1, h, us_blend(left, right, i * 256 / w));
+        i = i + 1;
+    }
+    return 1;
+}
+
+// a line between two points in 256ths of a pixel, t thick: laid column by
+// column when it is more flat than steep, row by row when not
+fn us_line(x0: i64, y0: i64, x1: i64, y1: i64, t: i64, color: i64, alpha: i64) -> i64 {
+    var dx: i64 = x1 - x0;
+    var dy: i64 = y1 - y0;
+    var ax: i64 = dx;
+    if ax < 0 { ax = 0 - ax; }
+    var ay: i64 = dy;
+    if ay < 0 { ay = 0 - ay; }
+    var flat: i64 = ax >= ay;
+    var a0: i64 = x0;
+    var a1: i64 = x1;
+    var b0: i64 = y0;
+    var b1: i64 = y1;
+    if flat == 0 { a0 = y0; a1 = y1; b0 = x0; b1 = x1; ax = ay; }
+    if a0 > a1 {
+        var s: i64 = a0;
+        a0 = a1;
+        a1 = s;
+        s = b0;
+        b0 = b1;
+        b1 = s;
+    }
+    if ax == 0 { return 0; }
+    // as thick across as along: t * length / the longer side
+    var rise: i64 = b1 - b0;
+    if rise < 0 { rise = 0 - rise; }
+    var k: i64 = rise * 64 / ax;
+    var half: i64 = t / 2 + t * k * k / 20000;
+    var i: i64 = a0 >> 8;
+    while i <= (a1 - 1) >> 8 {
+        var from: i64 = i << 8;
+        var to: i64 = from + 256;
+        if from < a0 { from = a0; }
+        if to > a1 { to = a1; }
+        var part: i64 = (to - from) * alpha / 256;
+        var c: i64 = b0 + ((from + to) / 2 - a0) * (b1 - b0) / (a1 - a0);
+        var j: i64 = (c - half) >> 8;
+        while (j << 8) < c + half {
+            var lo: i64 = j << 8;
+            var hi: i64 = lo + 256;
+            if lo < c - half { lo = c - half; }
+            if hi > c + half { hi = c + half; }
+            if flat {
+                us_dot(i, j, color, (hi - lo) * part / 256);
+            } else {
+                us_dot(j, i, color, (hi - lo) * part / 256);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// ---- lines drawn by hand ---------------------------------------------------
+
+fn us_luck(seed: i64, most: i64) -> i64 {
+    var v: i64 = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    v = ((v >> 7) ^ (v << 3)) & 0xFFFF;
+    return v % (2 * most + 1) - most;
+}
+
+// from (x0, y0) to (x1, y1) in pixels: never straight, never the same as the
+// next one, always the same in the next frame
+fn us_hand(x0: i64, y0: i64, x1: i64, y1: i64, t: i64, color: i64) -> i64 {
+    var seed: i64 = x0 * 31 + y0 * 17 + x1 * 7 + y1 * 3;
+    var bow: i64 = us_luck(seed, 420);
+    var steps: i64 = 12;
+    var px: i64 = x0 << 8;
+    var py: i64 = y0 << 8;
+    var flat: i64 = x1 - x0 > y1 - y0;
+    var i: i64 = 1;
+    while i <= steps {
+        var off: i64 = bow * 4 * i * (steps - i) / (steps * steps);
+        if i < steps { off = off + us_luck(seed + i, 60); }
+        var nx: i64 = (x0 << 8) + ((x1 - x0) << 8) * i / steps;
+        var ny: i64 = (y0 << 8) + ((y1 - y0) << 8) * i / steps;
+        if flat { ny = ny + off; } else { nx = nx + off; }
+        us_line(px, py, nx, ny, t, color, 256);
+        px = nx;
+        py = ny;
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn us_hand_box(x: i64, y: i64, w: i64, h: i64, t: i64, color: i64) -> i64 {
+    us_hand(x - 2, y + 1, x + w + 1, y, t, color);
+    us_hand(x + w - 1, y - 2, x + w, y + h + 2, t, color);
+    us_hand(x - 1, y + h, x + w + 2, y + h - 1, t, color);
+    us_hand(x + 1, y - 1, x, y + h + 1, t, color);
+    return 1;
+}
+
+// the letters of each style: body, bold and large, two digits each of
+// us_font_data's; 00 is std_ui's own
+fn us_letters(style: i64) -> i64 {
+    switch style {
+        case UI_GLASS: { return 20; }
+        case UI_PAPER: { return 10203; }
+        case UI_BRUTAL: { return 1311; }
+        case UI_SOFT: { return 0; }
+        case UI_TERMINAL: { return 50607; }
+        case UI_SWISS: { return 1312; }
+        case UI_DESK: { return 141516; }
+        case UI_NEON: { return 21; }
+        case UI_CLAY: { return 171819; }
+        case UI_BLUEPRINT: { return 222223; }
+        case UI_DECO: { return 10204; }
+        case UI_SKETCH: { return 80910; }
+        case UI_BLOCKS: { return 1312; }
+        default: { return 0; }
+    }
+}
+
+// ---- the colors ------------------------------------------------------------
+
+// ink, soft, back, sheet, accent, on, well, edge, line, good, warn, bad, and
+// up to six of the style's own
+fn us_palette(style: i64, dark: i64) -> i64 {
+    switch style {
+        case UI_GLASS: {
+            if dark { return "f3f6fbe2e8f11a2750141c2effd08a1b12060d1422777b863a404f7fe0aeffcf70ffa59d000000000000000000000000000000000000"; }
+            return "0f1b2b1d2c41a9cfe0eef2f714406bfffffff8fafc99a0a9cad0d607502e5e38008a1512000000000000000000000000000000000000";
+        }
+        case UI_PAPER: {
+            if dark { return "eceae4bdbbb41a1b1d1a1b1da9c1ff0c143028292b8b8c8e4b4d507fe0aeffcf70ffa59d000000000000000000000000000000000000"; }
+            return "15161743464ae7e8e6e7e8e6123a8cfffffff4f5f46a6d70a9acab07502e5e38008a1512000000000000000000000000000000000000";
+        }
+        case UI_BRUTAL: {
+            if dark { return "fdfbf4dcd8cc241a4d0f0b22b6f23c0000001f1840fdfbf4fdfbf47fe0aeffcf70ffa59dfdfbf47a5cff000000000000000000000000"; }
+            return "0a0a0a2b2b2bc3b4ffffffffff6a2b000000fff7d10a0a0a0a0a0a045f356b3f00a50f0b0a0a0a0a0a0a000000000000000000000000";
+        }
+        case UI_SOFT: {
+            if dark { return "eef2f7b8c2cf262c35262c358fb2ff0a15301f242c6b768640454d7fe0aeffcf70ffa59d343c4814181e000000000000000000000000"; }
+            return "1e2733465262dde4ecdde4ec2f4fc4ffffffd3dbe58592a3c2cad207502e5e38008a1512ffffffaebccc000000000000000000000000";
+        }
+        case UI_TERMINAL: {
+            if dark { return "8dffb062cf8607130c07130c8dffb004120a1024173f9a5e2f6b458dffb0ffd76aff9d8f000000000000000000000000000000000000"; }
+            return "0c2a172c4a37eef4eaeef4ea0c5a2cffffffdee9dd3f6b507f9c8907502e5e38008a1512000000000000000000000000000000000000";
+        }
+        case UI_SWISS: {
+            if dark { return "ffffffbdbdbd000000000000ff4b3e0000001c1c1c8f8f8f4a4a4a7fe0aeffcf70ffa59d000000000000000000000000000000000000"; }
+            return "0000004a4a4affffffffffffd90416fffffff0f0f06b6b6bc4c4c407502e5e38008a1512000000000000000000000000000000000000";
+        }
+        case UI_DESK: {
+            if dark { return "f2f2f2cfcfcf1b28363d41485aa0ff00122e22252a8b90995c616a7fe0aeffcf70ffa59d6d737d17191d000000000000000000000000"; }
+            return "0000002f2f2f3a8c8fc9c6bf0a246affffffffffff4d4d4d8a877f0452255e3a008c0d0affffff5c5a55000000000000000000000000";
+        }
+        case UI_NEON: {
+            if dark { return "fdeeffd9b9ea1406221b0a2eff5fd223001a2616388c5bb0492c606ff2b4ffd76aff9aa2ff4fd03fe0ff000000000000000000000000"; }
+            return "2a0f3d553a6afbf2ffffffffb3128ffffffff7e9ff9a6bb8e2c6f207502e5e38008a1512c21fa00a7f96000000000000000000000000";
+        }
+        case UI_CLAY: {
+            if dark { return "fff6fbe3d6ee241a3a33264fffc8572c1a00281e3ea08fc0584d6f7fe0aeffcf70ffa59d6b2a505f44131c544443348a000000000000"; }
+            return "33204f4f3d6bcfe3ffffffff6a3fd6ffffffffffff8b7aa8dedbe307502e5e38008a1512ffd9e6ffeaa9c9f2d8dcd3ff000000000000";
+        }
+        case UI_BLUEPRINT: {
+            if dark { return "eef6ffc9ddf5123f78123f78ffffff123f78254e839fc0e66380a6a6f0c6ffe08affc2bb000000000000000000000000000000000000"; }
+            return "123a7a2d4f86eef3f8eef3f8123a7affffffe1e8f04a6ca49db3d307502e5e38008a1512000000000000000000000000000000000000";
+        }
+        case UI_DECO: {
+            if dark { return "f6ecd3d6cbaf0c1f1a102a23dcb65a12100a0c201a9c87486d61378fe0b4ffd27affab9fdcb65a000000000000000000000000000000"; }
+            return "13322a3b564ee3ede7f4f8f513322af7ecd0e6efe96b7f75b9a56a07502e5e38008a151294731c000000000000000000000000000000";
+        }
+        case UI_SKETCH: {
+            if dark { return "f3f5eecdd5cb25382f25382fffe27a2a230032443bdfe6da717e787fe0aeffcf70ffa59d000000000000000000000000000000000000"; }
+            return "22314d46546efcfcf6fcfcf61b49b8ffffffeef1f222314d9aa6bb07502e5e38008a1512000000000000000000000000000000000000";
+        }
+        case UI_BLOCKS: {
+            if dark { return "ffffffececec0b0b0f1b1b22ffffff101010131318c6c6c86b6b6fa4f2c8ffe09affd0ca8a1f4a0f5c497a4a001f3f9c93340f4b2f93"; }
+            return "1010102c2c2cf1efe9ffffff101010ffffffffffff101010b7b7b7053f224d2d00780c09ffb3c77fd1aeffcf4a9dbcffff9b6ad5c6f7";
+        }
+        default: { return ""; }
+    }
+}
+
+// ---- the scenes ------------------------------------------------------------
+
+// six colors each, by day and by night; and shapes on 1600 x 1000: a color
+// (1..6), o a circle or p points, and a semicolon
+fn us_scene_colors(n: i64, dark: i64) -> i64 {
+    switch n {
+        case 0: {
+            if dark { return "1a27506a3a63ff7a451756740a2a422c1f47"; }
+            return "a9cfe0f3d9b8f07f454c93ad22607f7f6a8c";
+        }
+        case 1: {
+            if dark { return "10261de88a25c9452a2f6b451b4a38e9c46a"; }
+            return "dfe9c2f59a2fe5522d6fa4572f7655fbe39d";
+        }
+        case 2: {
+            if dark { return "0f16301f2c5533467cffc857f2694b0a0f22"; }
+            return "c4d3e28fa9c45b7a9df6c453e9785adfe8f0";
+        }
+        case 3: {
+            if dark { return "083746ee6a64c9584f157b8504222ef2c98a"; }
+            return "a5dcd6f2706af8b79e2a9ba112606ff7e4b3";
+        }
+        case 4: {
+            if dark { return "1218303f66eee0a91cd9443a3c8f78070b1a"; }
+            return "e6eaf22f55d4f3c02ce2453a86c2ad2b3c66";
+        }
+        default: { return ""; }
+    }
+}
+
+fn us_scene_shapes(n: i64) -> i64 {
+    switch n {
+        case 0: { return "2 p 0 330 1600 330 1600 650 0 650 ; 3 o 1090 470 230 ; 6 p 0 560 210 410 380 500 610 310 870 520 1020 450 1210 580 0 580 ; 4 p 0 580 1600 580 1600 1000 0 1000 ; 5 p 0 760 1600 760 1600 1000 0 1000 ; 3 p 860 620 1320 620 1320 646 860 646 ; 3 p 930 684 1250 684 1250 708 930 708 ; 3 p 820 742 1120 742 1120 764 820 764 ; 3 p 1010 806 1270 806 1270 830 1010 830 ; 3 p 900 868 1100 868 1100 890 900 890 ; 2 p 300 700 470 700 436 760 344 760 ; 2 p 372 540 382 690 270 690 ; 2 p 394 570 480 690 394 690 ; "; }
+        case 1: { return "4 p -60 420 2 337 67 268 136 211 206 168 278 136 350 116 422 107 494 109 564 120 633 142 698 172 760 210 708 274 651 330 590 379 525 420 458 452 388 476 315 491 241 497 167 493 91 479 15 455 -60 420 ; 5 p 1660 180 1594 126 1527 84 1459 53 1391 33 1323 24 1258 25 1194 36 1133 57 1075 87 1022 126 973 174 930 230 989 275 1049 312 1112 339 1175 357 1239 366 1302 366 1366 357 1429 340 1490 313 1549 277 1606 233 1660 180 ; 5 p 120 1060 134 988 156 922 185 862 221 809 264 762 312 722 366 690 425 664 488 647 556 636 626 634 700 640 690 706 672 768 645 825 610 878 568 925 519 966 464 1001 404 1029 339 1049 269 1062 196 1065 120 1060 ; 2 o 860 520 215 ; 3 o 1330 690 260 ; 6 o 1330 690 222 ; 2 p 1330 690 1260 500 1277 495 1294 491 1312 488 1330 488 1348 488 1366 491 1383 495 1400 500 ; 2 p 1330 690 1428 512 1443 522 1456 534 1469 547 1480 561 1490 575 1499 591 1506 607 1512 624 ; 2 p 1330 690 1524 636 1528 653 1530 671 1531 688 1530 706 1528 724 1524 741 1519 758 1512 774 ; 2 p 1330 690 1502 798 1491 812 1479 825 1466 836 1452 847 1437 856 1421 864 1405 871 1388 876 ; 2 p 1330 690 1364 890 1346 892 1328 893 1311 892 1293 890 1275 886 1258 881 1242 874 1226 866 ; 2 p 1330 690 1204 848 1191 836 1178 823 1167 809 1157 794 1149 779 1142 762 1136 745 1132 728 ; 2 p 1330 690 1128 706 1128 688 1129 671 1132 654 1137 637 1142 620 1150 604 1158 589 1168 574 ; 2 o 250 760 150 ; 4 p 760 1040 772 994 790 952 812 913 838 879 868 848 902 821 941 799 982 781 1027 769 1075 761 1126 758 1180 760 1172 806 1158 849 1138 890 1113 926 1083 958 1049 986 1010 1009 967 1027 920 1040 870 1046 816 1047 760 1040 ; "; }
+        case 2: { return "2 p 0 380 180 380 180 210 390 210 390 380 510 380 510 130 760 130 760 520 900 520 900 300 1160 300 1160 520 1280 520 1280 180 1600 180 1600 1000 0 1000 ; 3 p 80 560 340 560 340 1000 80 1000 ; 3 p 430 470 650 470 650 1000 430 1000 ; 3 p 740 620 1040 620 1040 1000 740 1000 ; 3 p 1130 430 1360 430 1360 1000 1130 1000 ; 3 p 1430 640 1600 640 1600 1000 1430 1000 ; 4 p 120 610 164 610 164 666 120 666 ; 4 p 250 610 294 610 294 666 250 666 ; 4 p 120 720 164 720 164 776 120 776 ; 4 p 250 830 294 830 294 886 250 886 ; 4 p 470 520 510 520 510 580 470 580 ; 4 p 570 520 610 520 610 580 570 580 ; 4 p 570 640 610 640 610 700 570 700 ; 4 p 470 760 510 760 510 820 470 820 ; 4 p 790 670 850 670 850 720 790 720 ; 4 p 930 670 990 670 990 720 930 720 ; 4 p 790 780 850 780 850 830 790 830 ; 4 p 1170 480 1216 480 1216 544 1170 544 ; 4 p 1270 600 1316 600 1316 664 1270 664 ; 4 p 1170 720 1216 720 1216 784 1170 784 ; 4 p 1270 840 1316 840 1316 904 1270 904 ; 4 p 1470 700 1510 700 1510 750 1470 750 ; 4 p 230 250 264 250 264 294 230 294 ; 4 p 310 320 344 320 344 364 310 364 ; 4 p 560 180 600 180 600 232 560 232 ; 4 p 660 280 700 280 700 332 660 332 ; 4 p 1340 240 1384 240 1384 294 1340 294 ; 4 p 1460 330 1504 330 1504 384 1460 384 ; 5 p 470 640 510 640 510 700 470 700 ; 5 p 930 780 990 780 990 830 930 830 ; 5 p 120 830 164 830 164 886 120 886 ; 5 p 1170 600 1216 600 1216 664 1170 664 ; 5 p 1530 700 1570 700 1570 750 1530 750 ; 5 p 560 280 600 280 600 332 560 332 ; 5 p 1460 240 1504 240 1504 294 1460 294 ; 4 o 1010 170 74 ; "; }
+        case 3: { return "4 p 0 640 55 622 109 613 162 610 215 613 267 619 320 628 373 636 425 644 478 648 531 649 585 643 640 630 694 612 747 595 801 579 858 565 918 553 985 545 1059 541 1142 542 1236 548 1343 561 1463 582 1600 610 1600 1000 0 1000 ; 5 p 0 820 73 806 144 798 212 796 279 797 343 801 408 806 471 812 535 816 599 819 664 817 731 812 800 800 869 786 937 775 1004 766 1070 760 1135 757 1200 756 1265 758 1330 763 1396 770 1463 781 1531 794 1600 810 1600 1000 0 1000 ; 2 p 210 900 203 858 194 820 183 786 170 756 157 728 144 701 131 676 120 651 110 626 103 599 100 571 100 540 103 524 109 511 117 501 126 493 137 489 148 488 159 489 170 493 179 501 187 511 193 524 196 540 197 554 200 568 203 580 206 591 211 601 216 610 221 618 226 626 232 633 238 639 244 645 250 650 248 620 247 592 245 563 244 536 243 508 243 481 244 454 246 428 249 401 254 374 261 347 270 320 278 304 287 292 297 284 309 279 320 277 332 278 342 282 351 289 359 299 364 312 367 327 366 344 362 369 359 393 356 416 352 439 349 462 347 485 345 509 344 532 343 556 343 581 344 607 346 634 356 624 364 613 372 602 379 591 386 579 392 566 396 554 401 541 404 527 407 513 409 499 410 484 413 468 420 455 428 446 437 439 448 436 459 436 470 438 480 443 489 451 496 462 500 476 502 492 499 528 492 561 482 591 470 620 456 649 440 678 425 708 411 740 398 774 387 811 380 853 376 900 ; 3 p 1090 960 1088 925 1083 895 1076 868 1067 845 1056 824 1045 805 1034 787 1023 768 1014 749 1007 729 1002 706 1000 680 1002 665 1006 653 1012 644 1020 638 1030 634 1040 632 1050 634 1060 638 1068 644 1076 653 1081 664 1084 678 1085 688 1087 697 1089 705 1092 713 1095 720 1098 727 1102 733 1106 739 1110 744 1114 749 1119 754 1124 758 1124 731 1124 705 1125 680 1125 657 1127 633 1129 610 1132 588 1136 566 1141 544 1147 522 1155 500 1164 478 1172 464 1181 454 1192 447 1203 443 1214 443 1225 445 1235 449 1243 457 1250 466 1254 477 1256 491 1254 506 1250 528 1246 549 1243 570 1240 590 1238 610 1236 629 1235 648 1234 667 1234 686 1234 704 1234 723 1234 742 1244 734 1252 726 1260 718 1267 709 1273 699 1278 690 1283 679 1287 669 1291 658 1294 646 1297 634 1300 622 1305 608 1311 598 1320 590 1329 585 1339 584 1349 584 1358 588 1367 594 1374 602 1379 613 1381 625 1380 640 1373 671 1364 698 1353 722 1340 745 1326 767 1312 789 1298 811 1285 835 1274 861 1265 890 1259 923 1256 960 ; 6 o 760 300 150 ; 3 o 1420 220 96 ; 2 o 600 160 44 ; 6 o 1190 150 34 ; 6 p 620 560 643 544 667 532 692 522 717 516 742 512 768 511 792 513 816 518 839 525 861 534 882 546 900 560 882 574 861 586 839 595 816 602 792 607 768 609 742 608 717 604 692 598 667 588 643 576 620 560 550 610 550 510 ; "; }
+        case 4: { return "2 p -40 120 720 -40 870 600 110 770 ; 3 o 1120 330 270 ; 4 p 980 560 1540 370 1740 960 1180 1150 ; 5 p 260 700 730 630 790 1050 320 1120 ; 6 p 700 560 910 500 960 690 750 750 ; 1 o 1120 330 110 ; "; }
+        default: { return ""; }
+    }
+}
+
+// ---- the background --------------------------------------------------------
+
+var us_px: [i64; 512];               // the corners of a shape, in 16ths of a pixel
+var us_py: [i64; 512];
+var us_pn: i64;
+var us_cov: [i64; 4100];             // how much of each pixel of a row it covers
+var us_hit: [i64; 64];
+
+// a shape of us_pn corners, smooth: each row is looked at four times
+fn us_poly(color: i64) -> i64 {
+    var i: i64 = 0;
+    var low: i64 = us_py[0];
+    var high: i64 = us_py[0];
+    while i < us_pn {
+        if us_py[i] < low { low = us_py[i]; }
+        if us_py[i] > high { high = us_py[i]; }
+        i = i + 1;
+    }
+    var y: i64 = low >> 4;
+    if y < 0 { y = 0; }
+    var last: i64 = high >> 4;
+    if last >= win_h { last = win_h - 1; }
+    var wide: i64 = win_w * 16;
+    while y <= last {
+        i = 0;
+        while i <= win_w { us_cov[i] = 0; i = i + 1; }
+        var s: i64 = 0;
+        while s < 4 {
+            var ty: i64 = y * 16 + s * 4 + 2;
+            var n: i64 = 0;
+            var j: i64 = us_pn - 1;
+            i = 0;
+            while i < us_pn {
+                var ya: i64 = us_py[i];
+                var yb: i64 = us_py[j];
+                if (ya <= ty) != (yb <= ty) && n < 64 {
+                    var hx: i64 = us_px[i] + (ty - ya) * (us_px[j] - us_px[i]) / (yb - ya);
+                    var k: i64 = n;
+                    while k > 0 && us_hit[k - 1] > hx {
+                        us_hit[k] = us_hit[k - 1];
+                        k = k - 1;
+                    }
+                    us_hit[k] = hx;
+                    n = n + 1;
+                }
+                j = i;
+                i = i + 1;
+            }
+            i = 0;
+            while i + 1 < n {
+                var a: i64 = us_hit[i];
+                var b: i64 = us_hit[i + 1];
+                if a < 0 { a = 0; }
+                if b > wide { b = wide; }
+                while a < b {
+                    var end: i64 = (a | 15) + 1;
+                    if end > b { end = b; }
+                    us_cov[a >> 4] = us_cov[a >> 4] + (end - a) * 4;
+                    a = end;
+                }
+                i = i + 2;
+            }
+            s = s + 1;
+        }
+        i = 0;
+        while i < win_w {
+            if us_cov[i] > 0 { us_dot(i, y, color, us_cov[i]); }
+            i = i + 1;
+        }
+        y = y + 1;
+    }
+    return 1;
+}
+
+fn us_hex(p: i64) -> i64 {
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < 6 {
+        var c: i64 = 0;
+        raw { c = peek8(p + i); }
+        if c >= 97 { c = c - 87; } else { c = c - 48; }
+        v = v * 16 + c;
+        i = i + 1;
+    }
+    return v;
+}
+
+fn us_draw_scene() -> i64 {
+    var col: [i64; 7];
+    var cs: i64 = us_scene_colors(us_scene, us_dark);
+    var i: i64 = 0;
+    while i < 6 {
+        raw { col[i + 1] = us_hex(cs + i * 6); }
+        i = i + 1;
+    }
+    window_clear(col[1]);
+    // all of the window, whatever its shape
+    var num: i64 = win_w;
+    var den: i64 = 1600;
+    if win_h * 1600 > win_w * 1000 { num = win_h; den = 1000; }
+    var offx: i64 = (win_w * 16 - 1600 * 16 * num / den) / 2;
+    var offy: i64 = (win_h * 16 - 1000 * 16 * num / den) / 2;
+    var p: i64 = us_scene_shapes(us_scene);
+    var v: [i64; 3];
+    var c: i64 = 0;
+    raw { c = peek8(p); }
+    while c != 0 {
+        var color: i64 = col[c - 48];
+        var kind: i64 = 0;
+        raw { kind = peek8(p + 2); }
+        raw { p = p + 4; }
+        us_pn = 0;
+        var n: i64 = 0;
+        raw { c = peek8(p); }
+        while c != 59 {
+            var sign: i64 = 1;
+            if c == 45 {
+                sign = -1;
+                raw { p = p + 1; c = peek8(p); }
+            }
+            var t: i64 = 0;
+            while c >= 48 && c <= 57 {
+                t = t * 10 + c - 48;
+                raw { p = p + 1; c = peek8(p); }
+            }
+            t = t * sign;
+            raw { p = p + 1; c = peek8(p); }
+            if kind == 111 {
+                v[n] = t;
+            } else if n % 2 == 0 {
+                us_px[us_pn] = t * 16 * num / den + offx;
+            } else {
+                us_py[us_pn] = t * 16 * num / den + offy;
+                us_pn = us_pn + 1;
+            }
+            n = n + 1;
+        }
+        if kind == 111 {
+            us_pn = 96;
+            i = 0;
+            while i < 96 {
+                var turn: f64 = (i as f64) * 0.0654498469497873;
+                var rr: f64 = (v[2] * 16 * num / den) as f64;
+                us_px[i] = v[0] * 16 * num / den + offx + ((fcos(turn) * rr) as i64);
+                us_py[i] = v[1] * 16 * num / den + offy + ((fsin(turn) * rr) as i64);
+                i = i + 1;
+            }
+        }
+        us_poly(color);
+        raw { p = p + 2; c = peek8(p); }
+    }
+    return 1;
+}
+
+// the window's picture, out of focus, into us_blur: a quarter of its size,
+// three times the mean of eleven each way, and back
+fn us_defocus() -> i64 {
+    var w: i64 = (win_w + 3) / 4;
+    var h: i64 = (win_h + 3) / 4;
+    lock_take(HP_LOCK);
+    var a: i64 = hp_alloc(w * h * 8 + 16);
+    hp_take_err();
+    lock_give(HP_LOCK);
+    if a == 0 { return 0; }
+    raw {
+        var b: i64 = a + w * h * 4;
+        var y: i64 = 0;
+        while y < h {
+            var x: i64 = 0;
+            while x < w {
+                var sx: i64 = x * 4 + 1;
+                var sy: i64 = y * 4 + 1;
+                if sx >= win_w { sx = win_w - 1; }
+                if sy >= win_h { sy = win_h - 1; }
+                poke32(a + (y * w + x) * 4, peek32(&win_fb + (sy * win_w + sx) * 4));
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        var pass: i64 = 0;
+        while pass < 6 {
+            // along the rows, then along the columns
+            var from: i64 = a;
+            var to: i64 = b;
+            var len: i64 = w;
+            var rows: i64 = h;
+            var step: i64 = 4;
+            var next: i64 = w * 4;
+            if pass % 2 == 1 { from = b; to = a; len = h; rows = w; step = w * 4; next = 4; }
+            var r: i64 = 0;
+            while r < rows {
+                var base: i64 = r * next;
+                var sr: i64 = 0;
+                var sg: i64 = 0;
+                var sb: i64 = 0;
+                var i: i64 = -5;
+                while i < len + 5 {
+                    var j: i64 = i;
+                    if j < 0 { j = 0; }
+                    if j >= len { j = len - 1; }
+                    var c: i64 = peek32(from + base + j * step);
+                    sr = sr + ((c >> 16) & 255);
+                    sg = sg + ((c >> 8) & 255);
+                    sb = sb + (c & 255);
+                    if i >= 5 {
+                        poke32(to + base + (i - 5) * step, ((sr / 11) << 16) | ((sg / 11) << 8) | (sb / 11));
+                        j = i - 10;
+                        if j < 0 { j = 0; }
+                        c = peek32(from + base + j * step);
+                        sr = sr - ((c >> 16) & 255);
+                        sg = sg - ((c >> 8) & 255);
+                        sb = sb - (c & 255);
+                    }
+                    i = i + 1;
+                }
+                r = r + 1;
+            }
+            pass = pass + 1;
+        }
+        y = 0;
+        while y < win_h {
+            var y1: i64 = y / 4;
+            var y2: i64 = y1 + 1;
+            if y2 >= h { y2 = h - 1; }
+            x = 0;
+            while x < win_w {
+                var x1: i64 = x / 4;
+                var x2: i64 = x1 + 1;
+                if x2 >= w { x2 = w - 1; }
+                var up: i64 = us_blend(peek32(a + (y1 * w + x1) * 4), peek32(a + (y1 * w + x2) * 4), (x & 3) * 64);
+                var dn: i64 = us_blend(peek32(a + (y2 * w + x1) * 4), peek32(a + (y2 * w + x2) * 4), (x & 3) * 64);
+                var m: i64 = us_blend(up, dn, (y & 3) * 64);
+                // stronger colors: glass takes light away
+                var cr: i64 = (m >> 16) & 255;
+                var cg: i64 = (m >> 8) & 255;
+                var cb: i64 = m & 255;
+                var gray: i64 = (cr * 54 + cg * 183 + cb * 19) >> 8;
+                cr = gray + (cr - gray) * 3 / 2;
+                cg = gray + (cg - gray) * 3 / 2;
+                cb = gray + (cb - gray) * 3 / 2;
+                if cr < 0 { cr = 0; }
+                if cg < 0 { cg = 0; }
+                if cb < 0 { cb = 0; }
+                if cr > 255 { cr = 255; }
+                if cg > 255 { cg = 255; }
+                if cb > 255 { cb = 255; }
+                poke32(us_blur + (y * win_w + x) * 4, (cr << 16) | (cg << 8) | cb);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+    lock_take(HP_LOCK);
+    hp_release(a);
+    lock_give(HP_LOCK);
+    return 1;
+}
+
+// scallops, one row behind the other, each of thin circles
+fn us_fans(color: i64) -> i64 {
+    var y: i64 = 0;
+    while y < win_h {
+        var row: i64 = y / 28;
+        var x: i64 = 0;
+        while x < win_w {
+            // the circles of the row nearest to the eye that reach here
+            var k: i64 = 2;
+            var d: f64 = 0.0;
+            while k >= 0 {
+                var cy: i64 = (row + k + 1) * 28;
+                var half: i64 = ((row + k) & 1) * 56;
+                var cx: i64 = ((x + half) % 112) - 56;
+                var dy: i64 = cy - y;
+                if cx * cx + dy * dy < 56 * 56 {
+                    d = fsqrt((cx * cx + dy * dy) as f64);
+                    k = -1;
+                }
+                k = k - 1;
+            }
+            var t: i64 = (d * 16.0) as i64;
+            t = (t + 8) % 224;
+            if t < 16 && d > 8.0 { us_dot(x, y, color, 44); }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return 1;
+}
+
+fn us_draw_back() -> i64 {
+    var back: i64 = us_c[US_BACK];
+    var ink: i64 = us_c[US_INK];
+    window_clear(back);
+    if us_photo != 0 {
+        lock_take(HP_LOCK);
+        var q: i64 = im_pixels(us_photo);
+        hp_take_err();
+        lock_give(HP_LOCK);
+        if q == 0 { return 0; }
+        raw {
+            var iw: i64 = peek(q);
+            var ih: i64 = peek(q + 8);
+            var num: i64 = win_w;
+            var den: i64 = iw;
+            if win_h * iw > win_w * ih { num = win_h; den = ih; }
+            var y: i64 = 0;
+            while y < win_h {
+                var sy: i64 = ih / 2 + (y - win_h / 2) * den / num;
+                if sy < 0 { sy = 0; }
+                if sy >= ih { sy = ih - 1; }
+                var x: i64 = 0;
+                while x < win_w {
+                    var sx: i64 = iw / 2 + (x - win_w / 2) * den / num;
+                    if sx < 0 { sx = 0; }
+                    if sx >= iw { sx = iw - 1; }
+                    var c: i64 = peek32(q + 16 + (sy * iw + sx) * 4);
+                    poke32(&win_fb + (y * win_w + x) * 4, us_blend(back, c, ((c >> 24) & 255) * 256 / 255));
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+        }
+        return 1;
+    }
+    var i: i64 = 0;
+    switch us_now {
+        case UI_GLASS: { us_draw_scene(); }
+        case UI_TERMINAL: {
+            i = 0;
+            while i < win_h {
+                var s: i64 = 0;
+                while s < 25 { us_run(0, i + s, win_w, us_c[US_ACCENT], 10); s = s + 1; }
+                i = i + 50;
+            }
+        }
+        case UI_NEON: {
+            i = win_h * 62 / 100;
+            while i < win_h {
+                us_run(0, i, win_w, us_c[US_X], (i - win_h * 62 / 100) * 110 / win_h);
+                i = i + 1;
+            }
+            i = 0;
+            while i < win_w { us_fill(i, 0, 1, win_h, 0, us_c[US_X + 1], 38); i = i + 80; }
+            i = 0;
+            while i < win_h { us_run(0, i, win_w, us_c[US_X + 1], 38); i = i + 80; }
+        }
+        case UI_BLUEPRINT: {
+            i = 0;
+            while i < win_w {
+                var a: i64 = 20;
+                if i % 120 == 0 { a = 42; }
+                us_fill(i, 0, 1, win_h, 0, ink, a);
+                i = i + 24;
+            }
+            i = 0;
+            while i < win_h {
+                a = 20;
+                if i % 120 == 0 { a = 42; }
+                us_run(0, i, win_w, ink, a);
+                i = i + 24;
+            }
+        }
+        case UI_DECO: { us_fans(us_c[US_X]); }
+        case UI_SKETCH: {
+            if us_dark == 0 && us_own_colors == 0 {
+                i = 31;
+                while i < win_h { us_run(0, i, win_w, 0x3C78C8, 62); i = i + 32; }
+                us_fill(10, 0, 2, win_h, 0, 0xD63C46, 128);
+            }
+        }
+        default: { }
+    }
+    return 1;
+}
+
+fn us_copy(from: i64, to: i64) -> i64 {
+    var n: i64 = win_w * win_h;
+    raw {
+        var p: i64 = from;
+        var q: i64 = to;
+        var e: i64 = from + (n / 2) * 8;
+        while p < e {
+            poke(q, peek(p));
+            p = p + 8;
+            q = q + 8;
+        }
+        if n % 2 { poke32(q, peek32(p)); }
+    }
+    return 1;
+}
+
+fn us_release() -> i64 {
+    lock_take(HP_LOCK);
+    if us_back != 0 { hp_release(us_back); }
+    if us_blur != 0 { hp_release(us_blur); }
+    us_back = 0;
+    us_blur = 0;
+    lock_give(HP_LOCK);
+    return 1;
+}
+
+// the first thing of each frame
+fn us_begin() -> i64 {
+    us_count = 0;
+    if us_back != 0 && (us_back_w != win_w || us_back_h != win_h) { us_release(); }
+    if us_back == 0 || us_stale || (us_now == UI_GLASS && us_blur == 0) {
+        us_stale = 0;
+        us_back_w = win_w;
+        us_back_h = win_h;
+        lock_take(HP_LOCK);
+        if us_back == 0 { us_back = hp_alloc(win_w * win_h * 4 + 8); }
+        if us_now == UI_GLASS && us_blur == 0 { us_blur = hp_alloc(win_w * win_h * 4 + 8); }
+        hp_take_err();
+        lock_give(HP_LOCK);
+        us_draw_back();
+        if us_blur != 0 && us_now == UI_GLASS { us_defocus(); }
+        raw { if us_back != 0 { us_copy(&win_fb, us_back); } }
+        return 1;
+    }
+    raw { us_copy(us_back, &win_fb); }
+    return 1;
+}
+
+// ---- how things look -------------------------------------------------------
+
+fn us_square() -> i64 {
+    return us_rb == 0;
+}
+
+// is there anything but the sheet's own color behind it?
+fn us_seen() -> i64 {
+    return us_own_colors != 0 || us_photo != 0;
+}
+
+fn us_bevel(x: i64, y: i64, w: i64, h: i64, sunk: i64) -> i64 {
+    var a: i64 = us_c[US_X];
+    var b: i64 = us_c[US_X + 1];
+    if sunk {
+        window_rect(x, y, w, 1, b);
+        window_rect(x, y, 1, h, b);
+        window_rect(x + 1, y + 1, w - 2, 1, 0);
+        window_rect(x + 1, y + 1, 1, h - 2, 0);
+        window_rect(x, y + h - 1, w, 1, a);
+        window_rect(x + w - 1, y, 1, h, a);
+        return 1;
+    }
+    window_rect(x, y, w, 1, a);
+    window_rect(x, y, 1, h, a);
+    window_rect(x + 1, y + h - 2, w - 2, 1, b);
+    window_rect(x + w - 2, y + 1, 1, h - 2, b);
+    window_rect(x, y + h - 1, w, 1, 0);
+    window_rect(x + w - 1, y, 1, h, 0);
+    return 1;
+}
+
+fn us_glass(x: i64, y: i64, w: i64, h: i64, r: i64, tint: i64) -> i64 {
+    var sheet: i64 = 0xFFFFFF;
+    if us_dark { sheet = 0x0E1626; }
+    if us_own_colors { sheet = us_c[US_SHEET]; }
+    us_src = us_blur;
+    us_tint = tint;
+    us_fill(x, y, w, h, r, sheet, 256);
+    us_src = 0;
+    if us_blur == 0 { us_fill(x, y, w, h, r, sheet, 256); }
+    var rim: i64 = 200;
+    if us_dark { rim = 90; }
+    us_edge(x, y, w, h, r, 10, 0xFFFFFF, rim);
+    return 1;
+}
+
+// a sheet to put things on. role: 0 a card, 1 what floats over the rest
+// (menus), 2 a list. The title is the caller's to draw: us_title says where.
+fn us_sheet(x: i64, y: i64, w: i64, h: i64, role: i64) -> i64 {
+    var solid: i64 = us_c[US_SHEET];
+    var ink: i64 = us_c[US_INK];
+    var k: i64 = us_count;
+    var r: i64 = us_r;
+    if role == 0 { us_count = us_count + 1; } else if r > 12 { r = 12; }
+    switch us_now {
+        case UI_GLASS: {
+            var shade: i64 = 0x102038;
+            var tint: i64 = 152;
+            if role == 1 { tint = 226; }
+            us_halo(x + 4, y + 14, w - 8, h - 4, r, 24, 16, shade, 78);
+            us_glass(x, y, w, h, r, tint);
+        }
+        case UI_PAPER: {
+            if role != 0 || us_seen() { us_fill(x, y, w, h, us_r, solid, 256); }
+            if role != 0 {
+                us_edge(x, y, w, h, us_r, 8, ink, 256);
+            } else {
+                window_rect(x, y, w, 3, ink);
+                window_rect(x, y + 4, w, 1, ink);
+            }
+        }
+        case UI_BRUTAL: {
+            us_fill(x + 6, y + 6, w, h, us_r, us_c[US_X + 1], 256);
+            us_fill(x, y, w, h, us_r, solid, 256);
+            us_edge(x, y, w, h, us_r, 24, us_c[US_X], 256);
+        }
+        case UI_SOFT: {
+            if role == 1 {
+                us_halo(x, y + 4, w, h, r, 16, 8, us_c[US_X + 1], 220);
+                us_fill(x, y, w, h, r, solid, 256);
+                us_edge(x, y, w, h, r, 8, us_c[US_X + 1], 200);
+            } else {
+                us_halo(x - 6, y - 6, w, h, r, 16, 8, us_c[US_X], 200);
+                us_halo(x + 6, y + 6, w, h, r, 18, 8, us_c[US_X + 1], 220);
+                us_fill(x, y, w, h, r, solid, 256);
+            }
+        }
+        case UI_TERMINAL: {
+            us_fill(x, y, w, h, us_r, solid, 256);
+            us_edge(x, y, w, h, us_r, 8, us_c[US_EDGE], 256);
+        }
+        case UI_SWISS: {
+            if role != 0 || us_seen() { us_fill(x, y, w, h, us_r, solid, 256); }
+            if role != 0 { us_edge(x, y, w, h, us_r, 16, ink, 256); }
+            else { window_rect(x, y, w, 5, ink); }
+        }
+        case UI_DESK: {
+            window_rect(x, y, w, h, solid);
+            if role == 2 { window_rect(x, y, w, h, us_c[US_WELL]); }
+            us_bevel(x, y, w, h, role == 2);
+        }
+        case UI_NEON: {
+            var tube: i64 = us_c[US_X + (k & 1)];
+            if role != 0 { tube = us_c[US_X + 1]; }
+            if us_dark { us_halo(x, y, w, h, us_r, 18, 0, tube, 120); }
+            us_fill(x, y, w, h, us_r, solid, 256);
+            if us_dark { us_dent(x, y, w, h, us_r, 16, 0, 0, tube, 60); }
+            us_edge(x, y, w, h, us_r, 16, tube, 256);
+        }
+        case UI_CLAY: {
+            var clay: i64 = us_c[US_X + (k & 3)];
+            if role != 0 || us_own_colors { clay = solid; }
+            var drop: i64 = 0x463C8C;
+            var puff: i64 = 200;
+            if us_dark { drop = 0; puff = 38; }
+            us_halo(x + 6, y + 14, w - 12, h - 6, r, 18, 14, drop, 84);
+            us_fill(x, y, w, h, r, clay, 256);
+            us_dent(x, y, w, h, r, 9, 0, 5, 0xFFFFFF, puff);
+            us_dent(x, y, w, h, r, 9, 0, -6, 0x502878, 46);
+        }
+        case UI_BLUEPRINT: {
+            us_fill(x, y, w, h, us_r, solid, 256);
+            us_edge(x, y, w, h, us_r, 11, ink, 256);
+            if role == 0 && us_r == 0 {
+                window_rect(x - 9, y, 9, 1, ink);
+                window_rect(x, y - 9, 1, 9, ink);
+                window_rect(x + w, y + h - 1, 9, 1, ink);
+                window_rect(x + w - 1, y + h, 1, 9, ink);
+            }
+        }
+        case UI_DECO: {
+            var gold: i64 = us_c[US_X];
+            us_fill(x, y, w, h, us_r, solid, 256);
+            us_edge(x, y, w, h, us_r, 8, gold, 256);
+            if role == 0 {
+                us_edge(x + 6, y + 6, w - 12, h - 12, us_r, 8, gold, 256);
+                if us_r == 0 {
+                    us_edge(x + 6, y + 6, 9, 9, 0, 8, gold, 256);
+                    us_edge(x + w - 15, y + 6, 9, 9, 0, 8, gold, 256);
+                    us_edge(x + 6, y + h - 15, 9, 9, 0, 8, gold, 256);
+                    us_edge(x + w - 15, y + h - 15, 9, 9, 0, 8, gold, 256);
+                }
+            }
+        }
+        case UI_SKETCH: {
+            us_fill(x, y, w, h, 3, solid, 256);
+            us_hand_box(x, y, w, h, 540, ink);
+        }
+        case UI_BLOCKS: {
+            var flat: i64 = us_c[US_X + k % 6];
+            if role != 0 || us_own_colors { flat = solid; }
+            us_fill(x, y, w, h, us_r, flat, 256);
+            if role != 0 { us_edge(x, y, w, h, us_r, 16, ink, 256); }
+        }
+        default: { }
+    }
+    return 1;
+}
+
+// where the title of a card goes, tw wide, and what is under it: the x
+// returned, the y in ui_look_y, its color in ui_look_ink
+fn us_title(x: i64, y: i64, w: i64, tw: i64) -> i64 {
+    ui_look_y = y + 16;
+    ui_look_ink = us_c[US_INK];
+    switch us_now {
+        case UI_TERMINAL: {
+            window_rect(x + 14, y - 1, tw + 12, 3, us_c[US_SHEET]);
+            ui_look_y = y - 10;
+            return x + 20;
+        }
+        case UI_DESK: {
+            us_side(x + 3, y + 3, w - 6, 28, 0x0A246A, 0x2F69B5);
+            ui_look_y = y + 7;
+            ui_look_ink = 0xFFFFFF;
+            return x + 12;
+        }
+        case UI_BLUEPRINT: { window_rect(x + 20, y + 39, w - 40, 1, us_c[US_INK]); }
+        case UI_DECO: {
+            var i: i64 = 0;
+            var n: i64 = w * 3 / 5;
+            while i < n {
+                var a: i64 = i * 4 * 256 / n;
+                if n - i < i { a = (n - i) * 4 * 256 / n; }
+                if a > 256 { a = 256; }
+                us_dot(x + (w - n) / 2 + i, y + 40, us_c[US_X], a);
+                i = i + 1;
+            }
+            return x + (w - tw) / 2;
+        }
+        default: { }
+    }
+    return x + 20;
+}
+
+// a button: kind 0 filled with fill, 1 the quiet one. The color of its
+// letters is returned; ui_look_push is how far they went down with it.
+fn us_press(x: i64, y: i64, w: i64, h: i64, kind: i64, fill: i64, fg: i64, hot: i64, held: i64) -> i64 {
+    var ink: i64 = us_c[US_INK];
+    var r: i64 = us_rb;
+    if r * 2 > h { r = h / 2; }
+    var body: i64 = fill;
+    var letters: i64 = fg;
+    if kind == 1 {
+        body = us_c[US_SHEET];
+        letters = ink;
+    }
+    // under the pointer, a little of the letters' color
+    var over: i64 = hot * 22 / 255;
+    if held { over = 44; }
+    ui_look_push = 0;
+    switch us_now {
+        case UI_GLASS: {
+            if kind == 1 {
+                var a: i64 = 130;
+                if us_dark { a = 40; }
+                us_fill(x, y, w, h, r, 0xFFFFFF, a + over);
+                us_edge(x, y, w, h, r, 8, ink, 70);
+            } else {
+                us_halo(x + 2, y + 6, w - 4, h - 2, r, 9, 8, 0x102038, 80);
+                us_fill2(x, y, w, h, r, us_blend(body, 0xFFFFFF, 40 + over), us_blend(body, 0, over), 256);
+                us_edge(x, y, w, h, r, 8, 0xFFFFFF, 60);
+            }
+        }
+        case UI_BRUTAL: {
+            if held { ui_look_push = 4; } else { us_fill(x + 4, y + 4, w, h, us_rb, us_c[US_X + 1], 256); }
+            if kind == 1 { body = us_c[US_WELL]; }
+            us_fill(x + ui_look_push, y + ui_look_push, w, h, us_rb, us_blend(body, letters, over), 256);
+            us_edge(x + ui_look_push, y + ui_look_push, w, h, us_rb, 24, us_c[US_X], 256);
+        }
+        case UI_SOFT: {
+            if held {
+                us_fill(x, y, w, h, r, us_blend(body, 0, 30), 256);
+                us_dent(x, y, w, h, r, 7, 3, 3, 0, 110);
+            } else {
+                us_halo(x - 3, y - 3, w, h, r, 8, 5, us_c[US_X], 200);
+                us_halo(x + 4, y + 4, w, h, r, 10, 5, us_c[US_X + 1], 220);
+                us_fill(x, y, w, h, r, us_blend(body, letters, over / 2), 256);
+            }
+        }
+        case UI_TERMINAL: {
+            if kind == 1 {
+                us_fill(x, y, w, h, us_rb, us_blend(us_c[US_SHEET], ink, over), 256);
+                us_edge(x, y, w, h, us_rb, 8, us_c[US_EDGE], 256);
+            } else {
+                us_fill(x, y, w, h, us_rb, us_blend(body, letters, over), 256);
+            }
+        }
+        case UI_SWISS: {
+            if kind == 1 { body = us_c[US_WELL]; }
+            us_fill(x, y, w, h, r, us_blend(body, letters, over), 256);
+        }
+        case UI_DESK: {
+            window_rect(x, y, w, h, us_c[US_SHEET]);
+            if fill != us_c[US_ACCENT] && kind == 0 { window_rect(x, y, w, h, fill); } else { letters = ink; }
+            if kind == 0 {
+                us_edge(x, y, w, h, 0, 8, 0, 256);
+                us_bevel(x + 1, y + 1, w - 2, h - 2, held);
+            } else {
+                us_bevel(x, y, w, h, held);
+            }
+            ui_look_push = held;
+        }
+        case UI_NEON: {
+            if kind == 1 {
+                us_fill(x, y, w, h, r, us_c[US_X + 1], over);
+                us_edge(x, y, w, h, r, 14, us_c[US_X + 1], 256);
+            } else {
+                if us_dark { us_halo(x, y, w, h, r, 14, 0, body, 110 + hot / 3); }
+                us_fill(x, y, w, h, r, us_blend(body, 0xFFFFFF, over), 256);
+            }
+        }
+        case UI_CLAY: {
+            us_halo(x + 3, y + 7, w - 6, h - 3, r, 9, 8, 0x32205A, 80);
+            us_fill(x, y, w, h, r, us_blend(body, letters, over), 256);
+            if held == 0 { us_dent(x, y, w, h, r, 6, 0, 3, 0xFFFFFF, 80); }
+            us_dent(x, y, w, h, r, 6, 0, -4, 0, 56);
+        }
+        case UI_BLUEPRINT: {
+            if kind == 1 {
+                us_fill(x, y, w, h, us_rb, ink, over);
+                us_edge(x, y, w, h, us_rb, 11, ink, 256);
+            } else {
+                us_fill(x, y, w, h, us_rb, us_blend(body, letters, over), 256);
+            }
+        }
+        case UI_DECO: {
+            if kind == 0 { us_fill(x, y, w, h, us_rb, us_blend(body, letters, over), 256); }
+            else { us_fill(x, y, w, h, us_rb, ink, over); }
+            us_edge(x, y, w, h, us_rb, 8, us_c[US_X], 256);
+            us_edge(x + 3, y + 3, w - 6, h - 6, us_rb, 8, us_blend(body, us_c[US_X], 120), 256);
+        }
+        case UI_SKETCH: {
+            if kind == 0 { us_fill(x, y, w, h, 3, us_blend(body, letters, over), 256); }
+            else { us_fill(x, y, w, h, 3, us_blend(us_c[US_SHEET], ink, over), 256); }
+            us_hand_box(x, y, w, h, 500, ink);
+        }
+        case UI_BLOCKS: {
+            if kind == 1 {
+                us_fill(x, y, w, h, r, ink, over);
+                us_edge(x, y, w, h, r, 16, ink, 256);
+            } else {
+                us_fill(x, y, w, h, r, us_blend(body, letters, over * 2), 256);
+            }
+        }
+        default: {
+            us_fill(x, y, w, h, us_rb, us_blend(body, letters, over), 256);
+            if kind == 1 { us_edge(x, y, w, h, us_rb, 8, ink, 256); }
+        }
+    }
+    return letters;
+}
+
+// a hole to write or to look in; hot 0..255: it has the keyboard
+fn us_well(x: i64, y: i64, w: i64, h: i64, hot: i64, over: i64) -> i64 {
+    var well: i64 = us_c[US_WELL];
+    var accent: i64 = us_c[US_ACCENT];
+    var edge: i64 = us_c[US_EDGE];
+    var ink: i64 = us_c[US_INK];
+    if over { edge = us_blend(edge, ink, 110); }
+    edge = us_blend(edge, accent, hot * 256 / 255);
+    if hot > 0 && us_now != UI_SKETCH {
+        us_edge(x - 3, y - 3, w + 6, h + 6, us_rf + 3, 16, accent, hot * 150 / 255);
+    }
+    switch us_now {
+        case UI_GLASS: {
+            var a: i64 = 154;
+            var glass: i64 = 0xFFFFFF;
+            if us_dark { a = 108; glass = 0x040812; }
+            if us_own_colors { glass = well; }
+            us_fill(x, y, w, h, us_rf, glass, a);
+            us_edge(x, y, w, h, us_rf, 8, us_blend(ink, accent, hot), 100 + hot / 2);
+        }
+        case UI_BRUTAL: {
+            us_fill(x, y, w, h, us_rf, well, 256);
+            us_edge(x, y, w, h, us_rf, 24, us_c[US_X], 256);
+        }
+        case UI_SOFT: {
+            us_fill(x, y, w, h, us_rf, well, 256);
+            us_dent(x, y, w, h, us_rf, 7, 3, 3, us_c[US_X + 1], 230);
+            us_dent(x, y, w, h, us_rf, 7, -3, -3, us_c[US_X], 200);
+        }
+        case UI_SWISS: {
+            us_fill(x, y, w, h, us_rf, well, 256);
+            window_rect(x + us_rf, y + h - 2, w - 2 * us_rf, 2, us_blend(ink, accent, hot));
+        }
+        case UI_BLOCKS: {
+            us_fill(x, y, w, h, us_rf, 0xFFFFFF * (1 - us_dark), 128 - us_dark * 56);
+            window_rect(x + us_rf, y + h - 2, w - 2 * us_rf, 2, ink);
+        }
+        case UI_DESK: {
+            window_rect(x, y, w, h, well);
+            us_bevel(x, y, w, h, 1);
+        }
+        case UI_CLAY: {
+            us_fill(x, y, w, h, us_rf, 0xFFFFFF * (1 - us_dark), 158 - us_dark * 100);
+            us_dent(x, y, w, h, us_rf, 6, 0, 3, 0x502878, 60);
+        }
+        case UI_SKETCH: {
+            us_fill(x, y, w, h, 2, well, 256);
+            us_hand_box(x, y, w, h, 400 + hot, edge);
+        }
+        case UI_DECO: {
+            us_fill(x, y, w, h, us_rf, well, 256);
+            us_edge(x, y, w, h, us_rf, 8, us_blend(us_c[US_X], accent, hot), 256);
+        }
+        default: {
+            us_fill(x, y, w, h, us_rf, well, 256);
+            us_edge(x, y, w, h, us_rf, 8, edge, 256);
+        }
+    }
+    return 1;
+}
+
+// the square of a checkbox or the circle of a radio, 20 x 20; on 0..255
+fn us_mark(x: i64, y: i64, on: i64, over: i64, circle: i64) -> i64 {
+    var r: i64 = 5;
+    if us_square() { r = us_rf; }
+    if circle { r = 10; }
+    var edge: i64 = us_blend(us_c[US_EDGE], us_c[US_INK], over * 160);
+    if circle == 0 { edge = us_blend(edge, us_c[US_ACCENT], on); }
+    var t: i64 = 10;
+    if us_now == UI_BRUTAL { t = 24; edge = us_c[US_X]; }
+    if us_now == UI_BLOCKS || us_now == UI_SKETCH || us_now == UI_NEON { t = 16; }
+    us_fill(x, y, 20, 20, r, us_c[US_WELL], 256);
+    if circle == 0 { us_fill(x, y, 20, 20, r, us_c[US_ACCENT], on * 256 / 255); }
+    if us_now == UI_SKETCH && circle == 0 { us_hand_box(x, y, 20, 20, 400, us_c[US_INK]); }
+    else if us_now == UI_DESK && circle == 0 { us_bevel(x, y, 20, 20, 1); }
+    else { us_edge(x, y, 20, 20, r, t, edge, 256); }
+    if circle && on > 0 {
+        var s: i64 = 3 + on * 3 / 255;
+        us_fill(x + 10 - s, y + 10 - s, s * 2, s * 2, s, us_c[US_ACCENT], 256);
+    }
+    return 1;
+}
+
+// on 0..255, how far the knob has gone
+fn us_switch(x: i64, y: i64, on: i64) -> i64 {
+    var r: i64 = 12;
+    if us_square() { r = 0; }
+    var track: i64 = us_c[US_WELL];
+    var knob: i64 = us_blend(us_c[US_EDGE], us_c[US_ON], on * 256 / 255);
+    us_fill(x, y, 44, 24, r, us_blend(track, us_c[US_ACCENT], on * 256 / 255), 256);
+    var kx: i64 = x + 4 + on * 20 / 255;
+    switch us_now {
+        case UI_BRUTAL: { us_edge(x, y, 44, 24, r, 24, us_c[US_X], 256); }
+        case UI_SKETCH: { us_hand_box(x, y, 44, 24, 440, us_c[US_INK]); }
+        case UI_DESK: { us_bevel(x, y, 44, 24, 1); }
+        case UI_SOFT: {
+            us_dent(x, y, 44, 24, r, 6, 3, 3, us_c[US_X + 1], 200 - on / 2);
+        }
+        case UI_CLAY: { us_dent(x, y, 44, 24, r, 5, 0, 3, 0x502878, 70); }
+        default: { us_edge(x, y, 44, 24, r, 11, us_blend(us_c[US_EDGE], us_c[US_ACCENT], on * 256 / 255), 256); }
+    }
+    if us_now == UI_NEON && us_dark && on > 128 { us_halo(x, y, 44, 24, r, 10, 0, us_c[US_ACCENT], 90); }
+    var kr: i64 = 8;
+    if r == 0 { kr = 0; }
+    us_fill(kx, y + 4, 16, 16, kr, knob, 256);
+    return 1;
+}
+
+// a bar w long, pos of it full
+fn us_meter(x: i64, y: i64, w: i64, h: i64, pos: i64) -> i64 {
+    var accent: i64 = us_c[US_ACCENT];
+    var r: i64 = h / 2;
+    if us_square() { r = 0; }
+    var ink: i64 = us_c[US_INK];
+    var i: i64 = 0;
+    if us_now == UI_TERMINAL || us_now == UI_DESK {
+        window_rect(x, y, w, h, us_c[US_WELL]);
+        if us_now == UI_DESK { us_bevel(x, y, w, h, 1); } else { us_edge(x, y, w, h, 0, 8, us_c[US_EDGE], 256); }
+        i = 2;
+        while i + 7 <= pos - 1 {
+            window_rect(x + i, y + 2, 7, h - 4, accent);
+            i = i + 9;
+        }
+        return 1;
+    }
+    if us_now == UI_SKETCH {
+        us_fill(x, y, w, h, 0, us_c[US_SHEET], 256);
+        i = 4;
+        while i < pos {
+            us_line((x + i) << 8, (y + h - 1) << 8, (x + i + h * 2 / 3) << 8, (y + 1) << 8, 420, accent, 256);
+            i = i + 6;
+        }
+        us_hand_box(x, y, w, h, 420, ink);
+        return 1;
+    }
+    us_fill(x, y, w, h, r, us_c[US_WELL], 256);
+    if us_now == UI_SOFT { us_dent(x, y, w, h, r, 4, 2, 2, us_c[US_X + 1], 220); }
+    if pos > 0 {
+        if us_now == UI_NEON && us_dark { us_halo(x, y, pos, h, r, 8, 0, accent, 90); }
+        us_fill(x, y, pos, h, r, accent, 256);
+        if us_now == UI_CLAY || us_now == UI_GLASS { us_fill(x + 4, y + 2, pos - 8, 3, 1, 0xFFFFFF, 80); }
+    }
+    if us_now == UI_BRUTAL { us_edge(x, y, w, h, r, 16, us_c[US_X], 256); }
+    else if us_now == UI_BLUEPRINT {
+        us_edge(x, y, w, h, r, 11, us_c[US_EDGE], 256);
+        i = 1;
+        while i < 10 { window_rect(x + w * i / 10, y + h - 5, 1, 5, us_c[US_EDGE]); i = i + 1; }
+    } else if us_now != UI_SOFT {
+        us_edge(x, y, w, h, r, 8, us_c[US_EDGE], 150);
+    }
+    return 1;
+}
+
+// the handle of a slider, its middle at cx, cy; hot 0..255
+fn us_handle(cx: i64, cy: i64, hot: i64) -> i64 {
+    var s: i64 = 10 + hot / 128;
+    var r: i64 = s;
+    var accent: i64 = us_c[US_ACCENT];
+    if us_square() {
+        var ink: i64 = us_c[US_INK];
+        if us_now == UI_DESK {
+            window_rect(cx - 6, cy - 11, 12, 22, us_c[US_SHEET]);
+            us_bevel(cx - 6, cy - 11, 12, 22, 0);
+        } else if us_now == UI_SKETCH {
+            us_fill(cx - 6, cy - 10, 12, 20, 2, accent, 256);
+            us_hand_box(cx - 6, cy - 10, 12, 20, 420, ink);
+        } else {
+            us_fill(cx - 5, cy - s, 10, s * 2, 0, accent, 256);
+            if us_now == UI_BRUTAL { us_edge(cx - 6, cy - s - 1, 12, s * 2 + 2, 0, 16, us_c[US_X], 256); }
+        }
+        return 1;
+    }
+    if us_now == UI_NEON && us_dark { us_halo(cx - s, cy - s, s * 2, s * 2, r, 12, 0, accent, 120); }
+    else { us_halo(cx - s, cy - s + 3, s * 2, s * 2, r, 6, 6, 0x101828, 90); }
+    us_fill(cx - s, cy - s, s * 2, s * 2, r, accent, 256);
+    us_fill(cx - 4, cy - 4, 8, 8, 4, us_c[US_ON], 256);
+    return 1;
+}
+
+// one tab, tw x 40: the color of its letters
+fn us_tab(x: i64, y: i64, tw: i64, chosen: i64, hot: i64) -> i64 {
+    var ink: i64 = us_c[US_INK];
+    var accent: i64 = us_c[US_ACCENT];
+    var letters: i64 = us_blend(us_c[US_SOFT], ink, hot);
+    if chosen { letters = ink; }
+    switch us_now {
+        case UI_PAPER: { if chosen { window_rect(x + 14, y + 35, tw - 28, 2, ink); } }
+        case UI_SWISS: {
+            if chosen { window_rect(x + 16, y + 35, tw - 32, 5, accent); }
+        }
+        case UI_BLUEPRINT: { if chosen { us_edge(x, y + 4, tw, 37, 0, 11, ink, 256); } }
+        case UI_DECO: {
+            if chosen {
+                window_rect(x + 10, y + 34, tw - 20, 1, us_c[US_X]);
+                window_rect(x + 10, y + 37, tw - 20, 2, us_c[US_X]);
+            }
+        }
+        case UI_SKETCH: {
+            if chosen { us_hand(x + 10, y + 33, x + tw - 10, y + 32, 640, accent); }
+        }
+        case UI_DESK: {
+            var up: i64 = 6 - chosen * 3;
+            window_rect(x, y + up, tw, 40 - up, us_c[US_SHEET]);
+            window_rect(x, y + up, tw, 1, us_c[US_X]);
+            window_rect(x, y + up, 1, 40 - up, us_c[US_X]);
+            window_rect(x + tw - 1, y + up, 1, 40 - up, 0);
+            if chosen { window_rect(x + 1, y + up + 1, tw - 2, 3, accent); }
+            letters = ink;
+        }
+        default: {
+            // the chosen one is filled, on a sheet that holds them all
+            if chosen {
+                var r: i64 = us_rb;
+                if r > 16 { r = 16; }
+                if us_now == UI_NEON && us_dark { us_halo(x + 3, y + 5, tw - 6, 30, r, 10, 0, accent, 90); }
+                us_fill(x + 3, y + 5, tw - 6, 30, r, accent, 256);
+                if us_now == UI_BRUTAL { us_edge(x + 3, y + 5, tw - 6, 30, r, 24, us_c[US_X], 256); }
+                if us_now == UI_CLAY { us_dent(x + 3, y + 5, tw - 6, 30, r, 5, 0, 3, 0xFFFFFF, 80); }
+                letters = us_c[US_ON];
+            }
+        }
+    }
+    return letters;
+}
+
+// what the tabs are on: before them (when 0) and after (when 1)
+fn us_tabs(x: i64, y: i64, w: i64, when: i64) -> i64 {
+    var line: i64 = us_c[US_INK];
+    switch us_now {
+        case UI_PAPER: { }
+        case UI_SWISS: { }
+        case UI_BLUEPRINT: { }
+        case UI_DECO: { line = us_c[US_X]; }
+        case UI_DESK: { line = us_c[US_X]; }
+        case UI_SKETCH: {
+            if when { us_hand(x, y + 40, x + w, y + 40, 400, line); }
+            return 1;
+        }
+        default: {
+            if when { return 1; }
+            var r: i64 = us_rb;
+            if r > 20 { r = 20; }
+            if us_now == UI_GLASS { us_glass(x, y, w, 40, r, 152); return 1; }
+            us_fill(x, y, w, 40, r, us_c[US_SHEET], 256);
+            if us_now == UI_SOFT {
+                us_fill(x, y, w, 40, r, us_c[US_WELL], 256);
+                us_dent(x, y, w, 40, r, 7, 3, 3, us_c[US_X + 1], 220);
+            } else if us_now == UI_BRUTAL {
+                us_edge(x, y, w, 40, r, 24, us_c[US_X], 256);
+            } else if us_now == UI_NEON {
+                us_edge(x, y, w, 40, r, 12, us_c[US_X + 1], 256);
+            } else if us_now == UI_TERMINAL {
+                us_edge(x, y, w, 40, r, 8, us_c[US_EDGE], 256);
+            }
+            return 1;
+        }
+    }
+    if when { window_rect(x, y + 40, w, 1, line); }
+    return 1;
+}
+
+// a row of a list or a menu: 1 under the pointer, 2 the chosen one
+fn us_row(x: i64, y: i64, w: i64, h: i64, kind: i64) -> i64 {
+    var r: i64 = us_rf;
+    if r > 8 { r = 8; }
+    if kind == 2 {
+        us_fill(x, y, w, h, r, us_c[US_ACCENT], 256);
+        return us_c[US_ON];
+    }
+    if kind == 1 { us_fill(x, y, w, h, r, us_c[US_ACCENT], 36); }
+    return us_c[US_INK];
+}
+
+fn us_menubar(w: i64, h: i64) -> i64 {
+    var line: i64 = us_c[US_INK];
+    if us_now == UI_GLASS {
+        us_src = us_blur;
+        us_tint = 190;
+        window_clip(0, 0, w, h);
+        us_fill(-4, -4, w + 8, h + 4, 0, us_c[US_SHEET], 256);
+        window_unclip();
+        us_src = 0;
+        window_rect(0, h - 1, w, 1, us_blend(us_c[US_SHEET], line, 60));
+        return 1;
+    }
+    window_rect(0, 0, w, h, us_c[US_SHEET]);
+    switch us_now {
+        case UI_BRUTAL: { window_rect(0, h - 3, w, 3, us_c[US_X]); }
+        case UI_DESK: { us_bevel(0, 0, w, h, 0); }
+        case UI_NEON: { window_rect(0, h - 2, w, 2, us_c[US_X + 1]); }
+        case UI_SOFT: { us_dent(-20, -20, w + 40, h + 20, 0, 5, 0, -3, us_c[US_X + 1], 160); }
+        case UI_CLAY: { us_dent(-20, -20, w + 40, h + 20, 0, 6, 0, -4, 0x502878, 40); }
+        case UI_DECO: {
+            window_rect(0, h - 4, w, 1, us_c[US_X]);
+            window_rect(0, h - 2, w, 2, us_c[US_X]);
+        }
+        case UI_SKETCH: { us_hand(0, h - 2, w, h - 2, 520, line); }
+        default: { window_rect(0, h - 1, w, 1, line); }
+    }
+    return 1;
+}
+
+// ---- choosing --------------------------------------------------------------
+
+// how bright a color is, 0..10000, as the eye takes it (WCAG)
+fn us_light(c: i64) -> i64 {
+    var sum: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 3 {
+        var v: f64 = (((c >> (16 - i * 8)) & 255) as f64) / 255.0;
+        if v <= 0.04045 {
+            v = v / 12.92;
+        } else {
+            // to the 2.4: its square by its fifth root's (by Newton) square
+            v = (v + 0.055) / 1.055;
+            var g: f64 = 1.0;
+            var n: i64 = 0;
+            while n < 20 {
+                g = (4.0 * g + v / (g * g * g * g)) / 5.0;
+                n = n + 1;
+            }
+            v = v * v * g * g;
+        }
+        var k: f64 = 0.2126;
+        if i == 1 { k = 0.7152; }
+        if i == 2 { k = 0.0722; }
+        sum = sum + v * k;
+        i = i + 1;
+    }
+    return (sum * 10000.0) as i64;
+}
+
+// a hundred times the contrast of two colors: 450 is read well
+fn ui_contrast(a: i64, b: i64) -> i64 {
+    var x: i64 = us_light(a) + 500;
+    var y: i64 = us_light(b) + 500;
+    if x < y { return y * 100 / x; }
+    return x * 100 / y;
+}
+
+fn us_choose_on() -> i64 {
+    us_c[US_ON] = 0x000000;
+    if ui_contrast(us_c[US_ACCENT], 0xFFFFFF) >= 450 { us_c[US_ON] = 0xFFFFFF; }
+    return 1;
+}
+
+// everything of the style in use, from its tables and what is asked over them
+fn us_apply() -> i64 {
+    if us_set_up == 0 {
+        us_tables();
+        us_set_up = 1;
+    }
+    var p: i64 = us_palette(us_now, us_dark);
+    var i: i64 = 0;
+    while i < 18 {
+        raw { us_c[i] = us_hex(p + i * 6); }
+        i = i + 1;
+    }
+    if us_own_colors {
+        var sheet: i64 = us_own_sheet;
+        var ink: i64 = us_own_ink;
+        us_c[US_INK] = ink;
+        us_c[US_BACK] = us_own_back;
+        us_c[US_SHEET] = sheet;
+        // an ink that is only just read is not thinned, nor what is under it
+        us_c[US_SOFT] = ink;
+        us_c[US_WELL] = sheet;
+        if ui_contrast(sheet, ink) >= 700 {
+            us_c[US_SOFT] = us_blend(sheet, ink, 210);
+            us_c[US_WELL] = us_blend(sheet, ink, 14);
+        }
+        us_c[US_EDGE] = us_blend(sheet, ink, 128);
+        us_c[US_LINE] = us_blend(sheet, ink, 52);
+        us_c[US_ACCENT] = ink;
+        us_c[US_ON] = sheet;
+        if ui_contrast(sheet, us_c[US_GOOD]) < 450 || ui_contrast(sheet, us_c[US_BAD]) < 450 || ui_contrast(sheet, us_c[US_WARN]) < 450 {
+            us_c[US_GOOD] = ink;
+            us_c[US_WARN] = ink;
+            us_c[US_BAD] = ink;
+        }
+        i = 0;
+        while i < 6 { us_c[US_X + i] = ink; i = i + 1; }
+        if us_now == UI_SOFT || us_now == UI_DESK {
+            us_c[US_X] = us_blend(sheet, 0xFFFFFF, 120);
+            us_c[US_X + 1] = us_blend(sheet, 0, 70);
+        }
+    }
+    if us_own_accent >= 0 {
+        us_c[US_ACCENT] = us_own_accent;
+        us_choose_on();
+    }
+    us_r = 0;
+    us_rb = 0;
+    us_rf = 0;
+    switch us_now {
+        case UI_GLASS: { us_r = 22; us_rb = 13; us_rf = 12; }
+        case UI_SOFT: { us_r = 24; us_rb = 16; us_rf = 14; }
+        case UI_NEON: { us_r = 14; us_rb = 30; us_rf = 10; }
+        case UI_CLAY: { us_r = 30; us_rb = 30; us_rf = 17; }
+        case UI_BLOCKS: { us_rb = 30; }
+        default: { }
+    }
+    if us_own_r >= 0 {
+        us_r = us_own_r;
+        us_rb = us_own_r;
+        us_rf = us_own_r;
+        if us_rf > 19 { us_rf = 19; }
+    }
+    us_stale = 1;
+    return 1;
+}
+
+// ---- charts ----------------------------------------------------------------
+
+fn us_label(x: i64, y: i64, w: i64, h: i64, color: i64) -> i64 {
+    var r: i64 = us_rb;
+    if r > 12 { r = 12; }
+    var sheet: i64 = us_c[US_SHEET];
+    if us_now == UI_SKETCH {
+        return us_hand_box(x, y, w, h, 380, color);
+    }
+    if us_now == UI_NEON || us_now == UI_DECO || us_now == UI_BLUEPRINT || us_now == UI_TERMINAL || us_light(sheet) > 9000 || us_now == UI_PAPER {
+        return us_edge(x, y, w, h, r, 10, color, 256);
+    }
+    // on a light sheet a lighter box, on a dark one a darker
+    var box: i64 = 0xFFFFFF;
+    if us_light(sheet) < 1800 { box = us_blend(sheet, 0, 110); }
+    us_fill(x, y, w, h, r, box, 170);
+    if us_now == UI_BRUTAL { us_edge(x, y, w, h, r, 16, us_c[US_X], 256); }
+    if us_now == UI_SOFT { us_dent(x, y, w, h, r, 4, 2, 2, us_c[US_X + 1], 200); }
+    return 1;
+}
+
+fn us_bar(x: i64, y: i64, w: i64, h: i64) -> i64 {
+    if w <= 0 { return 0; }
+    var accent: i64 = us_c[US_ACCENT];
+    if us_now == UI_SKETCH {
+        var i: i64 = 3;
+        while i < w - 8 {
+            us_line((x + i) << 8, (y + h - 1) << 8, (x + i + 8) << 8, (y + 1) << 8, 420, accent, 256);
+            i = i + 6;
+        }
+        return us_hand_box(x, y, w, h, 420, us_c[US_INK]);
+    }
+    var r: i64 = 4;
+    if us_square() { r = 0; }
+    us_fill(x, y, w, h, r, accent, 256);
+    if us_now == UI_BRUTAL { us_edge(x, y, w, h, r, 16, us_c[US_X], 256); }
+    return 1;
+}
+
+// a column of a little color, from y0 to y1
+fn us_fall(x: i64, y0: i64, y1: i64, color: i64, a: i64) -> i64 {
+    var y: i64 = y0;
+    while y < y1 {
+        us_dot(x, y, color, a);
+        y = y + 1;
+    }
+    return 1;
+}
+
+// `part` thousandths of a ring, from the top to the right
+fn us_arc(x: i64, y: i64, size: i64, thick: i64, part: i64, color: i64, alpha: f64) -> i64 {
+    var mid: f64 = (size as f64) / 2.0;
+    var inner: f64 = mid - (thick as f64);
+    var py: i64 = 0;
+    while py < size {
+        var px: i64 = 0;
+        while px < size {
+            var dx: f64 = (px as f64) + 0.5 - mid;
+            var dy: f64 = (py as f64) + 0.5 - mid;
+            var d: f64 = fsqrt(dx * dx + dy * dy);
+            var c: f64 = mid - d + 0.5;
+            if d - inner + 0.5 < c { c = d - inner + 0.5; }
+            if c > 1.0 { c = 1.0; }
+            if c > 0.0 && part < 1000 {
+                var turn: f64 = fatan2(dx, 0.0 - dy) / 6.283185307179586;
+                if turn < 0.0 { turn = turn + 1.0; }
+                // smooth at its end too
+                var left: f64 = ((part as f64) / 1000.0 - turn) * 6.283185307179586 * d + 0.5;
+                if left < 0.0 { c = 0.0; }
+                if left < 1.0 { c = c * left; }
+            }
+            if c > 0.0 { us_dot(x + px, y + py, color, (c * alpha) as i64); }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+    return 1;
+}
+
+// the letters of a style (std_ui_fonts), whose rows are written shorter
+fn ui_load_packed(f: i64, data: i64, at: i64) -> i64 {
+    var p: i64 = data;
+    var o: i64 = at;
+    var c: i64 = 32;
+    while c < 256 {
+        if c == 127 { c = 160; }
+        var slot: i64 = f * 256 + c;
+        var v: [i64; 5];
+        var i: i64 = 0;
+        while i < 5 {
+            raw { v[i] = ui_hexv(peek8(p)) * 16 + ui_hexv(peek8(p + 1)); }
+            p = p + 2;
+            i = i + 1;
+        }
+        var w: i64 = v[1];
+        ui_gadv[slot] = v[0];
+        ui_gw[slot] = w;
+        ui_gx[slot] = v[2] - 128;
+        ui_gy[slot] = v[3] - 128;
+        ui_gh[slot] = v[4];
+        ui_gofs[slot] = o;
+        var row: i64 = 0;
+        while row < v[4] {
+            raw {
+                var dst: i64 = &ui_pix + o + row * w;
+                var x: i64 = 0;
+                while x < w {
+                    var k: i64 = peek8(p);
+                    var n: i64 = 1;
+                    var ink: i64 = 0;
+                    p = p + 1;
+                    if k == 61 {                 // the row before again
+                        while x < w { poke8(dst + x, peek8(dst + x - w)); x = x + 1; }
+                    } else {
+                        if k == 46 { n = w - x; }
+                        else if k >= 97 { n = k - 95; ink = 15; }
+                        else if k >= 71 { n = k - 69; }
+                        else { ink = ui_hexv(k); }
+                        while n > 0 { poke8(dst + x, ink); x = x + 1; n = n - 1; }
+                    }
+                }
+            }
+            row = row + 1;
+        }
+        o = o + w * v[4];
+        c = c + 1;
+    }
+    return o;
+}
+
+// ---- the looks -----------------------------------------------------------
+
+var ui_plain_accent: i64;
+var ui_fonts_now: i64;               // us_letters of those there
+
+// what the controls and the program itself read
+fn ui_take_colors() -> i64 {
+    ui_c_bg = us_c[US_BACK];
+    ui_c_card = us_c[US_SHEET];
+    ui_c_text = us_c[US_INK];
+    ui_c_muted = us_c[US_SOFT];
+    ui_c_line = us_c[US_LINE];
+    ui_c_field = us_c[US_WELL];
+    ui_c_track = us_c[US_WELL];
+    ui_c_hover = us_blend(us_c[US_SHEET], us_c[US_ACCENT], 36);
+    ui_c_shadow = 0x101828;
+    ui_c_accent = us_c[US_ACCENT];
+    ui_c_accent_dark = ui_mix(ui_c_accent, 0x000000, 40);
+    ui_c_on_accent = us_c[US_ON];
+    return 1;
+}
+
+// ---- what std_ui asks ------------------------------------------------------
+
+fn us_look(what: i64, x: i64, y: i64, w: i64, h: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    switch what {
+        case UL_BEGIN: { return us_begin(); }
+        case UL_DARK: {
+            if us_dark == x { return 1; }
+            us_dark = x;
+            us_apply();
+            return ui_take_colors();
+        }
+        case UL_ACCENT: {
+            if us_own_accent == x { return 1; }
+            us_own_accent = x;
+            us_apply();
+            return ui_take_colors();
+        }
+        case UL_SHEET: { return us_sheet(x, y, w, h, a); }
+        case UL_TITLE: { return us_title(x, y, w, h); }
+        case UL_PRESS: { return us_press(x, y, w, h, a, b, c, d, e); }
+        case UL_MARK: { return us_mark(x, y, w, h, a); }
+        case UL_SWITCH: { return us_switch(x, y, w); }
+        case UL_METER: { return us_meter(x, y, w, h, a); }
+        case UL_HANDLE: { return us_handle(x, y, w); }
+        case UL_WELL: { return us_well(x, y, w, h, a, b); }
+        case UL_THUMB: { return us_fill(x, y, w, h, us_rf, a, 256); }
+        case UL_ROW: { return us_row(x, y, w, h, a); }
+        case UL_TAB: { return us_tab(x, y, w, h, a); }
+        case UL_TABS: { return us_tabs(x, y, w, h); }
+        case UL_MENUBAR: { return us_menubar(x, y); }
+        default: { return 0; }
+    }
+}
+
+fn ui_style(style: i64) -> i64 {
+    if style < 0 || style > UI_BLOCKS {
+        fail "there is no such style" hint "UI_GLASS, UI_PAPER, UI_BRUTAL... the first lines of std_ui_styles.kr have them all";
+    }
+    if ui_ready == 0 { ui_init(); }
+    if style == us_now { return 1; }
+    if us_now == UI_PLAIN { ui_plain_accent = ui_c_accent; }
+    us_now = style;
+    ui_look_on = style != UI_PLAIN;
+    ui_look = us_look;
+    us_own_accent = -1;
+    us_own_colors = 0;
+    us_own_r = -1;
+    var f: i64 = 0;
+    while f < 3 { ui_face[f] = f; f = f + 1; }
+    if style == UI_PLAIN {
+        us_release();
+        ui_c_accent = ui_plain_accent;
+        return ui_dark(ui_is_dark);
+    }
+    us_dark = ui_is_dark;
+    var set: i64 = us_letters(style);
+    var n: [i64; 3];
+    n[0] = set / 10000;
+    n[1] = (set / 100) % 100;
+    n[2] = set % 100;
+    var at: i64 = ui_fonts_end;
+    f = 0;
+    while f < 3 {
+        if n[f] != 0 {
+            ui_face[f] = 3 + f;
+            if ui_fonts_now != set { at = ui_load_packed(3 + f, us_font_data(n[f]), at); }
+        }
+        f = f + 1;
+    }
+    ui_fonts_now = set;
+    us_apply();
+    return ui_take_colors();
+}
+
+fn ui_colors(back: i64, sheet: i64, ink: i64) -> i64 {
+    if us_now == UI_PLAIN {
+        fail "there is no style to change" hint "ui_style(UI_SOFT), or another, first";
+    }
+    if ui_contrast(sheet, ink) < 450 || ui_contrast(back, ink) < 450 {
+        fail "letters of that color are not read on the others" hint "a darker or a lighter ink: ui_contrast(a, b) of 450 at the least";
+    }
+    if us_own_colors && us_own_back == back && us_own_sheet == sheet && us_own_ink == ink { return 1; }
+    us_own_colors = 1;
+    us_own_back = back;
+    us_own_sheet = sheet;
+    us_own_ink = ink;
+    us_apply();
+    return ui_take_colors();
+}
+
+fn ui_corners(n: i64) -> i64 {
+    if us_now == UI_PLAIN {
+        fail "there is no style to change" hint "ui_style(UI_SOFT), or another, first";
+    }
+    if n > 60 { us_own_r = 60; } else { us_own_r = n; }
+    us_apply();
+    return 1;
+}
+
+fn ui_scene(n: i64) -> i64 {
+    if n < 0 || n > UI_POSTER {
+        fail "there is no such scene" hint "UI_HARBOR, UI_ORCHARD, UI_CITY, UI_REEF or UI_POSTER";
+    }
+    if us_scene != n || us_photo != 0 { us_stale = 1; }
+    us_scene = n;
+    us_photo = 0;
+    return 1;
+}
+
+// a picture behind everything; it is looked at once, and may then be freed
+fn ui_scene_image(img: i64) -> i64 {
+    us_photo = img;
+    us_stale = 1;
+    return 1;
+}
+
+// ---- to look at -----------------------------------------------------------
+
+// the color of a bar, a line or a dial: seen on any sheet
+fn ui_chart_color() -> i64 {
+    return ui_c_accent;
+}
+
+// a word in a box: 0 plain, 1 good, 2 with care, 3 bad. Its width is returned.
+fn ui_tag(x: i64, y: i64, text: i64, kind: i64) -> i64 {
+    if ui_ready == 0 { ui_init(); }
+    var w: i64 = ui_font_width(1, text) + 20;
+    var color: i64 = ui_c_text;
+    if us_now {
+        if kind == 1 { color = us_c[US_GOOD]; }
+        if kind == 2 { color = us_c[US_WARN]; }
+        if kind == 3 { color = us_c[US_BAD]; }
+        us_label(x, y, w, 24, color);
+    } else {
+        if kind == 1 { color = 0x07502E; if ui_is_dark { color = 0x7FE0AE; } }
+        if kind == 2 { color = 0x5E3800; if ui_is_dark { color = 0xFFCF70; } }
+        if kind == 3 { color = 0x8A1512; if ui_is_dark { color = 0xFFA59D; } }
+        ui_round(x, y, w, 24, 8, ui_mix(ui_c_card, color, 30));
+    }
+    ui_font_text(x + 10, y + 3, 1, text, color);
+    return w;
+}
+
+// a figure: what it is, itself, and a word about it
+fn ui_number(x: i64, y: i64, label: i64, value: i64, note: i64) -> i64 {
+    ui_font_text(x, y, 0, label, ui_c_text);
+    ui_font_text(x, y + 20, 2, value, ui_c_text);
+    ui_font_text(x, y + 60, 0, note, ui_c_muted);
+    return 1;
+}
+
+fn ui_value(values: i64, i: i64) -> i64 {
+    if i < 0 || i >= list_len(values) { return 0; }
+    return list_get(values, i);
+}
+
+// a bar for each integer of the list, 28 pixels each, with its name before
+// it and its value after it
+fn ui_bars(x: i64, y: i64, w: i64, labels: i64, values: i64) -> i64 {
+    var n: i64 = list_len(values);
+    var p: i64 = ui_str(labels);
+    var names: i64 = 0;
+    var room: i64 = 0;
+    var most: i64 = 1;
+    var number: [i64; 4];
+    var i: i64 = 0;
+    while i < n {
+        var at: i64 = ui_piece(p, i);
+        var tw: i64 = ui_run_width(0, p + at, ui_line_n);
+        if tw > names { names = tw; }
+        var v: i64 = ui_value(values, i);
+        if v > most { most = v; }
+        ui_int_text(&number, v);
+        tw = ui_font_width(0, &number);
+        if tw > room { room = tw; }
+        i = i + 1;
+    }
+    var bx: i64 = x + names + 12;
+    var full: i64 = w - names - room - 22;
+    if full < 1 { full = 1; }
+    i = 0;
+    while i < n {
+        var ry: i64 = y + i * 28;
+        at = ui_piece(p, i);
+        ui_run(x, ry + 3, 0, p + at, ui_line_n, ui_c_text);
+        v = ui_value(values, i);
+        var len: i64 = 0;
+        if v > 0 { len = v * full / most; if len < 2 { len = 2; } }
+        if us_now { us_bar(bx, ry + 5, len, 16); }
+        else { ui_round(bx, ry + 5, len, 16, 4, ui_chart_color()); }
+        ui_int_text(&number, v);
+        ui_font_text(bx + len + 8, ry + 3, 0, &number, ui_c_text);
+        i = i + 1;
+    }
+    return n * 28;
+}
+
+// the integers of the list from left to right, over their names; the last
+// one says its value, and so does the one under the pointer
+fn ui_curve(x: i64, y: i64, w: i64, h: i64, labels: i64, values: i64) -> i64 {
+    if ui_ready == 0 { ui_init(); }
+    var n: i64 = list_len(values);
+    if n == 0 { return 0; }
+    var most: i64 = 1;
+    var least: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var v: i64 = ui_value(values, i);
+        if v > most { most = v; }
+        if v < least { least = v; }
+        i = i + 1;
+    }
+    var color: i64 = ui_chart_color();
+    var top: i64 = y + 28;                       // room for the value
+    var tall: i64 = h - 28 - 24;                 // and for the names
+    if tall < 4 { tall = 4; }
+    var gap: i64 = n - 1;
+    if gap < 1 { gap = 1; }
+    window_rect(x, top + tall, w, 1, ui_mix(ui_c_card, ui_c_text, 120));
+    var lit: i64 = n - 1;
+    if ui_inside(x - 8, y, w + 16, h) {
+        lit = ((ui_mx - x) * gap + w / 2) / w;
+        if lit < 0 { lit = 0; }
+        if lit >= n { lit = n - 1; }
+    }
+    // under the line, a little of its color
+    i = 0;
+    while i < w {
+        var s: i64 = i * gap / w;
+        var a: i64 = ui_height(values, s, most, least, tall);
+        var b: i64 = ui_height(values, s + 1, most, least, tall);
+        if s + 1 >= n { b = a; }
+        var cy: i64 = a + (b - a) * (i * gap - s * w) / w;
+        us_fall(x + i, top + (cy >> 8), top + tall, color, 40);
+        i = i + 1;
+    }
+    i = 0;
+    while i < gap {
+        a = ui_height(values, i, most, least, tall);
+        b = a;
+        if n > 1 { b = ui_height(values, i + 1, most, least, tall); }
+        us_line((x << 8) + (w << 8) * i / gap, (top << 8) + a, (x << 8) + (w << 8) * (i + 1) / gap, (top << 8) + b, 600, color, 256);
+        i = i + 1;
+    }
+    // names that do not touch
+    var p: i64 = ui_str(labels);
+    var widest: i64 = 0;
+    i = 0;
+    while i < n {
+        var at: i64 = ui_piece(p, i);
+        var tw: i64 = ui_run_width(0, p + at, ui_line_n);
+        if tw > widest { widest = tw; }
+        i = i + 1;
+    }
+    var each: i64 = 1;
+    while each < n && each * w / gap < widest * 3 / 2 + 14 { each = each + 1; }
+    i = 0;
+    while i < n {
+        at = ui_piece(p, i);
+        var len: i64 = ui_line_n;
+        tw = ui_run_width(0, p + at, len);
+        var px: i64 = x + w * i / gap;
+        var tx: i64 = px - tw / 2;
+        if tx < x { tx = x; }
+        if tx + tw > x + w { tx = x + w - tw; }
+        if (n - 1 - i) % each == 0 {
+            ui_run(tx, top + tall + 5, 0, p + at, len, ui_c_muted);
+        }
+        i = i + 1;
+    }
+    px = x + w * lit / gap;
+    a = ui_height(values, lit, most, least, tall);
+    var py: i64 = top + (a >> 8);
+    ui_circle(px, py, 6, ui_c_card);
+    ui_circle(px, py, 4, color);
+    var number: [i64; 4];
+    ui_int_text(&number, ui_value(values, lit));
+    tw = ui_font_width(1, &number);
+    tx = px - tw / 2;
+    if tx < x + 6 { tx = x + 6; }
+    if tx + tw > x + w - 6 { tx = x + w - 6 - tw; }
+    ui_round(tx - 7, py - 32, tw + 14, 22, 5, ui_c_text);
+    ui_font_text(tx, py - 31, 1, &number, ui_c_card);
+    return 1;
+}
+
+// how far down a value is, in 256ths of a pixel
+fn ui_height(values: i64, i: i64, most: i64, least: i64, tall: i64) -> i64 {
+    return (most - ui_value(values, i)) * (tall << 8) / (most - least);
+}
+
+// a part of a whole: a ring, size wide, filled from the top to the right,
+// and how much in the middle
+fn ui_ring(x: i64, y: i64, size: i64, value: i64, total: i64) -> i64 {
+    if ui_ready == 0 { ui_init(); }
+    var part: i64 = 0;
+    if total > 0 { part = value * 1000 / total; }
+    if part < 0 { part = 0; }
+    if part > 1000 { part = 1000; }
+    var thick: i64 = size / 7;
+    us_arc(x, y, size, thick, 1000, ui_c_text, 44.0);
+    if part > 0 { us_arc(x, y, size, thick, part, ui_chart_color(), 256.0); }
+    var number: [i64; 4];
+    ui_int_text(&number, (part + 5) / 10);
+    var tw: i64 = ui_font_width(1, &number);
+    var pw: i64 = ui_font_width(1, "%");
+    if tw + pw < size - 2 * thick - 4 {
+        var tx: i64 = x + (size - tw - pw) / 2;
+        ui_font_text(tx, y + size / 2 - 10, 1, &number, ui_c_text);
+        ui_font_text(tx + tw, y + size / 2 - 10, 1, "%", ui_c_text);
+    }
+    return 1;
+}
