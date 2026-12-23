@@ -25,7 +25,7 @@ fn between(x: text, a: text, b: text) -> text {
     return text_part(x, i, j - i);
 }
 
-fn times(x: text, what: text) -> i64 {
+fn how_many(x: text, what: text) -> i64 {
     print(text_count(x, what));
     return 1;
 }
@@ -107,10 +107,10 @@ fn main() -> i64 {
     say(between(x, "<tbody>", "</main>"));
     say(between(x, "--part:", "\""));
     say(between(x, "\"key\"", ">"));
-    times(x, "<script>");                                          // 1: ours
-    times(x, "<section");
-    times(x, "</section>");
-    times(x, "https:");                                            // 0: nothing from elsewhere
+    how_many(x, "<script>");                                          // 1: ours
+    how_many(x, "<section");
+    how_many(x, "</section>");
+    how_many(x, "https:");                                            // 0: nothing from elsewhere
 
     var p: i64 = web_page("x");
     web_end(p);

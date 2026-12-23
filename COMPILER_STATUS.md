@@ -749,3 +749,7 @@ for Linux with no libc, and `global kmain` + `hlt` for bare metal.
 
 **Freestanding kernel** — `--bare` output has no externs, entry point `kmain`,
 VGA output, `cli`/`hlt` on exit.
+
+Known: a function named like a word of the assembler does not build: `bl`,
+`sp`, `rax` and other registers anywhere; `times`, `db`, `dq`, `equ`, `resb` on
+ARM64 and macOS. Another name does.
