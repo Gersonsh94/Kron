@@ -349,12 +349,12 @@ fn net_sys_listen(s: i64) -> i64 {
     var r: i64 = 0;
     if net_is_linux() {
         raw {
-            r = syscall(NET_SYS_LISTEN, s, 128);
+            r = syscall(NET_SYS_LISTEN, s, 4096);        // the system lowers it to its own most
         }
         return net_linux(r);
     }
     raw {
-        r = call p_listen(s, 128);
+        r = call p_listen(s, 0x7FFFFFFF);    // SOMAXCONN
     }
     return net_int(r);
 }
@@ -832,4 +832,43 @@ fn net_wait(sock: i64, ms: i64) -> i64 {
     }
     if r > 0 { return 1; }
     return 0;
+}
+
+// a list of sockets to wait for, 16 bytes each at f
+fn net_poll_set(f: i64, i: i64, s: i64, write: i64) -> i64 {
+    raw {
+        if target_os() == 1 {
+            poke(f + i * 16, s);             // POLLIN 0x300, POLLWRNORM 0x10
+            poke(f + i * 16 + 8, 768 | ((write != 0) << 4));
+        } else {
+            poke(f + i * 8, (s & 0xFFFFFFFF) | ((1 | ((write != 0) << 2)) << 32));
+        }
+    }
+    return 0;
+}
+
+fn net_poll_all(f: i64, n: i64, ms: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            r = net_int(call p_poll(f, n, ms));
+        } else {
+            r = syscall(NET_SYS_POLL, f, n, ms);
+        }
+    }
+    return r;
+}
+
+fn net_poll_got(f: i64, i: i64) -> i64 {
+    var got: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            got = (peek(f + i * 16 + 8) >> 16) & 65535;
+            if got == 16 { return 2; }
+        } else {
+            got = (peek(f + i * 8) >> 48) & 65535;
+            if got == 4 { return 2; }
+        }
+    }
+    return got != 0;
 }

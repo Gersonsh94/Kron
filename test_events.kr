@@ -1,0 +1,221 @@
+kron_program
+kron_domain test_events;
+kron_imports
+acquire_domain "std_server_events.kr";
+acquire_domain "std_http2.kr";
+acquire_domain "std_http_events.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: answers in parts and events, both ends (std_server, std_http,
+// std_server_events, std_http_events)
+//
+// The reader of events fed one byte at a time and all at once; an answer in
+// parts taken whole, as it comes, stopped by its reader, cut by a failure,
+// asked for with HEAD; events to one and to a room, lines and names; a
+// connection that ends and is asked for again with the last id; a server
+// that says no; many readers at once with few workers; then the server
+// stops with readers there, and nothing is left behind.
+//
+// Expected output: tests/expected/test_events.txt
+// =========================================================================
+
+shared var gone: i64;                    // an answer in parts lost its reader
+shared var heard_n: i64;
+shared var good: i64;                    // readers whose answer was a 200
+shared var fast: i64;                    // the first part came before the last
+
+fn app(q: i64) -> i64 {
+    var i: i64 = 0;
+    if server_is(q, "GET", "/parts") || server_is(q, "HEAD", "/parts") {
+        server_set_header(q, "X-Kind", "parts");
+        server_begin(q, 200, "text/plain");
+        while i < 5 {
+            if server_write(q, "part " + text_from_int(i) + "\n") == 0 { return 0; }
+            time_sleep(20);
+            i = i + 1;
+        }
+        return server_write(q, "");
+    }
+    if server_is(q, "GET", "/endless") {
+        server_begin(q, 200, "text/plain");
+        while server_write(q, text_repeat("x", 5000)) { i = i + 1; }
+        gone = 1;
+        return 1;
+    }
+    if server_is(q, "GET", "/cut") {
+        server_begin(q, 200, "text/plain");
+        server_write(q, "half");
+        fail "on purpose" hint "the reader has to notice";
+    }
+    if server_is(q, "GET", "/no") { return server_text(q, 403, "not you"); }
+    if server_is(q, "GET", "/three") {
+        // three events and it ends; asked for again, it goes on
+        var last: i64 = text_to_int_or(server_header(q, "last-event-id"), 0);
+        if last >= 6 { return server_reply(q, 204, "", ""); }
+        var e: i64 = server_events(q);
+        event_retry(e, 10);
+        while i < 3 {
+            i = i + 1;
+            event_send_id(e, "n", text_from_int(last + i), text_from_int(last + i));
+        }
+        return event_close(e);
+    }
+    if server_is(q, "GET", "/hall") {
+        e = server_events(q);
+        event_join(e, "hall");
+        event_join(e, "hall");
+        event_send(e, "", "two\nlines\r\nand three");
+        return 1;
+    }
+    return server_text(q, 200, "plain");
+}
+
+fn run(port: i64) -> i64 { return server_run_local(port, app); }
+
+fn piece(tag: i64, x: text) -> i64 {
+    // 10 at the most
+    heard_n = heard_n + 1;
+    if text_contains(x, "part 0") && text_contains(x, "part 4") == 0 { fast = 1; }
+    return heard_n < tag;
+}
+
+fn shows(tag: i64, name: text, data: text, id: text) -> i64 {
+    say("[" + name + "|" + text_replace(data, "\n", "~") + "|" + id + "]");
+    return tag == 0;
+}
+
+fn counts(tag: i64, name: text, data: text, id: text) -> i64 {
+    lock_take(2);
+    heard_n = heard_n + 1;
+    lock_give(2);
+    tag = tag + text_len(name) + text_len(id);
+    return text_same(data, "bye") == 0;
+}
+
+fn reader(k: i64) -> i64 {
+    var r: i64 = http_events("GET", "http://127.0.0.1:47149/hall", "", "", counts, k);
+    if failed() { return -1; }
+    var code: i64 = http_status(r);
+    http_free(r);
+    lock_take(2);
+    if code == 200 { good = good + 1; }
+    lock_give(2);
+    return code;
+}
+
+fn asked(path: text, on: fn(i64, text) -> i64, tag: i64) -> i64 {
+    var r: i64 = http_stream("GET", "http://127.0.0.1:47149" + path, "", "", on, tag);
+    if failed() {
+        print_fail();
+        return 0;
+    }
+    print(http_status(r));
+    say("body: " + http_body(r));
+    http_free(r);
+    return 1;
+}
+
+fn whole(path: text) -> i64 {
+    var r: i64 = http_get("http://127.0.0.1:47149" + path);
+    if failed() {
+        print_fail();
+        return 0;
+    }
+    say(text_from_int(http_status(r)) + " " + http_header(r, "x-kind") + " " + text_replace(http_body(r), "\n", "~"));
+    http_free(r);
+    return 1;
+}
+
+fn until(rooms: i64) -> i64 {
+    var end: i64 = time_ms() + 5000;
+    while event_room_count("hall") != rooms && time_ms() < end { time_sleep(5); }
+    return event_room_count("hall");
+}
+
+fn main() -> i64 {
+    lock_init(2);
+    var x: text = ": hello\r\n\r\ndata: a\r\ndata:b\r\ndata:\r\nid: 5\r\n\r\nevent: e\ndata\n\nid\nevent: lost\n\nretry: 77\rdata: c: d\rid:6\r\rdata: not whole\n";
+    var step: i64 = 1;
+    while step < 1000 {
+        var l: i64 = ev_new(0, 0);
+        raw { list_set(l, EV_ON, shows); }
+        var i: i64 = 0;
+        while i < text_len(x) {
+            ev_piece(l, text_part(x, i, ht_min(step, text_len(x) - i)));
+            i = i + step;
+        }
+        print(list_get(l, EV_WAIT));                               // 77
+        ev_free(l);
+        step = step * 11;
+    }
+
+    server_workers(4);
+    server_http2();
+    var h: i64 = thread_start(run, 47149);
+    var up: i64 = 0;
+    while up == 0 {
+        var s: i64 = net_connect(127, 0, 0, 1, 47149);
+        if failed() { thread_yield(); } else { up = 1; net_close(s); }
+    }
+    whole("/parts");
+    var r: i64 = http_request("HEAD", "http://127.0.0.1:47149/parts", "", "");
+    say(text_from_int(http_status(r)) + " " + http_header(r, "x-kind") + " " + text_from_int(text_len(http_body(r))));
+    http_free(r);
+    asked("/parts", piece, 1000);
+    print(fast);                                                   // 1: not all at its end
+    heard_n = 0;
+    asked("/endless", piece, 10);
+    print(heard_n);                                                // 10
+    i = 0;
+    while gone == 0 && i < 1000 {
+        time_sleep(10);
+        i = i + 1;
+    }
+    print(gone);                                                   // 1: it was told
+    // Windows' own library may take the end of the connection for the end of
+    // the answer (wine's does)
+    r = http_get("http://127.0.0.1:47149/cut");
+    var broke: i64 = failed();
+    if broke == 0 { http_free(r); }
+    if target_os() == 1 { broke = 1; }
+    print(broke);                                                  // 1
+    asked("/no", piece, 1000);                                     // 403, its body
+    print(http_events_follow("http://127.0.0.1:47149/three", "", shows, 0));   // 1 to 6, 204
+    print(http_events_follow("http://127.0.0.1:47149/no", "", shows, 0));      // 403
+
+    // 20 readers, 4 workers, and others still answered
+    var hs: [i64; 20];
+    heard_n = 0;
+    i = 0;
+    while i < 20 {
+        hs[i] = thread_start(reader, i);
+        i = i + 1;
+    }
+    print(until(20));
+    whole("/");
+    print(event_send_room("hall", "x", "all of you"));             // 20
+    print(event_send_room("nowhere", "x", "?"));                   // 0
+    print(event_send_all("", "bye"));                              // 20
+    i = 0;
+    while i < 20 {
+        thread_wait(hs[i]);
+        i = i + 1;
+    }
+    print(good);                                                   // 20
+    print(heard_n);                                                // 60
+    event_send_all("", "anybody?");
+    print(until(0));                                               // 0
+    event_send_all("two\nlines", "x");
+    if failed() { print_fail(); }
+
+    // stopped with one there
+    hs[0] = thread_start(reader, 0);
+    print(until(1));
+    server_stop();
+    thread_wait(h);
+    thread_wait(hs[0]);
+    print(good);                                                   // 21: it ended well
+    print(sv_feed_n);                                              // 0
+    return 0;
+}

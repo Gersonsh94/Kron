@@ -1,0 +1,292 @@
+kron_program
+kron_domain std_server_events;
+kron_imports
+acquire_domain "std_server.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- events sent to pages that are open (server-sent
+// events, the browser's EventSource), over std_server.
+//
+//     fn app(q: i64) -> i64 {
+//         if server_is(q, "GET", "/news") {
+//             var e: i64 = server_events(q);
+//             event_join(e, "news");
+//             return event_send(e, "", "welcome");
+//         }
+//         return server_file(q, "public");
+//     }
+//     ... and from anywhere, any thread:
+//         event_send_room("news", "price", "12.50");
+//
+// In the page:
+//     const news = new EventSource("/news");
+//     news.onmessage = (m) => ...m.data...               // name ""
+//     news.addEventListener("price", (m) => ...m.data...)
+//
+//   server_events(q)               the answer to q is events from here on:
+//                                  their number, 0 when that cannot be (it
+//                                  is answered 503 then). app may return:
+//                                  they stay open, and take no worker
+//   event_send(e, name, data)      1, or 0 when the page is gone. data may
+//                                  have several lines
+//   event_send_id(e, name, data, id)       with an id: a page that lost its
+//                                  connection comes back by itself and says
+//                                  the last one it got:
+//                                  server_header(q, "last-event-id")
+//   event_retry(e, ms)             how long it waits before it comes back
+//   event_close(e)                 what was sent still goes; the page will
+//                                  come back, unless it is answered 204
+//   event_open(e)                  1 while the page is there
+// To many at once; each returns how many it was sent to
+//   event_join(e, room)  event_leave(e, room)      a room is a name
+//   event_send_room(room, name, data)
+//   event_send_room_id(room, name, data, id)
+//   event_send_all(name, data)
+//   event_count()  event_room_count(room)          how many are there
+//
+// What says nothing for 15 seconds is sent a comment, so that nobody in
+// between takes it for dead. A page that does not read is let go once 1 MB
+// waits for it. A browser opens at most 6 of these to one site over
+// HTTP/1.1; with server_tls it speaks HTTP/2, and there is no such limit.
+//
+// For events both ways, std_server_ws.kr.
+// =========================================================================
+
+fn server_events(q: i64) -> i64 {
+    if list_get(q, SQ_SENT) {
+        fail "a request is answered once" hint "server_events(q) with nothing sent before it";
+    }
+    if text_same(server_method(q), "HEAD") {
+        server_reply(q, 200, "text/event-stream", "");
+        return 0;
+    }
+    if sv_parking() == 0 {
+        server_text(q, 503, "no events now\n");
+        return 0;
+    }
+    server_set_header(q, "Cache-Control", "no-store");
+    server_set_header(q, "X-Accel-Buffering", "no");         // nginx: at once
+    if list_get(q, SQ_STREAM) == 0 { list_set(q, SQ_KEEP, 0); }
+    return sv_open_feed(q, 200, "text/event-stream", 1);
+}
+
+// one line of an event: a name or an id
+fn ev_line(x: i64) -> i64 {
+    if text_find(x, "\n") >= 0 || text_find(x, "\r") >= 0 { return 0; }
+    return 1;
+}
+
+// an event as it is sent, a number the caller frees; 0 when it is not one
+fn ev_make(name: i64, data: i64, id: i64, with_id: i64) -> i64 {
+    var t: i64 = text_new();
+    if ev_line(name) == 0 || ev_line(id) == 0 {
+        text_free(t);
+        return 0;
+    }
+    if text_len(name) > 0 {
+        text_add(t, "event: ");
+        text_add(t, name);
+        text_add(t, "\n");
+    }
+    if with_id {
+        text_add(t, "id: ");
+        text_add(t, id);
+        text_add(t, "\n");
+    }
+    // each line of data in one of its own
+    var all: text = text_replace(text_replace(data, "\r\n", "\n"), "\r", "\n");
+    var at: i64 = 0;
+    var e: i64 = 0;
+    while e >= 0 {
+        e = text_find_after(all, "\n", at);
+        var end: i64 = e;
+        if e < 0 { end = text_len(all); }
+        text_add(t, "data: ");
+        text_add(t, text_part(all, at, end - at));
+        text_add(t, "\n");
+        at = e + 1;
+        if at > text_len(all) { e = -1; }
+    }
+    text_add(t, "\n");
+    return t;
+}
+
+fn ev_bad() -> i64 {
+    fail "the name and the id of an event are one line each" hint "the data may have several";
+}
+
+// t to feed e, or (0) to all those in room, or (room 0) to all: how many
+fn ev_give(e: i64, room: i64, t: i64) -> i64 {
+    var many: i64 = 0;
+    var wake: i64 = 0;
+    var i: i64 = 0;
+    var last: i64 = 0;
+    lock_take(SV_PARK);
+    if e != 0 {
+        i = (e & 0xFFFFFF) - 1;
+        last = i + 1;
+        if sv_feed_of(e) == 0 { last = i; }
+    } else {
+        last = sv_feeds_n;
+    }
+    raw {
+        while i < last {
+            var p: i64 = peek(sv_feeds + i * 8);
+            if p != 0 {
+                if peek(p + SF_ALIVE) && peek(p + SF_STATE) == FS_OPEN {
+                    if room == 0 || ev_in(p, room) >= 0 {
+                        if sv_feed_waits(p) > SF_MOST {
+                            poke(p + SF_STATE, FS_GONE);
+                            wake = wake | sv_touch(peek(p + SF_CN));
+                        } else {
+                            wake = wake | sv_feed_put(p, text_view(t), text_len(t));
+                            many = many + 1;
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+    lock_give(SV_PARK);
+    if wake { sv_wake_workers(); }
+    return many;
+}
+
+// where in its list of rooms the feed of block p has room, -1 nowhere;
+// SV_PARK is held
+fn ev_in(p: i64, room: i64) -> i64 {
+    var l: i64 = 0;
+    var i: i64 = 0;
+    raw { l = peek(p + SF_ROOMS); }
+    if l == 0 { return -1; }
+    while i < list_len(l) {
+        if text_same(list_get(l, i), room) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn event_send_id(e: i64, name: i64, data: i64, id: i64) -> i64 {
+    var t: i64 = ev_make(name, data, id, 1);
+    if t == 0 { return ev_bad(); }
+    var n: i64 = 0;
+    if e != 0 { n = ev_give(e, 0, t); }
+    text_free(t);
+    return n;
+}
+
+fn event_send(e: i64, name: i64, data: i64) -> i64 {
+    var t: i64 = ev_make(name, data, "", 0);
+    if t == 0 { return ev_bad(); }
+    var n: i64 = 0;
+    if e != 0 { n = ev_give(e, 0, t); }
+    text_free(t);
+    return n;
+}
+
+fn event_retry(e: i64, ms: i64) -> i64 {
+    var t: i64 = text("retry: ");
+    if ms < 0 { ms = 0; }
+    text_add_int(t, ms);
+    text_add(t, "\n\n");
+    var n: i64 = 0;
+    if e != 0 { n = ev_give(e, 0, t); }
+    text_free(t);
+    return n;
+}
+
+fn event_send_room(room: i64, name: i64, data: i64) -> i64 {
+    var t: i64 = ev_make(name, data, "", 0);
+    if t == 0 { return ev_bad(); }
+    var n: i64 = ev_give(0, room, t);
+    text_free(t);
+    return n;
+}
+
+fn event_send_room_id(room: i64, name: i64, data: i64, id: i64) -> i64 {
+    var t: i64 = ev_make(name, data, id, 1);
+    if t == 0 { return ev_bad(); }
+    var n: i64 = ev_give(0, room, t);
+    text_free(t);
+    return n;
+}
+
+fn event_send_all(name: i64, data: i64) -> i64 {
+    var t: i64 = ev_make(name, data, "", 0);
+    if t == 0 { return ev_bad(); }
+    var n: i64 = ev_give(0, 0, t);
+    text_free(t);
+    return n;
+}
+
+fn event_close(e: i64) -> i64 {
+    return sv_feed_end(e, FS_ENDS);
+}
+
+fn event_open(e: i64) -> i64 {
+    var on: i64 = 0;
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(e);
+    if p != 0 { raw { on = peek(p + SF_STATE) == FS_OPEN; } }
+    lock_give(SV_PARK);
+    return on;
+}
+
+fn event_join(e: i64, room: i64) -> i64 {
+    var copy: i64 = text(room);
+    var ok: i64 = 0;
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(e);
+    if p != 0 {
+        ok = 1;
+        if ev_in(p, copy) < 0 {
+            raw {
+                if peek(p + SF_ROOMS) == 0 { poke(p + SF_ROOMS, list_new()); }
+                list_add(peek(p + SF_ROOMS), copy);
+            }
+            copy = 0;
+        }
+    }
+    lock_give(SV_PARK);
+    if copy != 0 { text_free(copy); }
+    return ok;
+}
+
+fn event_leave(e: i64, room: i64) -> i64 {
+    var ok: i64 = 0;
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(e);
+    if p != 0 {
+        var i: i64 = ev_in(p, room);
+        if i >= 0 {
+            raw { text_free(list_remove(peek(p + SF_ROOMS), i)); }
+            ok = 1;
+        }
+    }
+    lock_give(SV_PARK);
+    return ok;
+}
+
+fn ev_count(room: i64) -> i64 {
+    var i: i64 = 0;
+    var n: i64 = 0;
+    lock_take(SV_PARK);
+    raw {
+        while i < sv_feeds_n {
+            var p: i64 = peek(sv_feeds + i * 8);
+            if p != 0 {
+                if peek(p + SF_ALIVE) && peek(p + SF_STATE) == FS_OPEN {
+                    if room == 0 || ev_in(p, room) >= 0 { n = n + 1; }
+                }
+            }
+            i = i + 1;
+        }
+    }
+    lock_give(SV_PARK);
+    return n;
+}
+
+fn event_count() -> i64 { return ev_count(0); }
+fn event_room_count(room: i64) -> i64 { return ev_count(room); }

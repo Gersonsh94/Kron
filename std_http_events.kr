@@ -1,0 +1,240 @@
+kron_program
+kron_domain std_http_events;
+kron_imports
+acquire_domain "std_http.kr";
+acquire_domain "std_time.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- events from a server (server-sent events), as a
+// client, over std_http. Many services answer this way what takes long to
+// make, language models among them.
+//
+//     fn heard(tag: i64, name: text, data: text, id: text) -> i64 {
+//         say(data);
+//         return 1;                               // 0: enough
+//     }
+//     ...
+//     var r: i64 = http_events("POST", url, headers, body, heard, 0);
+//     if failed() { ... }
+//     if http_ok(r) == 0 { say(http_body(r)); }   // why not
+//     http_free(r);
+//
+//   http_events(method, url, headers, body, on, tag)
+//                                  asks, and calls on(tag, name, data, id)
+//                                  for each event as it arrives, until the
+//                                  server ends or on returns 0. name is ""
+//                                  when it has none; the texts are freed
+//                                  after on. Returns the response
+//   http_events_follow(url, headers, on, tag)
+//                                  the same with GET, for as long as it
+//                                  takes: when the connection is lost it
+//                                  asks again, and says the last id. Returns
+//                                  the status that ended it: 200 when on
+//                                  returned 0, 204 when the server wants
+//                                  nobody back, another when it says no
+//
+// Both wait: call them from a thread when there is something else to do. One
+// that hears nothing at all, not even the comments servers send, for as long
+// as http_set_timeout says (30 seconds) has lost its connection.
+//
+// On a web page the events come one by one when its memory is shared
+// (threads: see the web target in the manual); else all of them at the end.
+// =========================================================================
+
+// what is being read, a list
+const EV_ON: i64 = 0;
+const EV_TAG: i64 = 1;
+const EV_LINE: i64 = 2;                  // a text: the line that has not ended
+const EV_NAME: i64 = 3;
+const EV_DATA: i64 = 4;
+const EV_ID: i64 = 5;                    // the last id
+const EV_ANY: i64 = 6;                   // 1: there was a data line
+const EV_CR: i64 = 7;                    // the last byte was a CR
+const EV_WAIT: i64 = 8;                  // retry:, milliseconds
+const EV_FIRST: i64 = 9;                 // 1 until the first line
+const EV_STOPPED: i64 = 10;              // on returned 0
+const EV_SOME: i64 = 11;                 // something arrived
+
+fn ev_new(on: i64, tag: i64) -> i64 {
+    var l: i64 = list_new();
+    var i: i64 = 0;
+    list_add(l, on);
+    list_add(l, tag);
+    while i < 4 {
+        list_add(l, text_new());
+        i = i + 1;
+    }
+    list_add(l, 0);
+    list_add(l, 0);
+    list_add(l, 3000);
+    list_add(l, 1);
+    list_add(l, 0);
+    list_add(l, 0);
+    return l;
+}
+
+fn ev_free(l: i64) -> i64 {
+    var i: i64 = EV_LINE;
+    while i <= EV_ID {
+        text_free(list_get(l, i));
+        i = i + 1;
+    }
+    return list_free(l);
+}
+
+// a new connection: what was not whole is forgotten, the id is not
+fn ev_again(l: i64) -> i64 {
+    text_clear(list_get(l, EV_LINE));
+    text_clear(list_get(l, EV_NAME));
+    text_clear(list_get(l, EV_DATA));
+    list_set(l, EV_ANY, 0);
+    list_set(l, EV_CR, 0);
+    list_set(l, EV_FIRST, 1);
+    list_set(l, EV_SOME, 0);
+    return 1;
+}
+
+// a whole line; 0 when on wants no more
+fn ev_line_in(l: i64) -> i64 {
+    var x: i64 = list_get(l, EV_LINE);
+    if list_get(l, EV_FIRST) {
+        list_set(l, EV_FIRST, 0);
+        // a mark some editors put first
+        if text_len(x) >= 3 {
+            if text_at(x, 0) == 239 && text_at(x, 1) == 187 && text_at(x, 2) == 191 {
+                var rest: text = text_part(x, 3, text_len(x) - 3);
+                text_clear(x);
+                text_add(x, rest);
+            }
+        }
+    }
+    if text_len(x) == 0 {
+        var go: i64 = 1;
+        if list_get(l, EV_ANY) {
+            var on: fn(i64, text, text, text) -> i64;
+            raw { on = list_get(l, EV_ON); }
+            go = on(list_get(l, EV_TAG), list_get(l, EV_NAME), list_get(l, EV_DATA), list_get(l, EV_ID));
+        }
+        text_clear(list_get(l, EV_NAME));
+        text_clear(list_get(l, EV_DATA));
+        list_set(l, EV_ANY, 0);
+        if go == 0 { list_set(l, EV_STOPPED, 1); }
+        return go;
+    }
+    var c: i64 = text_find(x, ":");
+    var field: text = "";
+    var value: text = "";
+    if c < 0 {
+        field = text_part(x, 0, text_len(x));
+    } else {
+        field = text_part(x, 0, c);
+        var from_at: i64 = c + 1;
+        if from_at < text_len(x) {
+            if text_at(x, from_at) == 32 { from_at = from_at + 1; }
+        }
+        value = text_part(x, from_at, text_len(x) - from_at);
+    }
+    if text_same(field, "data") {
+        if list_get(l, EV_ANY) { text_add(list_get(l, EV_DATA), "\n"); }
+        list_set(l, EV_ANY, 1);
+        text_add(list_get(l, EV_DATA), value);
+    } else if text_same(field, "event") {
+        text_clear(list_get(l, EV_NAME));
+        text_add(list_get(l, EV_NAME), value);
+    } else if text_same(field, "id") {
+        text_clear(list_get(l, EV_ID));
+        text_add(list_get(l, EV_ID), value);
+    } else if text_same(field, "retry") {
+        var ms: i64 = text_to_int_or(value, -1);
+        if ms >= 0 { list_set(l, EV_WAIT, ms); }
+    }
+    return 1;
+}
+
+// a piece of the body: std_http calls it
+fn ev_piece(l: i64, x: text) -> i64 {
+    var n: i64 = text_len(x);
+    var at: i64 = 0;
+    list_set(l, EV_SOME, 1);
+    while at < n {
+        if list_get(l, EV_CR) {
+            list_set(l, EV_CR, 0);
+            if text_at(x, at) == 10 {        // CR LF is one end
+                at = at + 1;
+                continue;
+            }
+        }
+        var lf: i64 = text_find_after(x, "\n", at);
+        var cr: i64 = text_find_after(x, "\r", at);
+        var e: i64 = lf;
+        if cr >= 0 && (lf < 0 || cr < lf) {
+            e = cr;
+            list_set(l, EV_CR, 1);
+        }
+        if e < 0 {
+            text_add(list_get(l, EV_LINE), text_part(x, at, n - at));
+            return 1;
+        }
+        text_add(list_get(l, EV_LINE), text_part(x, at, e - at));
+        at = e + 1;
+        var go: i64 = ev_line_in(l);
+        text_clear(list_get(l, EV_LINE));
+        if go == 0 { return 0; }
+    }
+    return 1;
+}
+
+fn ev_ask(method: i64, url: i64, headers: i64, body: i64, l: i64) -> i64 {
+    var h: i64 = text("Accept: text/event-stream\nCache-Control: no-store\n");
+    if text_len(list_get(l, EV_ID)) > 0 {
+        text_add(h, "Last-Event-ID: ");
+        text_add(h, list_get(l, EV_ID));
+        text_add(h, "\n");
+    }
+    text_add(h, headers);
+    var r: i64 = http_stream(method, url, h, body, ev_piece, l);
+    text_free(h);
+    return r;
+}
+
+fn http_events(method: i64, url: i64, headers: i64, body: i64, on: fn(i64, text, text, text) -> i64, tag: i64) -> i64 {
+    var l: i64 = ev_new(on, tag);
+    var r: i64 = ev_ask(method, url, headers, body, l);
+    ev_free(l);
+    return r;                                // a failure of the request stands
+}
+
+fn http_events_follow(url: i64, headers: i64, on: fn(i64, text, text, text) -> i64, tag: i64) -> i64 {
+    var l: i64 = ev_new(on, tag);
+    var status: i64 = 0;
+    var tries: i64 = 0;
+    while status == 0 {
+        ev_again(l);
+        var r: i64 = ev_ask("GET", url, headers, "", l);
+        if failed() {
+            // no answer, or it broke off: again
+            r = 0;
+        } else {
+            status = http_status(r);
+            http_free(r);
+            // it ended, or it is a server that cannot now
+            if (status == 200 && list_get(l, EV_STOPPED) == 0) || status == 502 || status == 503 || status == 504 { status = 0; }
+        }
+        if list_get(l, EV_STOPPED) { status = 200; }
+        if status == 0 {
+            // longer each time that nothing at all came, up to a minute
+            if list_get(l, EV_SOME) { tries = 0; } else { tries = tries + 1; }
+            var ms: i64 = list_get(l, EV_WAIT);
+            var i: i64 = 1;
+            while i < tries && ms < 60000 {
+                ms = ms * 2;
+                i = i + 1;
+            }
+            if ms > 60000 && ms > list_get(l, EV_WAIT) { ms = 60000; }
+            time_sleep(ms);
+        }
+    }
+    ev_free(l);
+    return status;
+}

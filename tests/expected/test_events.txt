@@ -1,0 +1,56 @@
+[|a~b~|5]
+[e||5]
+[|c: d|6]
+77
+[|a~b~|5]
+[e||5]
+[|c: d|6]
+77
+[|a~b~|5]
+[e||5]
+[|c: d|6]
+77
+200 parts part 0~part 1~part 2~part 3~part 4~
+200 parts 0
+200
+body: 
+1
+200
+body: 
+10
+1
+fail: on purpose
+hint: the reader has to notice
+  at app (test_events.kr:49)
+  called from sv_ask (std_server.kr:1545)
+  called from sv_one (std_server.kr:1463)
+  called from sv_go (std_server.kr:443)
+  called from sv_serve (std_server.kr:435)
+  called from sv_worker (std_server.kr:377)
+1
+403
+body: not you
+[n|1|1]
+[n|2|2]
+[n|3|3]
+[n|4|4]
+[n|5|5]
+[n|6|6]
+204
+403
+20
+200  plain
+20
+0
+20
+20
+60
+0
+fail: the name and the id of an event are one line each
+hint: the data may have several
+  at ev_bad (std_server_events.kr:116)
+  called from event_send_all (std_server_events.kr:218)
+  called from main (test_events.kr:209)
+1
+21
+0

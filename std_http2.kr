@@ -23,7 +23,9 @@ kron_definitions
 // One of the server's workers looks after a connection: it reads, calls app
 // for one request after another, and sends the answers in turns, a piece of
 // each, as far as the other side makes room. An app that takes long makes
-// the same visitor's other requests wait, nobody else's.
+// the same visitor's other requests wait, nobody else's; not so one that
+// answers in parts (server_begin): then another worker takes over the
+// connection. One with nothing to do keeps no worker at all.
 //
 // WebSockets come over HTTP/1.1 (std_server_ws.kr): that is what a browser
 // asks for when a server does not offer them here.
@@ -46,7 +48,8 @@ const H2_HELD: i64 = 96;                 // bytes of bodies in memory
 const H2_OVER: i64 = 104;                // 1 finish what there is, 2 now
 const H2_RESETS: i64 = 112;
 const H2_HELLO: i64 = 120;               // its settings came
-const H2_SIZE: i64 = 128;
+const H2_BEGAN: i64 = 128;               // its hello came
+const H2_SIZE: i64 = 136;
 
 // a stream is a list
 const HS2_ID: i64 = 0;
@@ -67,6 +70,7 @@ const HS2_DONE: i64 = 12;                // nothing more to do with it, 2 the
 const HS2_FORM: i64 = 13;                // up_new's reader of a long form,
 const HS2_GOT: i64 = 14;                 // and how much of it came; or once
                                          // read, its parts
+const HS2_FEED: i64 = 15;                // std_server's feed that it sends
 
 const H2_BIG: i64 = 1048576;             // the room we give for bodies
 
@@ -236,7 +240,7 @@ fn h2_new_stream(c: i64, id: i64) -> i64 {
     }
     list_add(s, -1);
     i = 0;
-    while i < 7 {
+    while i < 8 {
         list_add(s, 0);
         i = i + 1;
     }
@@ -257,6 +261,7 @@ fn h2_end_stream(c: i64, s: i64) -> i64 {
     } else if list_get(s, HS2_ASKED) == 1 && list_get(s, HS2_GOT) != 0 {
         up_free(list_get(s, HS2_GOT));       // nobody asked app for it
     }
+    if list_get(s, HS2_FEED) != 0 { sv_feed_free(list_get(s, HS2_FEED)); }
     if list_get(s, HS2_OUT) != 0 { text_free(list_get(s, HS2_OUT)); }
     if list_get(s, HS2_FILE) != 0 { file_close(list_get(s, HS2_FILE)); }
     list_free(s);
@@ -675,7 +680,8 @@ fn h2_take(c: i64, x: i64, start: i64, size: i64, kind: i64, flags: i64, id: i64
 // -------------------------------------------------------------- answers ---
 
 // std_server's answer to request q: its head as HTTP/1.1 writes it, then a
-// body (0 for none), or the bytes from..to of a file: both are ours to free
+// body (0 for none), or the bytes from..to of a file: both are ours to free.
+// f -1: what the feed from_at gets
 fn h2_answer(q: i64, head: i64, body: i64, f: i64, from_at: i64, to: i64) -> i64 {
     var cn: i64 = list_get(q, SQ_CONN);
     var c: i64 = 0;
@@ -686,6 +692,11 @@ fn h2_answer(q: i64, head: i64, body: i64, f: i64, from_at: i64, to: i64) -> i64
     var l: i64 = text_lines(head);
     var i: i64 = 1;
     var none: i64 = f == 0;
+    var feed: i64 = 0;
+    if f == -1 {
+        feed = from_at;
+        f = 0;
+    }
     if body != 0 {
         if text_len(body) > 0 { none = 0; }
     }
@@ -724,6 +735,11 @@ fn h2_answer(q: i64, head: i64, body: i64, f: i64, from_at: i64, to: i64) -> i64
         list_set(s, HS2_DONE, 1);
         if f != 0 { file_close(f); }
         if body != 0 { text_free(body); }
+        if feed { sv_feed_free(feed); }      // the peer took it back already
+        return 1;
+    }
+    if feed {
+        list_set(s, HS2_FEED, feed);
         return 1;
     }
     if f != 0 {
@@ -737,11 +753,46 @@ fn h2_answer(q: i64, head: i64, body: i64, f: i64, from_at: i64, to: i64) -> i64
     return 1;
 }
 
+// the same for a stream that sends a feed
+fn h2_push_feed(c: i64, s: i64) -> i64 {
+    var room: [u8; 16384];
+    var id: i64 = list_get(s, HS2_FEED);
+    var n: i64 = 16384;
+    var r: i64 = 0;
+    var t: i64 = 0;
+    if n > h2_get(c, H2_WINDOW) { n = h2_get(c, H2_WINDOW); }
+    if n > list_get(s, HS2_WINDOW) { n = list_get(s, HS2_WINDOW); }
+    if n < 0 { n = 0; }
+    raw { r = sv_feed_look(id, &room[0], n); }
+    if r == 0 { return 0; }                  // nothing, or nothing fits
+    if r < -1 {
+        // it was cut
+        h2_reset(c, list_get(s, HS2_ID), 2);
+        return 1;
+    }
+    t = text_new();
+    if r == -1 {
+        h2_nine(t, 0, 0, 1, list_get(s, HS2_ID));
+        list_set(s, HS2_DONE, 1);
+        r = 0;
+    } else {
+        h2_nine(t, r, 0, 0, list_get(s, HS2_ID));
+        raw { h2_bytes(t, &room[0], r); }
+        sv_feed_sent(id, r);
+    }
+    h2_out(c, t);
+    text_free(t);
+    list_set(s, HS2_WINDOW, list_get(s, HS2_WINDOW) - r);
+    h2_set(c, H2_WINDOW, h2_get(c, H2_WINDOW) - r);
+    return 1;
+}
+
 // a piece of what s has to send, as far as there is room; 1 when some went
 fn h2_push(c: i64, s: i64) -> i64 {
     var room: [u8; 16384];
     var left: i64 = list_get(s, HS2_TO) - list_get(s, HS2_FROM);
     var n: i64 = left;
+    if list_get(s, HS2_FEED) != 0 && list_get(s, HS2_DONE) == 0 { return h2_push_feed(c, s); }
     if list_get(s, HS2_DONE) || (list_get(s, HS2_OUT) == 0 && list_get(s, HS2_FILE) == 0) { return 0; }
     if n > 16384 { n = 16384; }
     if n > h2_get(c, H2_WINDOW) { n = h2_get(c, H2_WINDOW); }
@@ -778,7 +829,8 @@ fn h2_push(c: i64, s: i64) -> i64 {
 
 // what is done goes, those that ask are answered (for 5 ms, then what came
 // meanwhile is looked at), everybody who can sends a piece: 1 when any of it
-// happened
+// happened. 2: app answers in parts, and the connection is another worker's
+// now: nothing of it may be touched here
 fn h2_turn(c: i64) -> i64 {
     var l: i64 = h2_get(c, H2_ALL);
     var did: i64 = 0;
@@ -797,8 +849,9 @@ fn h2_turn(c: i64) -> i64 {
         i = i + 1;
         if list_get(s, HS2_ASKED) == 1 {
             list_set(s, HS2_ASKED, 2);
-            sv_ask(h2_get(c, H2_CN), list_get(s, HS2_METHOD), list_get(s, HS2_TARGET), list_get(s, HS2_HEAD), list_get(s, HS2_BODY), 1, list_get(s, HS2_ID), list_get(s, HS2_GOT));
-            list_set(s, HS2_GOT, 0);         // the parts went with it
+            var parts: i64 = list_get(s, HS2_GOT);
+            list_set(s, HS2_GOT, 0);         // they go with it
+            if sv_ask(h2_get(c, H2_CN), list_get(s, HS2_METHOD), list_get(s, HS2_TARGET), list_get(s, HS2_HEAD), list_get(s, HS2_BODY), 1, list_get(s, HS2_ID), parts) == 2 { return 2; }
             h2_push(c, s);
             did = 1;
             if h2_get(c, H2_OVER) == 2 || time_ms() - began > 5 { break; }
@@ -812,17 +865,128 @@ fn h2_turn(c: i64) -> i64 {
     return did;
 }
 
-// a connection that starts with buf, up to its end
+// A connection that starts with buf, or goes on after a while in the
+// parking: 0 at its end, 2 when this worker has no more to do with it.
 fn h2_serve(cn: i64, buf: i64) -> i64 {
-    var c: i64 = df_mem(H2_SIZE);
     var hello: text = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-    var idle: i64 = 0;
+    var c: i64 = 0;
     var s: i64 = 0;
+    raw {
+        c = peek(cn + SC_H2 * 8);
+        s = peek(cn + SC_SOCK * 8);
+    }
+    if c == 0 {
+        c = h2_start(cn, buf);
+        if c == 0 { return 0; }
+    }
+    var quiet: i64 = 0;                      // since when, 0 it is not
+    while h2_get(c, H2_OVER) != 2 {
+        var tired: i64 = sv_untouch(cn);
+        var r: i64 = h2_fill(c);
+        if r < 0 { break; }
+        if h2_get(c, H2_BEGAN) == 0 && text_len(buf) >= 24 {
+            if text_find(buf, hello) != 0 {
+                h2_wrong(c, 1);
+                break;
+            }
+            h2_set(c, H2_AT, 24);
+            h2_set(c, H2_BEGAN, 1);
+        }
+        if h2_get(c, H2_BEGAN) { while h2_frame(c) { r = 1; } }
+        if h2_get(c, H2_OVER) == 2 { break; }
+        var did: i64 = h2_turn(c);
+        if did == 2 { return 2; }
+        if did { r = 1; }
+        if sv_on == 0 && h2_get(c, H2_OVER) == 0 {
+            h2_wrong(c, 0);                  // no more; what there is, yes
+            h2_set(c, H2_OVER, 1);
+        }
+        // who waits for something: streams to be sent or heard, and events,
+        // which wait as long as it takes
+        var l: i64 = h2_get(c, H2_ALL);
+        var busy: i64 = 0;
+        var feeds: i64 = 0;
+        var room: i64 = 0;                   // a feed's stream can send
+        var i: i64 = 0;
+        while i < list_len(l) {
+            var id: i64 = list_get(list_get(l, i), HS2_FEED);
+            if id != 0 {
+                feeds = feeds + 1;
+                if list_get(list_get(l, i), HS2_WINDOW) > 0 { room = 1; }
+                if h2_get(c, H2_OVER) { busy = busy + (1 - h2_end_events(id)); }
+            } else {
+                busy = busy + 1;
+            }
+            i = i + 1;
+        }
+        if h2_get(c, H2_OVER) == 1 && busy + feeds == 0 { break; }
+        if r > 0 {
+            quiet = 0;
+            continue;
+        }
+        if tired && (busy || feeds == 0) {
+            h2_wrong(c, 0);
+            break;
+        }
+        // nothing to do until something comes: the next request of a page is
+        // often right behind, and then the worker is free for others
+        if feeds == 0 && quiet == 0 {
+            quiet = time_ms();
+            h2_poll(s, 0, 20);
+            continue;
+        }
+        var most: i64 = SV_IDLE * 3;
+        if busy { most = SV_IDLE; } else if feeds { most = 0; }
+        r = sv_park(cn, 0, most, feeds > 0 && (room == 0 || h2_get(c, H2_WINDOW) <= 0));
+        if r == 2 { return 2; }
+        if r == 0 {
+            // no parking: here, then
+            if quiet == 0 { quiet = time_ms(); }
+            if feeds { h2_poll(s, 0, 20); } else { h2_poll(s, 0, 500); }
+            if most > 0 && time_ms() - quiet > most { h2_wrong(c, 0); }
+        }
+    }
+    l = h2_get(c, H2_ALL);
+    i = 0;
+    while i < list_len(l) {
+        h2_end_stream(c, list_get(l, i));
+        i = i + 1;
+    }
+    list_free(l);
+    hk_free(h2_get(c, H2_HPACK));
+    text_free(h2_get(c, H2_BLOCK));
+    raw { poke(cn + SC_BROKEN * 8, 1); }
+    net_finish(s);
+    h2_drain(c);
+    df_drop(c);
+    raw { poke(cn + SC_H2 * 8, 0); }
+    return 0;
+}
+
+// the server stops: events end, an answer that app is still making does not.
+// 1 when feed id was of events
+fn h2_end_events(id: i64) -> i64 {
+    var alive: i64 = 0;
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(id);
+    if p != 0 { raw { alive = peek(p + SF_ALIVE); } }
+    lock_give(SV_PARK);
+    if alive { sv_feed_end(id, FS_ENDS); }
+    return alive;
+}
+
+// what a new connection needs, and our first words; its block, 0 no memory
+fn h2_start(cn: i64, buf: i64) -> i64 {
+    var c: i64 = df_mem(H2_SIZE);
+    var i: i64 = 0;
     if c == 0 { return 0; }
     raw {
+        while i < H2_SIZE {
+            poke(c + i, 0);
+            i = i + 8;
+        }
         poke(cn + SC_H2 * 8, c);
-        s = peek(cn + SC_SOCK * 8);
-        if peek(cn + SC_TLS * 8) != 0 { net_nonblocking(s, 1); }
+        if peek(cn + SC_TLS * 8) != 0 { net_nonblocking(peek(cn + SC_SOCK * 8), 1); }
     }
     h2_set(c, H2_CN, cn);
     h2_set(c, H2_IN, buf);
@@ -849,51 +1013,7 @@ fn h2_serve(cn: i64, buf: i64) -> i64 {
     h2_four(t, H2_BIG * 4 - 65535);
     h2_out(c, t);
     text_free(t);
-    var began: i64 = 0;
-    while h2_get(c, H2_OVER) != 2 {
-        var r: i64 = h2_fill(c);
-        if r < 0 { break; }
-        if began == 0 && text_len(buf) >= 24 {
-            if text_find(buf, hello) != 0 {
-                h2_wrong(c, 1);
-                break;
-            }
-            h2_set(c, H2_AT, 24);
-            began = 1;
-        }
-        if began { while h2_frame(c) { r = 1; } }
-        if h2_get(c, H2_OVER) == 2 { break; }
-        if h2_turn(c) { r = 1; }
-        var busy: i64 = list_len(h2_get(c, H2_ALL)) > 0;
-        if sv_on == 0 && h2_get(c, H2_OVER) == 0 {
-            h2_wrong(c, 0);                  // no more; what there is, yes
-            h2_set(c, H2_OVER, 1);
-        }
-        if h2_get(c, H2_OVER) == 1 && busy == 0 { break; }
-        if r > 0 {
-            idle = 0;
-        } else {
-            // nothing to do until something comes
-            if h2_poll(s, 0, 500) <= 0 { idle = idle + 500; }
-            if idle >= SV_IDLE * (3 - busy * 2) {
-                h2_wrong(c, 0);
-            }
-        }
-    }
-    var l: i64 = h2_get(c, H2_ALL);
-    var i: i64 = 0;
-    while i < list_len(l) {
-        h2_end_stream(c, list_get(l, i));
-        i = i + 1;
-    }
-    list_free(l);
-    hk_free(h2_get(c, H2_HPACK));
-    text_free(h2_get(c, H2_BLOCK));
-    raw { poke(cn + SC_BROKEN * 8, 1); }
-    net_finish(s);
-    h2_drain(c);
-    df_drop(c);
-    return 0;
+    return c;
 }
 
 // what still comes is read for a moment: closing on it would take back our

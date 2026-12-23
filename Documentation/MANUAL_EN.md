@@ -787,7 +787,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_chan.kr` | channels between threads |
 | `std_net.kr` | TCP: `net_listen` `net_accept` `net_connect` `net_send` `net_recv` `net_close`; UDP: `net_udp_open` `net_udp_open_shared` (a port other sockets use too) `net_udp_send` `net_udp_recv` `net_udp_try_recv` (never waits: -1 when nothing is there) `net_udp_broadcast`; `net_wait`, `net_nonblocking`; on Windows and Linux |
 | `std_http.kr` | HTTP and HTTPS requests: `http_get` `http_post` `http_request` `http_download` `http_status` `http_ok` `http_body` `http_header` `http_headers` `http_url` `http_free` `http_encode` `http_set_timeout` `http_set_max_body`; below |
-| `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_upload` `server_uploads` `server_max_upload` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_redirect` `server_file` `server_stop`; below |
+| `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_upload` `server_uploads` `server_max_upload` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_begin` `server_write` `server_redirect` `server_file` `server_stop`; below |
 | `std_tls.kr` | `server_tls(cert, key)`: https and HTTP/2 for that server |
 | `std_http2.kr` | `server_http2()`: HTTP/2 without TLS too, for a proxy; `server_tls` brings it |
 | `std_websocket.kr` | WebSocket, as a client: `ws_open` `ws_open_with` `ws_wait` `ws_data` `ws_send` `ws_send_bytes` `ws_close` `ws_code`; below |
@@ -795,6 +795,8 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_deflate.kr` | `deflate(x)` `inflate(x, max)`: raw DEFLATE |
 | `std_dns.kr` | `net_connect_to("example.com", 80)` `net_connect_within(host, port, ms)` `net_lookup(host)` `net_lookup_all(host)`: TCP by name, IPv4 and IPv6 |
 | `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
+| `std_server_events.kr` | events to pages that are open: `server_events` `event_send` `event_send_id` `event_join` `event_leave` `event_send_room` `event_send_all` `event_close` `event_open` `event_count`; below |
+| `std_http_events.kr` | events from a server: `http_events` `http_events_follow`; below |
 | `std_multipart.kr` | files sent by a page's form: `upload_name` `upload_type` `upload_size` `upload_data` `upload_save` `upload_save_in`; std_server brings it; below |
 | `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
@@ -879,6 +881,55 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+### Answers in parts, and events
+
+An answer that takes long to make, or is long, goes out as it is made:
+
+```
+server_begin(q, 200, "text/plain; charset=utf-8");
+while there_is_more() {
+    if server_write(q, next_part()) == 0 { break; }     // nobody reads any more
+}
+return 1;                                               // app returns: it ends
+```
+
+`server_write` waits for a reader that is slow. If `app` fails in the middle,
+the reader is told that the answer was cut. The server goes on answering
+others meanwhile, over the same connection too.
+
+Events are for telling an open page what happens, for as long as it is open
+(std_server_events):
+
+```
+if server_is(q, "GET", "/news") {
+    var e: i64 = server_events(q);
+    event_join(e, "news");
+    return 1;                                           // it stays open
+}
+...
+event_send_room("news", "price", "12.50");              // from any thread
+```
+
+and in the page:
+
+```
+const news = new EventSource("/news");
+news.addEventListener("price", (m) => show(m.data));
+```
+
+A page that is open takes no thread of the server: thousands may be. The
+browser asks again by itself when the connection is lost, and says the last id
+it got (`event_send_id`; `server_header(q, "last-event-id")`). Over HTTP/1.1 a
+browser opens at most 6 to one site; with `server_tls` it speaks HTTP/2 and
+there is no such limit.
+
+As a client, `http_stream("GET", url, "", "", on, tag)` calls `on(tag, x)` with
+each piece of an answer as it arrives, and `http_events("POST", url, headers,
+body, on, tag)` (std_http_events) calls `on(tag, name, data, id)` with each
+event, which is how language models and many services answer.
+`http_events_follow` asks again when the connection is lost. On a web page they
+come one by one when its memory is shared (threads), else at the end.
 
 ### Files sent from a page
 

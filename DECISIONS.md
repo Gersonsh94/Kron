@@ -2594,3 +2594,42 @@ whose IPv6 goes nowhere, the same under wine, std_http without libcurl, ARM64.
 Tests: `test_upload`, `test_textfree` (+3). By hand: curl and Chromium with
 files of 600 MB on Linux and wine, contents made of almost-marks cut at every
 length, clients that leave in the middle; nothing left on disk or in memory.
+
+# Answers in parts, and events (23-12-2026)
+
+- **An open answer keeps no worker.** One thread, the parking, polls all the
+  connections with nothing to do and gives one back to the workers when its
+  peer says something, takes bytes again, or a feed of its got some. A browser
+  asks for everything over one HTTP/2 connection: one open EventSource would
+  have kept a worker for as long as the page, and 32 pages the whole server.
+- **A feed** is what waits to be sent to one reader, with a number; any thread
+  adds to it, the worker that has the connection sends. Numbers have a
+  generation: one of a page that left finds nothing.
+- **server_begin over HTTP/2 hands the connection to another worker** at once,
+  and the one that runs app only fills the feed: the page's other requests go
+  on meanwhile. The state of a connection is therefore a block (sv_serve's
+  numbers, h2_serve can go on where it was), and app's request no longer knows
+  its connection (its address is kept as a text).
+- **As many workers as the server was given are always free**: one that goes
+  into a long answer starts another. They stay, up to the most there were at
+  once; threads that end would have to be waited for.
+- **A slow reader** of server_write makes app wait (512 KB may wait); nothing
+  taken for 10 seconds and it is let go. One of events is let go at 1 MB: app
+  must not wait there, it is telling many. News for a reader that is full do
+  not wake anybody.
+- **Events end when the server stops, answers in parts have 5 seconds.**
+- **What is cut is seen as cut**: no last chunk in HTTP/1.1, RST_STREAM in
+  HTTP/2. wine's WinHTTP takes it for the end; real Windows is to be tried.
+- **The client calls a function with each piece**, on the thread that asked: a
+  callback of libcurl, WinHttpQueryDataAvailable, our own HTTP/1.1. A page's
+  synchronous request cannot give parts, so there the page asks with fetch and
+  writes into the same kind of ring as for WebSockets (call 1242).
+- **http_events_follow doubles its wait** only while nothing at all comes, a
+  minute at most.
+- **listen asks for a queue of 4096** (it was 128): a burst of new
+  connections waited a second each for the system's second try.
+- HTTP/2's fixed table of headers is one for all connections.
+
+Tests: `test_events`. By hand: twelve EventSources on one connection of
+Chromium, the server stopped and started, 9000 readers, readers that do not
+read, h2spec again (147 of 147 over TLS), std_http on node and in Chromium.

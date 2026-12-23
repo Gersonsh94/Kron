@@ -229,6 +229,7 @@ fn ld_http_mask(t: ptr<Tok>) -> i64 {
     if ld_is(t, "http_get") != 0 { return 1; }
     if ld_is(t, "http_post") != 0 { return 7; }
     if ld_is(t, "http_request") != 0 { return 15; }
+    if ld_is(t, "http_stream") != 0 { return 15; }
     if ld_is(t, "http_download") != 0 { return 3; }
     return 0;
 }

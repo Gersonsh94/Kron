@@ -170,6 +170,10 @@ class MemFS {
 // 28 it did open; the reason at 128, the protocol at 256, the bytes from 512.
 // A piece: its length, its kind (1 text, 2 binary, | 256 the message's
 // last), its bytes up to a multiple of 8. After state 2 nothing is written.
+//
+// A request whose answer is taken as it arrives (std_http.kr, http_stream) goes
+// the same way: word 28 is its status, or why there is none, and its pieces
+// are 3 its headers, 4 its address, 2 its body.
 // ---------------------------------------------------------------------------
 class KronSockets {
   constructor(memory) { this.memory = memory; this.all = new Map(); }
@@ -204,6 +208,7 @@ class KronSockets {
   open(m) {
     const o = { ring: m.ring, cap: m.cap, queue: [], ended: null, ws: null };
     this.all.set(m.ring, o);
+    if (m.ask) { this.ask(o, m.ask); return; }
     try { o.ws = m.protocols.length ? new WebSocket(m.url, m.protocols) : new WebSocket(m.url); }
     catch (e) { this.over(o, 1006, ''); return; }
     o.ws.binaryType = 'arraybuffer';
@@ -227,6 +232,45 @@ class KronSockets {
       this.pump(o);
     };
     o.ws.onclose = (e) => { o.ended = [e.code, e.reason]; this.pump(o); };
+  }
+  async ask(o, q) {
+    const stop = new AbortController(), here = () => this.all.get(o.ring) === o;
+    const w = this.words(), at = o.ring >>> 2, te = new TextEncoder();
+    const timer = setTimeout(() => { o.slow = true; stop.abort(); }, q.ms);
+    o.ws = { close() { stop.abort(); }, send() {} };
+    const add = (d, kind) => { for (let i = 0; i < d.length; i += 65536) o.queue.push({ part: d.subarray(i, i + 65536), kind }); };
+    try {
+      const init = { method: q.method, headers: q.heads, body: q.body || undefined, signal: stop.signal };
+      if (IS_NODE) init.redirect = 'manual';
+      const r = await fetch(q.url, init);
+      clearTimeout(timer);
+      if (!here()) return;
+      Atomics.store(w, at + 7, r.status);
+      Atomics.store(w, at, 1);
+      add(te.encode([...r.headers].map((x) => x.join(': ')).join('\n')), 3);
+      if (!IS_NODE && r.url) add(te.encode(r.url), 4);
+      this.pump(o);
+      const from = r.body ? r.body.getReader() : null;
+      while (from) {
+        const { done, value } = await from.read();
+        if (done || !here()) break;
+        add(value, 2);
+        this.pump(o);
+        // no more than the program takes
+        while (here() && o.queue.length) await new Promise((k) => setTimeout(k, 2));
+      }
+      o.ended = [1000, ''];
+    } catch (e) {
+      clearTimeout(timer);
+      if (!here()) return;
+      const c = String((e && e.cause && e.cause.code) || (e && e.name));
+      if (Atomics.load(w, at + 7) === 0) {
+        w[at + 7] = o.slow ? -2 : !IS_NODE ? -6 : /ENOTFOUND|EAI_AGAIN/.test(c) ? -3 :
+          /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/.test(c) ? -4 : /CERT|SSL|TLS|SELF_SIGNED|VERIFY/.test(c) ? -5 : -1;
+      }
+      o.ended = [1006, ''];
+    }
+    this.pump(o);
   }
   // what is waiting, as far as there is room; the program reads, and then
   // there is more
@@ -390,6 +434,17 @@ class Kron {
     this.u8().set(part, p);
     this.httpAt[which] += part.length;
     return part.length;
+  }
+  // a request whose answer comes in parts into the ring: p as in httpAsk
+  httpOpen(p, ring, cap) {
+    if (!this.sharedMem || !this.wsPost || typeof fetch === 'undefined') return -1;
+    const dv = this.dv(), at = (i) => Number(dv.getBigInt64(p + i * 8, true));
+    const heads = this.cstr(at(2)).split('\n').filter((l) => l.indexOf(':') > 0)
+      .map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()]);
+    const ask = { method: this.cstr(at(0)), url: this.cstr(at(1)), heads, ms: at(5),
+      body: at(4) > 0 ? this.u8().slice(at(3), at(3) + at(4)) : null };
+    this.wsPost({ kind: 'ws-open', ring, cap, ask }, this.mem);
+    return 1;
   }
   wsOpen(url, protocols, ring, cap) {
     if (!this.sharedMem || !this.wsPost) return -1;
@@ -568,6 +623,7 @@ class Kron {
       case 1230: this.gpuSend({ kind: 'gpu-copy', dst: a, doff: b, src: c, soff: d, n: e }); return 1;
       // ---- HTTP: asked by this worker (std_http.kr) --------------------------
       case 1240: return this.httpAsk(a);                         // a request: its status
+      case 1242: return this.httpOpen(a, b, c);                  // the same, its answer in parts: a ring, its bytes
       case 1241: return this.httpTake(a, b, c);                  // a part of the answer
       // ---- WebSockets: held by the page (std_websocket.kr) -------------------
       case 1250: return this.wsOpen(a, b, c, d);                 // address, protocols, ring, its bytes

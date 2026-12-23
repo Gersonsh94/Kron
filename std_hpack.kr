@@ -43,8 +43,19 @@ fn hk_fixed() -> i64 {
     return ":authority=|:method=GET|:method=POST|:path=/|:path=/index.html|:scheme=http|:scheme=https|:status=200|:status=204|:status=206|:status=304|:status=400|:status=404|:status=500|accept-charset=|accept-encoding=gzip, deflate|accept-language=|accept-ranges=|accept=|access-control-allow-origin=|age=|allow=|authorization=|cache-control=|content-disposition=|content-encoding=|content-language=|content-length=|content-location=|content-range=|content-type=|cookie=|date=|etag=|expect=|expires=|from=|host=|if-match=|if-modified-since=|if-none-match=|if-range=|if-unmodified-since=|last-modified=|link=|location=|max-forwards=|proxy-authenticate=|proxy-authorization=|range=|referer=|refresh=|retry-after=|server=|set-cookie=|strict-transport-security=|transfer-encoding=|user-agent=|vary=|via=|www-authenticate=";
 }
 
+shared var hk_table: i64;                // the fixed table, everybody's
+
 fn hk_new() -> i64 {
     var h: i64 = list_new();
+    if hk_table == 0 { hk_table = hk_make_table(); }
+    list_add(h, list_new());
+    list_add(h, 0);
+    list_add(h, HK_TABLE);
+    list_add(h, hk_table);
+    return h;
+}
+
+fn hk_make_table() -> i64 {
     var fixed: i64 = list_new();
     var all: i64 = text_split(hk_fixed(), "|");
     var i: i64 = 0;
@@ -58,16 +69,11 @@ fn hk_new() -> i64 {
         i = i + 1;
     }
     list_free_texts(all);
-    list_add(h, list_new());
-    list_add(h, 0);
-    list_add(h, HK_TABLE);
-    list_add(h, fixed);
-    return h;
+    return fixed;
 }
 
 fn hk_free(h: i64) -> i64 {
     list_free_texts(list_get(h, HK_L));
-    list_free_texts(list_get(h, HK_FIXED));
     list_free(h);
     return 0;
 }
@@ -105,6 +111,7 @@ fn hk_start_up() -> i64 {
     var l: i64 = 1;
     var code: i64 = 0;
     var at: i64 = 0;
+    if hk_table == 0 { hk_table = hk_make_table(); }
     if hk_cnt[5] != 0 { return 1; }
     raw {
         while l <= 30 {

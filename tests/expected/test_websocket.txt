@@ -16,8 +16,8 @@ echo.v1
 0
 fail: a text message has to be UTF-8
 hint: ws_send_bytes sends any bytes
-  at ws_put (std_ws.kr:877)
-  called from ws_send (std_ws.kr:858)
+  at ws_put (std_ws.kr:838)
+  called from ws_send (std_ws.kr:819)
   called from main (test_websocket.kr:117)
 0
 4001
@@ -25,9 +25,9 @@ hint: ws_send_bytes sends any bytes
 fail: the handler failed
 hint: on purpose
   at echo (test_websocket.kr:27)
-  called from wh_tell (std_server_ws.kr:156)
-  called from wh_serve (std_server_ws.kr:215)
-  called from wh_run (std_server_ws.kr:281)
+  called from wh_tell (std_server_ws.kr:132)
+  called from wh_serve (std_server_ws.kr:191)
+  called from wh_run (std_server_ws.kr:257)
 8
 1011
 welcome 1

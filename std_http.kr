@@ -4,6 +4,7 @@ kron_imports
 acquire_domain "std_file.kr";
 acquire_domain "std_http_text.kr";
 acquire_domain "std_http_own.kr";
+acquire_domain "std_time.kr";
 kron_definitions
 
 // =========================================================================
@@ -26,6 +27,13 @@ kron_definitions
 //   http_download(url, path)       the body into a file as it arrives, not
 //                                  through memory; returns the status, and
 //                                  the file is made only when it is 200-299
+//   http_stream(method, url, headers, body, on, tag)
+//                                  the body as it arrives: on(tag, x) gets
+//                                  each piece, a text freed after it, and
+//                                  returns 1, or 0 to stop there. Returns
+//                                  the response, its body empty; one that is
+//                                  not 200-299 has it as ever. For events:
+//                                  std_http_events.kr
 // The response
 //   http_status(r)                 200, 404, ... An answer that says no is
 //                                  an answer: 404 is not a failure
@@ -85,6 +93,8 @@ const HS_FILE: i64 = 2;                  // or the file, 0 for none
 const HS_BYTES: i64 = 3;                 // body bytes so far
 const HS_STATUS: i64 = 4;                // the last status line's
 const HS_ERR: i64 = 5;                   // why a callback stopped it
+const HS_ON: i64 = 6;                    // http_stream's function, or 0,
+const HS_TAG: i64 = 7;                   // and what it is given
 
 // failures, one number for both systems
 const HE_LIB: i64 = 1;
@@ -98,6 +108,7 @@ const HE_BROKEN: i64 = 8;
 const HE_LONG: i64 = 9;
 const HE_HEAD: i64 = 10;
 const HE_WEB: i64 = 13;
+const HE_STOP: i64 = 14;                 // the program wanted no more
 
 extern "winhttp.dll" {
     fn WinHttpOpen(agent: i64, access: u32, proxy: i64, bypass: i64, flags: u32) -> i64;
@@ -108,6 +119,7 @@ extern "winhttp.dll" {
     fn WinHttpSendRequest(rq: i64, headers: i64, hn: u32, body: i64, bn: u32, total: u32, ctx: i64) -> i32;
     fn WinHttpReceiveResponse(rq: i64, zero: i64) -> i32;
     fn WinHttpQueryHeaders(rq: i64, what: u32, name: i64, out: i64, n: i64, index: i64) -> i32;
+    fn WinHttpQueryDataAvailable(rq: i64, n: i64) -> i32;
     fn WinHttpReadData(rq: i64, out: i64, n: u32, got: i64) -> i32;
     fn WinHttpCloseHandle(h: i64) -> i32;
 }
@@ -332,7 +344,24 @@ fn ht_take(st: i64, p: i64, n: i64) -> i64 {
         poke(st + HS_BYTES * 8, total);
     }
     var err: i64 = 0;
-    if f == 0 && total > ht_max_body {
+    var on: fn(i64, text) -> i64;
+    var there: i64 = 0;
+    raw { there = peek(st + HS_ON * 8); }
+    if there != 0 && status >= 200 && status < 300 {
+        var x: i64 = 0;
+        var tag: i64 = 0;
+        raw {
+            on = there;
+            tag = peek(st + HS_TAG * 8);
+            x = text_from_bytes(p, n);
+        }
+        if on(tag, x) == 0 { err = HE_STOP; }
+        text_free(x);
+        if failed() {
+            print_fail();                    // it goes no further
+            err = HE_STOP;
+        }
+    } else if f == 0 && total > ht_max_body {
         err = HE_BIG;
     } else if f == 0 || (status >= 200 && status < 300) {
         // to the file only what was asked for, not an error page
@@ -497,6 +526,108 @@ fn ht_own(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
 }
 
 // ------------------------------------------------------------- the web ---
+
+// The page asks (call 1242 of kron_web.js) and writes what arrives into a
+// ring in our memory, as it does for a WebSocket: see wx_open_web in
+// std_websocket.kr for its words. Word 28 is the status, or why there is
+// none; a piece of kind 3 is of the headers, 4 of the address, 2 of the body.
+// -1 when that cannot be: this page's memory is not shared.
+const HR_RING: i64 = 262144;
+
+fn ht_web_wait(ring: i64, seen: i64, ms: i64) -> i64 {
+    var t: [i64; 2];
+    t[0] = ms / 1000;
+    t[1] = (ms % 1000) * 1000000;
+    raw { syscall(202, ring + 12, 0, seen, &t[0]); }
+    return 0;
+}
+
+fn ht_web_parts(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
+    var rq: [i64; 6];
+    var ring: i64 = 0;
+    var why: i64 = 0;
+    var heard: i64 = time_ms();
+    var end: i64 = text_new();
+    lock_take(16);
+    ring = hp_alloc(512 + HR_RING);
+    hp_take_err();
+    lock_give(16);
+    if ring == 0 { return -1; }
+    raw {
+        rq[0] = text_cstr(method);
+        rq[1] = text_cstr(url);
+        rq[2] = text_cstr(headers);
+        rq[3] = text_view(body);
+        rq[4] = text_len(body);
+        rq[5] = ht_timeout;
+        if syscall(1242, &rq[0], ring, HR_RING) < 0 { why = -1; }
+        while why == 0 {
+            // the state first: what was written before it is there after it
+            var over: i64 = peek32(ring) == 2;
+            var seen: i64 = peek32(ring + 12);
+            var status: i64 = peek32(ring + 28);
+            if status > 0 { poke(st + HS_STATUS * 8, status); }
+            var rd: i64 = peek32(ring + 8) & 0xFFFFFFFF;
+            if rd == (peek32(ring + 4) & 0xFFFFFFFF) {
+                if over {
+                    if status <= 0 {
+                        why = HE_WEB;
+                        switch status {
+                            case -2: { why = HE_TIME; }
+                            case -3: { why = HE_NAME; }
+                            case -4: { why = HE_CONNECT; }
+                            case -5: { why = HE_CERT; }
+                            case -1: { why = HE_BROKEN; }
+                        }
+                    } else if peek32(ring + 16) != 1000 {
+                        why = HE_BROKEN;
+                    }
+                    break;
+                }
+                if time_ms() - heard > ht_timeout {
+                    why = HE_TIME;
+                    break;
+                }
+                ht_web_wait(ring, seen, 200);
+                continue;
+            }
+            heard = time_ms();
+            var a: i64 = ring + 512 + (rd & (HR_RING - 1));
+            var n: i64 = peek32(a);
+            var kind: i64 = peek32(a + 4) & 15;
+            var at: i64 = (rd + 8) & (HR_RING - 1);
+            var k: i64 = n;
+            if at + k > HR_RING { k = HR_RING - at; }
+            var part: i64 = text_from_bytes(ring + 512 + at, k);
+            if k < n {
+                var rest: i64 = text_from_bytes(ring + 512, n - k);
+                text_add(part, rest);
+                text_free(rest);
+            }
+            poke32(ring + 8, rd + 8 + ((n + 7) & (0 - 8)));
+            if kind == 3 { text_add(peek(st + HS_HEAD * 8), part); }
+            if kind == 4 { text_add(end, part); }
+            if kind == 2 && n > 0 {
+                if ht_take(st, text_view(part), n) == 0 { why = HE_STOP; }
+            }
+            text_free(part);
+        }
+        if why != -1 {
+            // the page writes in the ring until it says that it is over
+            if peek32(ring) != 2 { syscall(1252, ring, 1000, "", 0); }
+            while peek32(ring) != 2 { ht_web_wait(ring, peek32(ring + 12), 50); }
+        }
+        if text_len(end) > 0 {
+            text_clear(url);
+            text_add(url, end);
+        }
+    }
+    text_free(end);
+    lock_take(16);
+    hp_release(ring);
+    lock_give(16);
+    return why;
+}
 
 fn ht_is_web() -> i64 {
     var r: i64 = 0;
@@ -727,7 +858,14 @@ fn ht_win_send(q: i64, method: i64, headers: i64, body: i64, st: i64) -> i64 {
     var n: i64 = 1;
     while n > 0 {
         got[0] = 0;
-        raw { ok = WinHttpReadData(q, &buf[0], 16384, &got[0]); }
+        raw {
+            // what there is, not a full buffer
+            ok = WinHttpQueryDataAvailable(q, &got[0]);
+            n = got[0] & 0xFFFFFFFF;
+            if n > 16384 { n = 16384; }
+            got[0] = 0;
+            if ok != 0 && n > 0 { ok = WinHttpReadData(q, &buf[0], n, &got[0]); }
+        }
         if ok == 0 { return ht_win_err(); }
         n = got[0] & 0xFFFFFFFF;
         if n > 0 {
@@ -789,7 +927,7 @@ fn ht_win_heads(q: i64, st: i64) -> i64 {
 
 // one request, redirects followed; f a file for the body, 0 for a text.
 // The response, or 0 with e[0] saying why (-1: not an address).
-fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: i64) -> i64 {
+fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, on: i64, tag: i64, e: i64) -> i64 {
     var st: [i64; 8];
     var good: [i64; 1];
     var why: i64 = 0;
@@ -826,11 +964,16 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: i64) -> i64
             st[HS_BYTES] = 0;
             st[HS_STATUS] = 0;
             st[HS_ERR] = 0;
+            st[HS_ON] = on;
+            st[HS_TAG] = tag;
             raw {
                 if target_os() == 1 {
                     why = ht_win(verb, now, send, sent, &st[0]);
                 } else if ht_is_web() {
-                    why = ht_web(verb, now, send, sent, &st[0]);
+                    why = -1;
+                    if on != 0 { why = ht_web_parts(verb, now, send, sent, &st[0]); }
+                    // whole, at its end, when it cannot come in parts
+                    if why == -1 { why = ht_web(verb, now, send, sent, &st[0]); }
                 } else {
                     why = HE_LIB;
                     if java_vm == 0 { why = ht_curl(verb, now, send, sent, &st[0]); }
@@ -841,6 +984,7 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: i64) -> i64
                 }
             }
             if st[HS_ERR] != 0 { why = st[HS_ERR]; }
+            if why == HE_STOP { why = 0; }
         }
         text_free(send);
         var code: i64 = st[HS_STATUS];
@@ -897,7 +1041,17 @@ fn ht_raise(why: i64) -> i64 {
 fn http_request(method: i64, url: i64, headers: i64, body: i64) -> i64 {
     var why: [i64; 1];
     var r: i64 = 0;
-    raw { r = ht_run(method, url, headers, body, 0, &why[0]); }
+    raw { r = ht_run(method, url, headers, body, 0, 0, 0, &why[0]); }
+    if r == 0 {
+        return ht_raise(why[0]);
+    }
+    return r;
+}
+
+fn http_stream(method: i64, url: i64, headers: i64, body: i64, on: fn(i64, text) -> i64, tag: i64) -> i64 {
+    var why: [i64; 1];
+    var r: i64 = 0;
+    raw { r = ht_run(method, url, headers, body, 0, on, tag, &why[0]); }
     if r == 0 {
         return ht_raise(why[0]);
     }
@@ -927,7 +1081,7 @@ fn http_download(url: i64, path: i64) -> i64 {
     }
     var why: [i64; 1];
     var r: i64 = 0;
-    raw { r = ht_run("GET", url, "", "", f, &why[0]); }
+    raw { r = ht_run("GET", url, "", "", f, 0, 0, &why[0]); }
     file_close(f);
     if r == 0 {
         file_delete(part);

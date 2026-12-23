@@ -401,51 +401,12 @@ fn ws_poll(s: i64, write: i64, ms: i64) -> i64 {
     var f: [i64; 2];
     var r: i64 = 0;
     raw {
-        ws_poll_set(&f[0], 0, s, write);
-        r = ws_poll_all(&f[0], 1, ms);
+        net_poll_set(&f[0], 0, s, write);
+        r = net_poll_all(&f[0], 1, ms);
         if r <= 0 { return 0; }
-        r = ws_poll_got(&f[0], 0);
+        r = net_poll_got(&f[0], 0);
     }
     return r;
-}
-
-// a list of sockets to wait for, 16 bytes each at f
-fn ws_poll_set(f: i64, i: i64, s: i64, write: i64) -> i64 {
-    raw {
-        if target_os() == 1 {
-            poke(f + i * 16, s);             // POLLIN 0x300, POLLWRNORM 0x10
-            poke(f + i * 16 + 8, 768 | ((write != 0) << 4));
-        } else {
-            poke(f + i * 8, (s & 0xFFFFFFFF) | ((1 | ((write != 0) << 2)) << 32));
-        }
-    }
-    return 0;
-}
-
-fn ws_poll_all(f: i64, n: i64, ms: i64) -> i64 {
-    var r: i64 = 0;
-    raw {
-        if target_os() == 1 {
-            r = net_int(call p_poll(f, n, ms));
-        } else {
-            r = syscall(NET_SYS_POLL, f, n, ms);
-        }
-    }
-    return r;
-}
-
-fn ws_poll_got(f: i64, i: i64) -> i64 {
-    var got: i64 = 0;
-    raw {
-        if target_os() == 1 {
-            got = (peek(f + i * 16 + 8) >> 16) & 65535;
-            if got == 16 { return 2; }
-        } else {
-            got = (peek(f + i * 8) >> 48) & 65535;
-            if got == 4 { return 2; }
-        }
-    }
-    return got != 0;
 }
 
 // bytes read into a (or written from it), without waiting: how many, 0 when

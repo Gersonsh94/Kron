@@ -43,6 +43,7 @@ kron_definitions
 //                                  that server_file serves
 //   HTTPS: server_tls(cert, key), in std_tls.kr, and HTTP/2 with it
 //   WebSockets: ws_accept(q, handler), in std_server_ws.kr
+//   Events sent to a page while it is open: std_server_events.kr
 // What was asked (texts q owns: copy with text(x) what outlives app)
 //   server_method(q)  server_path(q)       "GET", "/a b" (%20 decoded)
 //   server_is(q, method, path)             both at once
@@ -69,6 +70,13 @@ kron_definitions
 //                                  a file (a song's position) and "not
 //                                  changed since" are answered
 //   server_set_header(q, name, value)      before the answer: Set-Cookie...
+// Or in parts, for one that takes long to make or is long
+//   server_begin(q, status, content_type)
+//   server_write(q, x)             the next part, sent at once; 0 when
+//                                  nobody reads any more: stop then. It
+//                                  waits for a slow reader. The answer ends
+//                                  when app returns; when app fails, the
+//                                  reader sees that it was cut
 //
 // app runs in several threads at once: what it writes that others see is
 // shared var, under a lock (0 to 7, each after lock_init). An app that
@@ -100,6 +108,13 @@ const SQ_SENT: i64 = 7;                  // 1 once answered
 const SQ_KEEP: i64 = 8;                  // the connection goes on after it
 const SQ_STREAM: i64 = 9;                // which of HTTP/2's, 0 for HTTP/1.1
 const SQ_PARTS: i64 = 10;                // a form with files, read: its parts
+const SQ_FEED: i64 = 11;                 // an answer in parts: its feed's
+                                         // number, or how it goes: SW_
+const SQ_IP: i64 = 12;                   // a text, once the connection is
+                                         // somebody else's; 0 before
+const SW_CHUNKS: i64 = -1;
+const SW_PLAIN: i64 = -2;                // up to the connection's end
+const SW_NOBODY: i64 = -3;
 
 // a connection: where its bytes come from and go
 const SC_SOCK: i64 = 0;
@@ -107,6 +122,43 @@ const SC_TLS: i64 = 1;                   // std_tls's number, 0 for plain
 const SC_BROKEN: i64 = 2;
 const SC_TAKEN: i64 = 3;                 // whose it is now, 0 the server's
 const SC_H2: i64 = 4;                    // std_http2's block, 0 for HTTP/1.1
+const SC_BUF: i64 = 5;                   // a text: what arrived
+const SC_OLD: i64 = 6;                   // 1: HTTP/1.0
+const SC_FEED: i64 = 7;                  // HTTP/1.1: the feed it carries
+const SC_STATE: i64 = 8;                 // SP_
+const SC_TOUCHED: i64 = 9;               // a feed got something
+const SC_LISTED: i64 = 10;               // the parking's list has it
+const SC_WANT: i64 = 11;                 // waits to write, too
+const SC_SINCE: i64 = 12;                // when it was parked
+const SC_MOST: i64 = 13;                 // for this long; 0 no limit
+const SC_TIRED: i64 = 14;                // that has passed
+const SC_FULL: i64 = 15;                 // its peer takes no more now: news for
+                                         // it can wait
+const SC_SIZE: i64 = 16;
+
+const SP_RUNS: i64 = 0;                  // a worker has it
+const SP_PARKED: i64 = 1;
+const SP_QUEUED: i64 = 2;                // waits for a worker
+const SP_DEAD: i64 = 3;                  // only the list still knows it
+
+// a feed: what is sent little by little to somebody, in bytes from its start
+const SV_PARK: i64 = 26;                 // the lock of feeds and parking
+const SF_ID: i64 = 0;
+const SF_CN: i64 = 8;                    // its connection
+const SF_OUT: i64 = 16;                  // a text: what waits
+const SF_FROM: i64 = 24;                 // and how much of it went
+const SF_STATE: i64 = 32;                // FS_
+const SF_LAST: i64 = 40;                 // when it last got something
+const SF_ALIVE: i64 = 48;                // 1: of events, kept alive
+const SF_ROOMS: i64 = 56;                // std_server_events': a list or 0
+const SF_SIZE: i64 = 64;
+
+const FS_OPEN: i64 = 0;
+const FS_ENDS: i64 = 1;                  // nothing more comes
+const FS_CUT: i64 = 2;                   // it failed in the middle
+const FS_GONE: i64 = 3;                  // nobody reads
+
+const SF_MOST: i64 = 1048576;            // what may wait
 
 shared var sv_app: fn(i64) -> i64;
 shared var sv_listener: i64;
@@ -140,6 +192,29 @@ shared var sv_taken: fn(i64, i64) -> i64;            // SC_TAKEN, bytes read
 shared var sv_over: fn(i64) -> i64;                  // the server stopped
 
 // ------------------------------------------------------------- running ---
+
+shared var sv_feeds: i64;                // addresses of feeds in a row, 0 where
+shared var sv_feeds_n: i64;              // none is; how long, and the room
+shared var sv_feeds_cap: i64;
+shared var sv_feed_n: i64;               // how many there are
+shared var sv_feed_next: i64;            // where the last one was put
+shared var sv_feed_gen: i64;
+shared var sv_queue: i64;                // connections that wait for a worker,
+shared var sv_queue_at: i64;             // and those already given
+shared var sv_parked: i64;               // the parking's list: addresses in a row,
+shared var sv_parked_n: i64;             // how many, and for how many there is
+shared var sv_parked_cap: i64;           // room
+shared var sv_park_on: i64;
+shared var sv_park_stop: i64;
+shared var sv_park_thread: i64;
+shared var sv_park_sock: i64;            // a datagram wakes the parking,
+shared var sv_park_woken: i64;
+shared var sv_work_sock: i64;            // and one the workers
+shared var sv_work_woken: i64;
+shared var sv_threads: i64;              // workers there are
+shared var sv_away: i64;                 // and of them in long answers
+shared var sv_more_threads: i64;         // a list: those started later
+shared var sv_stopped_at: i64;
 
 fn server_workers(n: i64) -> i64 {
     if n < 1 || n > SV_MAX {
@@ -203,12 +278,18 @@ fn sv_start(listener: i64, port: i64) -> i64 {
     var n: i64 = 0;
     sv_listener = listener;
     sv_port = port;
+    sv_threads = 0;
+    sv_away = 0;
+    sv_more_threads = list_new();
     sv_on = 1;
     while i < sv_n {
         h[n] = thread_start(&sv_worker, i);
         if failed() == 0 { n = n + 1; }
         i = i + 1;
     }
+    lock_take(SV_PARK);
+    sv_threads = sv_threads + n;
+    lock_give(SV_PARK);
     if n == 0 {
         // no threads here: this one answers
         sv_worker(0);
@@ -218,6 +299,7 @@ fn sv_start(listener: i64, port: i64) -> i64 {
         thread_wait(h[i]);
         i = i + 1;
     }
+    sv_end_parking();
     if sv_sockets { sv_over(0); }
     net_close(listener);
     if sv_also != -1 { net_close(sv_also); }
@@ -226,53 +308,73 @@ fn sv_start(listener: i64, port: i64) -> i64 {
 
 fn server_stop() -> i64 {
     if sv_on == 0 { return 0; }
+    sv_stopped_at = time_ms();
     sv_on = 0;
     return 1;
 }
 
-// the listening socket somebody has come to, -1 after ms
+// the listening socket somebody has come to, -1 after ms or when a
+// connection waits for a worker
 fn sv_ready(ms: i64) -> i64 {
-    var f: [i64; 4];
-    if sv_also == -1 {
-        if net_sys_poll(sv_listener, ms) > 0 { return sv_listener; }
-        return -1;
-    }
+    var f: [i64; 6];
+    var n: i64 = 1;
+    var bell: i64 = 0;
+    var r: i64 = -1;
     raw {
-        if target_os() == 1 {
-            f[0] = sv_listener;
-            f[1] = 768;
-            f[2] = sv_also;
-            f[3] = 768;
-            if net_int(call p_poll(&f[0], 2, ms)) <= 0 { return -1; }
-            if (f[1] >> 16) & 65535 { return sv_listener; }
-        } else {
-            f[0] = (sv_listener & 0xFFFFFFFF) | (1 << 32);
-            f[1] = (sv_also & 0xFFFFFFFF) | (1 << 32);
-            if syscall(NET_SYS_POLL, &f[0], 2, ms) <= 0 { return -1; }
-            if (f[0] >> 48) & 65535 { return sv_listener; }
+        net_poll_set(&f[0], 0, sv_listener, 0);
+        if sv_also != -1 {
+            net_poll_set(&f[0], n, sv_also, 0);
+            n = n + 1;
+        }
+        if sv_park_on {
+            bell = n;
+            net_poll_set(&f[0], n, sv_work_sock, 0);
+            n = n + 1;
+        }
+        if net_poll_all(&f[0], n, ms) <= 0 { return -1; }
+        if net_poll_got(&f[0], 0) { r = sv_listener; }
+        if r == -1 && sv_also != -1 {
+            if net_poll_got(&f[0], 1) { r = sv_also; }
+        }
+        if bell {
+            if net_poll_got(&f[0], bell) {
+                sv_empty(sv_work_sock);
+                lock_take(SV_PARK);
+                sv_work_woken = 0;
+                lock_give(SV_PARK);
+            }
         }
     }
-    return sv_also;
+    return r;
 }
 
 // One worker waits for the next connection, the others for their turn at
 // waiting; what it takes it answers itself.
 fn sv_worker(k: i64) -> i64 {
-    while sv_on {
+    while sv_on || sv_away > 0 {
         var c: i64 = -1;
+        var cn: i64 = 0;
         lock_take(SV_LOCK);
-        while sv_on && c == -1 {
-            // half a second at a time, to see server_stop
-            var from_s: i64 = sv_ready(500);
-            if from_s != -1 {
-                c = net_sys_accept(from_s);
-                if c == -1 { thread_yield(); }
+        while sv_on && c == -1 && cn == 0 {
+            cn = sv_next();
+            if cn == 0 {
+                // half a second at a time, to see server_stop
+                var from_s: i64 = sv_ready(500);
+                if from_s != -1 {
+                    c = net_sys_accept(from_s);
+                    if c == -1 { thread_yield(); }
+                }
             }
         }
         lock_give(SV_LOCK);
-        if c != -1 {
-            sv_serve(c);
+        if sv_on == 0 && cn == 0 && c == -1 {
+            // the server stops, but answers in parts are still being made:
+            // somebody has to send them
+            cn = sv_next();
+            if cn == 0 && sv_away > 0 { time_sleep(10); }
         }
+        if cn != 0 { sv_resume(cn); }
+        if c != -1 { sv_serve(c); }
     }
     return k;
 }
@@ -298,45 +400,892 @@ fn sv_send_limit(s: i64) -> i64 {
 }
 
 fn sv_serve(s: i64) -> i64 {
-    var cn: [i64; 8];
-    cn[SC_SOCK] = s;
-    cn[SC_TLS] = 0;
-    cn[SC_BROKEN] = 0;
-    cn[SC_TAKEN] = 0;
+    var cn: i64 = df_mem(SC_SIZE * 8);
+    var i: i64 = 0;
+    var t: i64 = 0;
+    if cn == 0 {
+        net_sys_close(s);
+        return 0;
+    }
     sv_send_limit(s);
     if sv_secure {
-        cn[SC_TLS] = sv_tls_open(s);
-        if cn[SC_TLS] == 0 {
+        t = sv_tls_open(s);
+        if t == 0 {
             net_sys_close(s);
+            df_drop(cn);
             return 0;
         }
     }
-    var buf: i64 = text_new();
-    var go: i64 = 1;
-    if sv_h2_on && cn[SC_TLS] != 0 {
-        if sv_tls_h2(cn[SC_TLS]) {
-            raw { sv_h2(&cn[0], buf); }
-            go = 0;
+    raw {
+        while i < SC_SIZE {
+            poke(cn + i * 8, 0);
+            i = i + 1;
+        }
+        poke(cn + SC_SOCK * 8, s);
+        poke(cn + SC_TLS * 8, t);
+        poke(cn + SC_BUF * 8, text_new());
+    }
+    if sv_h2_on && t != 0 {
+        if sv_tls_h2(t) {
+            var buf: i64 = 0;
+            raw { buf = peek(cn + SC_BUF * 8); }
+            return sv_after(cn, sv_h2(cn, buf));
         }
     }
-    while go {
-        raw { go = sv_one(&cn[0], buf); }
-        if cn[SC_BROKEN] || sv_on == 0 { go = 0; }
+    return sv_go(cn);
+}
+
+// HTTP/1.1: one request after another
+fn sv_go(cn: i64) -> i64 {
+    var go: i64 = 1;
+    raw {
+        while go == 1 {
+            go = sv_one(cn, peek(cn + SC_BUF * 8));
+            if go != 2 {
+                if peek(cn + SC_BROKEN * 8) || sv_on == 0 { go = 0; }
+            }
+        }
     }
-    if cn[SC_TAKEN] != 0 {
-        // a WebSocket now: this worker is free for others
-        sv_taken(cn[SC_TAKEN], buf);
+    return sv_after(cn, go);
+}
+
+// a worker is done with a connection: 2 when it is somebody else's already,
+// else it ends here
+fn sv_after(cn: i64, go: i64) -> i64 {
+    if failed() { }                          // nothing stays for the next one
+    if go == 2 { return 0; }
+    raw {
+        var buf: i64 = peek(cn + SC_BUF * 8);
+        if peek(cn + SC_TAKEN * 8) != 0 {
+            // a WebSocket now: this worker is free for others
+            sv_taken(peek(cn + SC_TAKEN * 8), buf);
+            if failed() { }
+        } else {
+            if peek(cn + SC_TLS * 8) != 0 { sv_tls_close(peek(cn + SC_TLS * 8)); }
+            net_sys_close(peek(cn + SC_SOCK * 8));
+        }
         text_free(buf);
-        if failed() { go = 0; }
+        if peek(cn + SC_LISTED * 8) == 0 {
+            df_drop(cn);
+        } else {
+            lock_take(SV_PARK);
+            poke(cn + SC_STATE * 8, SP_DEAD);        // the parking drops it
+            lock_give(SV_PARK);
+        }
+    }
+    return 0;
+}
+
+// ------------------------------------------- answers that stay open ---
+//
+// A connection whose answer is open and has nothing to send now does not
+// keep a worker: it is parked. One thread, the parking, waits for all of
+// them at once, and gives one back to the workers when its peer says
+// something, when it takes bytes again, or when a feed of its got some.
+//
+// A feed is the way from the program to such a connection: any thread adds
+// to it by its number, the worker that has the connection sends. Who holds
+// SV_PARK may look at feeds and at SC_STATE, SC_TOUCHED, SC_LISTED; the rest
+// of a connection belongs to who runs it.
+
+// a datagram socket of this computer alone, on a port that is free: what
+// arrives ends somebody's poll. -1 when there is none
+fn sv_waker() -> i64 {
+    var tries: i64 = 0;
+    var r: [i64; 1];
+    var to: [i64; 2];
+    while tries < 100 {
+        raw { ht_random(&r[0], 8); }
+        var port: i64 = 20000 + (r[0] & 32767);
+        var s: i64 = net_udp_open_on(127, 0, 0, 1, port);
+        if failed() == 0 {
+            // connected to itself: it hears nobody else
+            to[0] = net_addr(127, 0, 0, 1, port);
+            to[1] = 0;
+            if net_sys_connect(s, &to) == 0 { return s; }
+            net_close(s);
+        }
+        tries = tries + 1;
+    }
+    return -1;
+}
+
+fn sv_empty(s: i64) -> i64 {
+    var room: [i64; 8];
+    raw {
+        while net_sys_poll(s, 0) > 0 {
+            if net_sys_recv(s, &room[0], 64) < 0 { break; }
+        }
+    }
+    return 0;
+}
+
+fn sv_ring(s: i64) -> i64 {
+    var b: [i64; 1];
+    raw { net_sys_send(s, &b[0], 1); }
+    return 1;
+}
+
+fn sv_wake_workers() -> i64 {
+    var go: i64 = 0;
+    lock_take(SV_PARK);
+    if sv_park_on && sv_work_woken == 0 {
+        sv_work_woken = 1;
+        go = 1;
+    }
+    lock_give(SV_PARK);
+    if go { sv_ring(sv_work_sock); }
+    return go;
+}
+
+fn sv_wake_parking() -> i64 {
+    var go: i64 = 0;
+    lock_take(SV_PARK);
+    if sv_park_on && sv_park_woken == 0 {
+        sv_park_woken = 1;
+        go = 1;
+    }
+    lock_give(SV_PARK);
+    if go { sv_ring(sv_park_sock); }
+    return go;
+}
+
+// 1 when there is a parking, started at the first need
+fn sv_parking() -> i64 {
+    var on: i64 = 0;
+    lock_take(SV_PARK);
+    if sv_park_on == 0 && sv_on {
+        sv_park_stop = 0;
+        sv_park_woken = 0;
+        sv_work_woken = 0;
+        sv_parked_n = 0;
+        sv_park_sock = sv_waker();
+        sv_work_sock = sv_waker();
+        if sv_park_sock != -1 && sv_work_sock != -1 {
+            sv_park_thread = thread_start(&sv_park_run, 0);
+            if failed() == 0 { sv_park_on = 1; }
+        }
+    }
+    on = sv_park_on;
+    lock_give(SV_PARK);
+    return on;
+}
+
+// for the workers; SV_PARK is held. 1 when they have to be woken
+fn sv_enqueue(cn: i64) -> i64 {
+    raw { poke(cn + SC_STATE * 8, SP_QUEUED); }
+    if sv_queue == 0 { sv_queue = list_new(); }
+    list_add(sv_queue, cn);
+    return 1;
+}
+
+// a feed of cn has news; SV_PARK is held. 1 when the workers have to be woken
+fn sv_touch(cn: i64) -> i64 {
+    raw {
+        if peek(cn + SC_STATE * 8) == SP_PARKED { return sv_enqueue(cn); }
+        poke(cn + SC_TOUCHED * 8, 1);
+    }
+    return 0;
+}
+
+// the next connection that waits for a worker, 0 none
+fn sv_next() -> i64 {
+    var cn: i64 = 0;
+    if sv_queue == 0 { return 0; }           // one put there now rings
+    lock_take(SV_PARK);
+    if sv_queue != 0 {
+        if sv_queue_at < list_len(sv_queue) {
+            cn = list_get(sv_queue, sv_queue_at);
+            sv_queue_at = sv_queue_at + 1;
+            raw { poke(cn + SC_STATE * 8, SP_RUNS); }
+            if sv_queue_at == list_len(sv_queue) {
+                list_free(sv_queue);
+                sv_queue = 0;
+                sv_queue_at = 0;
+            }
+        }
+    }
+    lock_give(SV_PARK);
+    return cn;
+}
+
+// from this thread to whichever worker is free
+fn sv_hand(cn: i64) -> i64 {
+    lock_take(SV_PARK);
+    sv_enqueue(cn);
+    lock_give(SV_PARK);
+    return sv_wake_workers();
+}
+
+// before looking at its feeds: what touches it from now on counts
+fn sv_untouch(cn: i64) -> i64 {
+    var tired: i64 = 0;
+    raw { if peek(cn + SC_TOUCHED * 8) == 0 && peek(cn + SC_TIRED * 8) == 0 { return 0; } }
+    lock_take(SV_PARK);
+    raw {
+        poke(cn + SC_TOUCHED * 8, 0);
+        tired = peek(cn + SC_TIRED * 8);
+        poke(cn + SC_TIRED * 8, 0);
+    }
+    lock_give(SV_PARK);
+    return tired;
+}
+
+// Nothing to do for cn: parked (2) until its peer says something, or takes
+// bytes (want 1), or a feed is touched, or most ms went by (0: no limit).
+// 1: a feed was touched just now. 0: there is no parking. full 1: what a
+// feed gets does not wake it, there is no room for it anyway.
+fn sv_park(cn: i64, want: i64, most: i64, full: i64) -> i64 {
+    var wake: i64 = 0;
+    if sv_on == 0 || sv_parking() == 0 { return 0; }
+    lock_take(SV_PARK);
+    raw {
+        if peek(cn + SC_TOUCHED * 8) == 0 || full {
+            wake = 1;
+            poke(cn + SC_FULL * 8, full);
+            poke(cn + SC_STATE * 8, SP_PARKED);
+            poke(cn + SC_WANT * 8, want);
+            poke(cn + SC_SINCE * 8, time_ms());
+            poke(cn + SC_MOST * 8, most);
+            if peek(cn + SC_LISTED * 8) == 0 {
+                if sv_parked_n == sv_parked_cap {
+                    var cap: i64 = sv_parked_cap * 2 + 64;
+                    var bigger: i64 = df_mem(cap * 8);
+                    if bigger == 0 {
+                        poke(cn + SC_STATE * 8, SP_RUNS);
+                        lock_give(SV_PARK);
+                        return 0;
+                    }
+                    if sv_parked != 0 {
+                        hp_copy(bigger, sv_parked, sv_parked_n * 8);
+                        df_drop(sv_parked);
+                    }
+                    sv_parked = bigger;
+                    sv_parked_cap = cap;
+                }
+                poke(cn + SC_LISTED * 8, 1);
+                poke(sv_parked + sv_parked_n * 8, cn);
+                sv_parked_n = sv_parked_n + 1;
+            }
+        }
+    }
+    lock_give(SV_PARK);
+    if wake == 0 { return 1; }
+    sv_wake_parking();
+    return 2;
+}
+
+fn sv_park_run(k: i64) -> i64 {
+    var who: i64 = 0;                        // the connections polled
+    var f: i64 = 0;                          // and the system's list of them
+    var cap: i64 = 0;
+    var ticked: i64 = time_ms();
+    while 1 {
+        lock_take(SV_PARK);
+        if sv_park_stop {
+            lock_give(SV_PARK);
+            break;
+        }
+        var n: i64 = sv_parked_n;
+        if n + 1 > cap {
+            if f != 0 {
+                df_drop(f);
+                df_drop(who);
+            }
+            cap = (n + 1) * 2;
+            f = df_mem(cap * 16);
+            who = df_mem(cap * 8);
+        }
+        var i: i64 = 0;
+        var kept: i64 = 0;
+        var m: i64 = 1;
+        raw {
+            net_poll_set(f, 0, sv_park_sock, 0);
+            while i < n {
+                var cn: i64 = peek(sv_parked + i * 8);
+                var state: i64 = peek(cn + SC_STATE * 8);
+                if state == SP_DEAD {
+                    df_drop(cn);
+                } else {
+                    poke(sv_parked + kept * 8, cn);
+                    kept = kept + 1;
+                    if state == SP_PARKED {
+                        net_poll_set(f, m, peek(cn + SC_SOCK * 8), peek(cn + SC_WANT * 8));
+                        poke(who + m * 8, cn);
+                        m = m + 1;
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        sv_parked_n = kept;
+        lock_give(SV_PARK);
+        net_poll_all(f, m, 1000);
+        if net_poll_got(f, 0) {
+            sv_empty(sv_park_sock);
+            // after it, not before: a datagram taken here has to have its
+            // mark taken too, or nobody would send the next
+            lock_take(SV_PARK);
+            sv_park_woken = 0;
+            lock_give(SV_PARK);
+        }
+        // only this thread frees what is in the list: each cn is good still
+        var now: i64 = time_ms();
+        var tick: i64 = now - ticked >= 1000;
+        var wake: i64 = 0;
+        lock_take(SV_PARK);
+        i = 1;
+        raw {
+            while i < m {
+                cn = peek(who + i * 8);
+                if peek(cn + SC_STATE * 8) == SP_PARKED {
+                    if net_poll_got(f, i) {
+                        wake = sv_enqueue(cn);
+                    } else if peek(cn + SC_MOST * 8) > 0 && now - peek(cn + SC_SINCE * 8) > peek(cn + SC_MOST * 8) {
+                        poke(cn + SC_TIRED * 8, 1);
+                        wake = sv_enqueue(cn);
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        if tick {
+            ticked = now;
+            wake = wake | sv_keep_alive(now);
+        }
+        lock_give(SV_PARK);
+        if wake { sv_wake_workers(); }
+    }
+    if f != 0 {
+        df_drop(f);
+        df_drop(who);
+    }
+    return k;
+}
+
+// Events that say nothing for 15 seconds say so (a comment): what is in
+// between does not take the connection for a dead one, and a dead one is
+// found out. SV_PARK is held.
+fn sv_keep_alive(now: i64) -> i64 {
+    var i: i64 = 0;
+    var wake: i64 = 0;
+    raw {
+        while i < sv_feeds_n {
+            var p: i64 = peek(sv_feeds + i * 8);
+            if p != 0 {
+                if peek(p + SF_ALIVE) && peek(p + SF_STATE) == FS_OPEN && now - peek(p + SF_LAST) >= 15000 {
+                    poke(p + SF_LAST, now);
+                    text_add(peek(p + SF_OUT), ":\n\n");
+                    wake = wake | sv_touch(peek(p + SF_CN));
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return wake;
+}
+
+// the workers have stopped: so does the parking, and what it had ends
+fn sv_end_parking() -> i64 {
+    var i: i64 = 0;
+    var n: i64 = 1;
+    while i < n {
+        var h: i64 = 0;
+        lock_take(SV_PARK);
+        n = list_len(sv_more_threads);
+        if i < n { h = list_get(sv_more_threads, i); }
+        lock_give(SV_PARK);
+        if h != 0 { thread_wait(h); }
+        i = i + 1;
+    }
+    list_free(sv_more_threads);
+    if sv_park_on {
+        lock_take(SV_PARK);
+        sv_park_stop = 1;
+        lock_give(SV_PARK);
+        sv_wake_parking();
+        thread_wait(sv_park_thread);
+        lock_take(SV_PARK);
+        i = 0;
+        while i < sv_parked_n {
+            var cn: i64 = 0;
+            raw {
+                cn = peek(sv_parked + i * 8);
+                if peek(cn + SC_STATE * 8) == SP_PARKED { sv_enqueue(cn); }
+            }
+            i = i + 1;
+        }
+        lock_give(SV_PARK);
+    }
+    // to each its goodbye
+    cn = sv_next();
+    while cn != 0 {
+        sv_resume(cn);
+        cn = sv_next();
+    }
+    if sv_park_on {
+        i = 0;
+        while i < sv_parked_n {
+            raw { df_drop(peek(sv_parked + i * 8)); }
+            i = i + 1;
+        }
+        if sv_parked != 0 { df_drop(sv_parked); }
+        sv_parked = 0;
+        sv_parked_n = 0;
+        sv_parked_cap = 0;
+        net_close(sv_park_sock);
+        net_close(sv_work_sock);
+        sv_park_on = 0;
+    }
+    return 1;
+}
+
+// a worker goes on with a connection that was parked or handed over
+fn sv_resume(cn: i64) -> i64 {
+    var go: i64 = 0;
+    raw {
+        if peek(cn + SC_H2 * 8) != 0 {
+            go = sv_h2(cn, peek(cn + SC_BUF * 8));
+        } else {
+            go = sv_pump(cn);
+        }
+    }
+    return sv_after(cn, go);
+}
+
+// This worker is in an answer that may take long: as many others as the
+// server was given go on answering.
+fn sv_go_away() -> i64 {
+    var more: i64 = 0;
+    lock_take(SV_PARK);
+    sv_away = sv_away + 1;
+    if sv_on && sv_threads - sv_away < sv_n {
+        sv_threads = sv_threads + 1;
+        more = 1;
+    }
+    lock_give(SV_PARK);
+    if more {
+        var h: i64 = thread_start(&sv_worker, sv_n);
+        var none: i64 = failed();
+        lock_take(SV_PARK);
+        if none { sv_threads = sv_threads - 1; } else { list_add(sv_more_threads, h); }
+        lock_give(SV_PARK);
+    }
+    return more;
+}
+
+fn sv_come_back() -> i64 {
+    lock_take(SV_PARK);
+    sv_away = sv_away - 1;
+    lock_give(SV_PARK);
+    return 0;
+}
+
+// ------------------------------------------------------------- feeds ---
+
+// a new feed for cn: its number, 0 when there is no room
+fn sv_feed_new(cn: i64, alive: i64) -> i64 {
+    var p: i64 = df_mem(SF_SIZE);
+    var id: i64 = 0;
+    if p == 0 { return 0; }
+    var out: i64 = text_new();
+    lock_take(SV_PARK);
+    // the first place that is free after the last one given
+    var n: i64 = sv_feeds_n;
+    var at: i64 = n;
+    if sv_feed_n < n {
+        at = sv_feed_next % n;
+        raw { while peek(sv_feeds + at * 8) != 0 { at = (at + 1) % n; } }
+    } else if n == sv_feeds_cap {
+        var bigger: i64 = df_mem((n * 2 + 64) * 8);
+        if bigger == 0 || n > 0x700000 {
+            lock_give(SV_PARK);
+            text_free(out);
+            df_drop(p);
+            return 0;
+        }
+        if sv_feeds != 0 {
+            hp_copy(bigger, sv_feeds, n * 8);
+            df_drop(sv_feeds);
+        }
+        sv_feeds = bigger;
+        sv_feeds_cap = n * 2 + 64;
+    }
+    raw { poke(sv_feeds + at * 8, p); }
+    if at == n { sv_feeds_n = n + 1; }
+    sv_feed_next = at + 1;
+    sv_feed_n = sv_feed_n + 1;
+    sv_feed_gen = sv_feed_gen + 1;
+    id = (sv_feed_gen << 24) | (at + 1);
+    raw {
+        poke(p + SF_ID, id);
+        poke(p + SF_CN, cn);
+        poke(p + SF_OUT, out);
+        poke(p + SF_FROM, 0);
+        poke(p + SF_STATE, FS_OPEN);
+        poke(p + SF_LAST, time_ms());
+        poke(p + SF_ALIVE, alive);
+        poke(p + SF_ROOMS, 0);
+    }
+    lock_give(SV_PARK);
+    return id;
+}
+
+// the block of a feed, 0 when it is over; SV_PARK is held
+fn sv_feed_of(id: i64) -> i64 {
+    var at: i64 = (id & 0xFFFFFF) - 1;
+    var p: i64 = 0;
+    if id <= 0 || at < 0 || at >= sv_feeds_n { return 0; }
+    raw {
+        p = peek(sv_feeds + at * 8);
+        if p == 0 { return 0; }
+        if peek(p + SF_ID) != id { return 0; }
+    }
+    return p;
+}
+
+// its connection is done with it
+fn sv_feed_free(id: i64) -> i64 {
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(id);
+    if p != 0 {
+        raw {
+            text_free(peek(p + SF_OUT));
+            if peek(p + SF_ROOMS) != 0 { list_free_texts(peek(p + SF_ROOMS)); }
+        }
+        raw {
+            poke(sv_feeds + ((id & 0xFFFFFF) - 1) * 8, 0);
+            while sv_feeds_n > 0 && peek(sv_feeds + (sv_feeds_n - 1) * 8) == 0 { sv_feeds_n = sv_feeds_n - 1; }
+        }
+        sv_feed_n = sv_feed_n - 1;
+        df_drop(p);
+    }
+    lock_give(SV_PARK);
+    return p != 0;
+}
+
+// n bytes at a into the feed of block p; SV_PARK is held. 1 when the workers
+// have to be woken
+fn sv_feed_put(p: i64, a: i64, n: i64) -> i64 {
+    raw {
+        lock_take(16);
+        tx_add_bytes(peek(p + SF_OUT), a, n);
+        hp_take_err();
+        lock_give(16);
+        poke(p + SF_LAST, time_ms());
+        var cn: i64 = peek(p + SF_CN);
+        if peek(cn + SC_FULL * 8) && peek(cn + SC_STATE * 8) == SP_PARKED { return 0; }
+        return sv_touch(cn);
+    }
+    return 0;
+}
+
+// how much waits in it; SV_PARK is held
+fn sv_feed_waits(p: i64) -> i64 {
+    var n: i64 = 0;
+    raw { n = text_len(peek(p + SF_OUT)) - peek(p + SF_FROM); }
+    return n;
+}
+
+// it goes to state how: FS_ENDS when all of it was given
+fn sv_feed_end(id: i64, how: i64) -> i64 {
+    var wake: i64 = 0;
+    var ok: i64 = 0;
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(id);
+    if p != 0 {
+        raw {
+            if peek(p + SF_STATE) == FS_OPEN {
+                poke(p + SF_STATE, how);
+                wake = sv_touch(peek(p + SF_CN));
+                ok = 1;
+            }
+        }
+    }
+    lock_give(SV_PARK);
+    if wake { sv_wake_workers(); }
+    return ok;
+}
+
+// Up to n bytes of what waits, copied to a: how many, 0 none now; -1 all of
+// it went and no more comes, -2 it was cut, -3 there is no such feed.
+fn sv_feed_look(id: i64, a: i64, n: i64) -> i64 {
+    var r: i64 = -3;
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(id);
+    if p != 0 {
+        raw {
+            var state: i64 = peek(p + SF_STATE);
+            var waits: i64 = sv_feed_waits(p);
+            r = waits;
+            if r > n { r = n; }
+            if state == FS_GONE {
+                r = -3;
+            } else if r > 0 {
+                hp_copy(a, text_view(peek(p + SF_OUT)) + peek(p + SF_FROM), r);
+            } else if waits == 0 && state != FS_OPEN {
+                r = 0 - state;
+            }
+        }
+    }
+    lock_give(SV_PARK);
+    return r;
+}
+
+// and n of them were sent
+fn sv_feed_sent(id: i64, n: i64) -> i64 {
+    lock_take(SV_PARK);
+    var p: i64 = sv_feed_of(id);
+    if p != 0 {
+        raw {
+            var at: i64 = peek(p + SF_FROM) + n;
+            var out: i64 = peek(p + SF_OUT);
+            if at == text_len(out) {
+                text_clear(out);
+                at = 0;
+            } else if at > 262144 {
+                sv_drop(out, at);
+                at = 0;
+            }
+            poke(p + SF_FROM, at);
+        }
+    }
+    lock_give(SV_PARK);
+    return n;
+}
+
+// bytes in or out without waiting: how many, 0 when it would have to wait,
+// -1 when the connection is over
+fn sv_try(cn: i64, a: i64, n: i64, write: i64) -> i64 {
+    var f: [i64; 2];
+    var r: i64 = 0;
+    raw {
+        var s: i64 = peek(cn + SC_SOCK * 8);
+        if peek(cn + SC_TLS * 8) != 0 { return sv_tls_try(peek(cn + SC_TLS * 8), a, n, write); }
+        if write {
+            // room for 1 byte at least, and the socket does not wait
+            if target_os() == 1 { f[0] = s; f[1] = 16; } else { f[0] = (s & 0xFFFFFFFF) | (4 << 32); }
+            if net_poll_all(&f[0], 1, 0) <= 0 { return 0; }
+            r = net_sys_send(s, a, n);
+        } else {
+            if net_sys_poll(s, 0) <= 0 { return 0; }
+            r = net_sys_recv(s, a, n);
+        }
+    }
+    if r <= 0 { return -1; }
+    return r;
+}
+
+// HTTP/1.1: what the feed of cn has goes out as far as it does: 2 parked,
+// 0 it is over
+fn sv_pump(cn: i64) -> i64 {
+    var room: [u8; 16384];
+    var id: i64 = 0;
+    var s: i64 = 0;
+    raw {
+        id = peek(cn + SC_FEED * 8);
+        s = peek(cn + SC_SOCK * 8);
+        while 1 {
+            var n: i64 = 1;
+            var r: i64 = 1;
+            var full: i64 = 0;
+            var tired: i64 = sv_untouch(cn);
+            if sv_on == 0 { sv_feed_end(id, FS_ENDS); }
+            while n > 0 && full == 0 && r > 0 {
+                n = sv_feed_look(id, &room[0], 16384);
+                if n > 0 {
+                    r = sv_try(cn, &room[0], n, 1);
+                    if r > 0 { sv_feed_sent(id, r); }
+                    if r == 0 { full = 1; }
+                }
+            }
+            if n < 0 {
+                // all of it went: said, and what still comes let go
+                if peek(cn + SC_TLS * 8) != 0 { sv_tls_try(peek(cn + SC_TLS * 8), 0, 0, 3); }
+                net_finish(s);
+            }
+            // a page says nothing here; that it is gone is what is heard
+            var heard: i64 = 1;
+            while heard > 0 { heard = sv_try(cn, &room[0], 16384, 0); }
+            if n < 0 || r < 0 || heard < 0 || (full && tired) {
+                sv_feed_free(id);
+                return 0;
+            }
+            var most: i64 = 0;
+            if full { most = SV_IDLE; }
+            var p: i64 = sv_park(cn, full, most, full);
+            if p == 2 { return 2; }
+            if p == 0 { net_sys_poll(s, 20); }
+        }
+    }
+    return 0;
+}
+
+// ------------------------------------------------- answers in parts ---
+
+// Request q is answered by a feed: its number, 0 when that cannot be. The
+// connection is another worker's from here: q does not know it any more.
+fn sv_open_feed(q: i64, status: i64, kind: i64, alive: i64) -> i64 {
+    var cn: i64 = list_get(q, SQ_CONN);
+    var t: i64 = text_new();
+    if sv_head(q, t, status, kind, -1) == 0 {
+        text_free(t);
         return 0;
     }
-    text_free(buf);
-    if failed() { go = 0; }                  // nothing stays for the next one
-    if cn[SC_TLS] != 0 {
-        sv_tls_close(cn[SC_TLS]);
+    var id: i64 = sv_feed_new(cn, alive);
+    var ip: i64 = server_ip(q);
+    if failed() { ip = text_new(); }
+    if list_get(q, SQ_STREAM) != 0 {
+        sv_h2_answer(q, t, 0, -1, id, 0);
+    } else {
+        sv_write_text(cn, t);
+        raw {
+            poke(cn + SC_FEED * 8, id);
+            net_nonblocking(peek(cn + SC_SOCK * 8), 1);
+        }
+        if failed() { }
     }
-    net_sys_close(s);
-    return 0;
+    text_free(t);
+    list_set(q, SQ_FEED, id);
+    list_set(q, SQ_IP, ip);
+    list_set(q, SQ_KEEP, 2);
+    list_set(q, SQ_CONN, 0);
+    sv_go_away();
+    sv_hand(cn);
+    return id;
+}
+
+fn server_begin(q: i64, status: i64, content_type: i64) -> i64 {
+    var none: i64 = status == 204 || status == 304 || text_same(list_get(q, SQ_METHOD), "HEAD");
+    var how: i64 = SW_CHUNKS;
+    if list_get(q, SQ_SENT) {
+        fail "a request is answered once" hint "return after server_text, server_json, server_file...";
+    }
+    if list_get(q, SQ_STREAM) != 0 && none == 0 {
+        return sv_open_feed(q, status, content_type, 0) != 0;
+    }
+    var cn: i64 = list_get(q, SQ_CONN);
+    raw { if peek(cn + SC_OLD * 8) { how = SW_PLAIN; } }
+    if how == SW_PLAIN { list_set(q, SQ_KEEP, 0); }
+    if how == SW_CHUNKS && list_get(q, SQ_STREAM) == 0 && status != 204 && status != 304 {
+        text_add(list_get(q, SQ_EXTRA), "Transfer-Encoding: chunked\r\n");
+    }
+    var t: i64 = text_new();
+    var ok: i64 = sv_head(q, t, status, content_type, -1);
+    if ok {
+        if none { how = SW_NOBODY; }
+        list_set(q, SQ_FEED, how);
+        if list_get(q, SQ_STREAM) != 0 {
+            var empty: i64 = text_new();
+            sv_h2_answer(q, t, empty, 0, 0, 0);
+        } else {
+            sv_write_text(cn, t);
+        }
+        sv_go_away();
+    }
+    text_free(t);
+    return ok;
+}
+
+fn server_write(q: i64, x: i64) -> i64 {
+    var how: i64 = list_get(q, SQ_FEED);
+    var n: i64 = text_len(x);
+    var ok: i64 = 1;
+    if how == 0 {
+        fail "the answer has not begun" hint "server_begin(q, 200, \"text/plain; charset=utf-8\") first";
+    }
+    if how == SW_NOBODY { return 0; }
+    if sv_on == 0 && time_ms() - sv_stopped_at > 5000 {
+        return 0;                            // the server is stopping
+    }
+    if n == 0 { return 1; }
+    var copy: i64 = 0;
+    if how == SW_CHUNKS {
+        copy = text_new();
+        var i: i64 = 60;
+        while i >= 0 {
+            var d: i64 = (n >> i) & 15;
+            if (n >> i) != 0 {
+                if d < 10 { text_add_char(copy, 48 + d); } else { text_add_char(copy, 87 + d); }
+            }
+            i = i - 4;
+        }
+        text_add(copy, "\r\n");
+        text_add(copy, x);
+        text_add(copy, "\r\n");
+    } else {
+        copy = text(x);                      // read by address
+    }
+    if how < 0 {
+        var cn: i64 = list_get(q, SQ_CONN);
+        raw { if peek(cn + SC_BROKEN * 8) { ok = 0; } }
+        if ok { ok = sv_write_text(cn, copy); }
+    } else {
+        ok = sv_feed_wait(how, copy);
+    }
+    text_free(copy);
+    return ok;
+}
+
+// x into a feed, in pieces, as its reader makes room; 0 when it does not
+fn sv_feed_wait(id: i64, x: i64) -> i64 {
+    var at: i64 = 0;
+    var n: i64 = text_len(x);
+    var before: i64 = -1;
+    var since: i64 = time_ms();
+    while at < n {
+        var k: i64 = n - at;
+        var wake: i64 = 0;
+        var waits: i64 = -1;
+        if k > 65536 { k = 65536; }
+        lock_take(SV_PARK);
+        var p: i64 = sv_feed_of(id);
+        if p != 0 {
+            raw { if peek(p + SF_STATE) == FS_OPEN { waits = sv_feed_waits(p); } }
+        }
+        if waits >= 0 && waits < 524288 {
+            raw { wake = sv_feed_put(p, text_view(x) + at, k); }
+            at = at + k;
+            waits = -2;
+        }
+        lock_give(SV_PARK);
+        if wake { sv_wake_workers(); }
+        if waits == -1 { return 0; }
+        if waits >= 0 {
+            if waits != before {
+                before = waits;
+                since = time_ms();
+            }
+            if time_ms() - since > SV_IDLE {
+                sv_feed_end(id, FS_GONE);
+                return 0;
+            }
+            time_sleep(2);
+        } else {
+            since = time_ms();
+        }
+    }
+    return 1;
+}
+
+// app has returned from an answer it gave in parts
+fn sv_over_parts(q: i64, broke: i64) -> i64 {
+    var how: i64 = list_get(q, SQ_FEED);
+    if how > 0 {
+        var alive: i64 = 0;
+        lock_take(SV_PARK);
+        var p: i64 = sv_feed_of(how);
+        if p != 0 { raw { alive = peek(p + SF_ALIVE); } }
+        lock_give(SV_PARK);
+        if alive == 0 {
+            // events go on after app; the others end with it
+            if broke { sv_feed_end(how, FS_CUT); } else { sv_feed_end(how, FS_ENDS); }
+        }
+    } else if how == SW_CHUNKS {
+        // without its last chunk the reader knows that something is missing
+        if broke { list_set(q, SQ_KEEP, 0); } else { sv_write_text(list_get(q, SQ_CONN), "0\r\n\r\n"); }
+    }
+    return sv_come_back();
 }
 
 // ---------------------------------------------------------- the bytes ---
@@ -453,8 +1402,7 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
     if e > SV_HEAD_MAX { return sv_refuse(cn, 431); }
     if sv_h2_on && e == 14 {
         if text_find(buf, "PRI * HTTP/2.0") == 0 {
-            sv_h2(cn, buf);
-            return 0;
+            return sv_h2(cn, buf);
         }
     }
     // METHOD target HTTP/1.x
@@ -511,6 +1459,7 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
         text_clear(buf);
         text_add(buf, rest);
     }
+    raw { poke(cn + SC_OLD * 8, text_ends(line, "HTTP/1.0")); }
     return sv_ask(cn, verb, target, head, body, keep, 0, parts);
 }
 
@@ -561,7 +1510,7 @@ fn sv_form_status(r: i64) -> i64 {
 }
 
 // gives a request to app and sees that it is answered; 1 when the connection
-// goes on
+// goes on, 2 when somebody else has it already
 fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, stream: i64, parts: i64) -> i64 {
     var keep: i64 = keep_it;
     var m: i64 = text_find(target, "?");
@@ -588,13 +1537,17 @@ fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, s
     list_add(q, keep);
     list_add(q, stream);
     list_add(q, parts);
+    list_add(q, 0);
+    list_add(q, 0);
     if text_find(list_get(q, SQ_PATH), text_nul()) >= 0 {
         server_text(q, 400, "bad path\n");
     } else {
         sv_app(q);
     }
+    var broke: i64 = 0;
     if failed() {
         print_fail();
+        broke = 1;
         if list_get(q, SQ_SENT) == 0 {
             text_clear(list_get(q, SQ_EXTRA));
             server_text(q, 500, "something went wrong\n");
@@ -603,7 +1556,9 @@ fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, s
     if list_get(q, SQ_SENT) == 0 {
         server_text(q, 404, "not found\n");
     }
+    if list_get(q, SQ_FEED) != 0 { sv_over_parts(q, broke); }
     keep = list_get(q, SQ_KEEP);
+    if list_get(q, SQ_IP) != 0 { text_free(list_get(q, SQ_IP)); }
     if list_get(q, SQ_PARTS) != 0 { up_free(list_get(q, SQ_PARTS)); }
     var i: i64 = SQ_METHOD;
     while i <= SQ_EXTRA {
@@ -699,6 +1654,7 @@ fn server_header(q: i64, name: i64) -> text {
 
 fn server_ip(q: i64) -> text {
     var s: i64 = 0;
+    if list_get(q, SQ_IP) != 0 { return text(list_get(q, SQ_IP)); }
     raw { s = peek(list_get(q, SQ_CONN) + SC_SOCK * 8); }
     return net_peer(s);
 }
@@ -805,9 +1761,11 @@ fn sv_head(q: i64, t: i64, status: i64, kind: i64, n: i64) -> i64 {
             text_add(t, kind);
             text_add(t, "\r\n");
         }
-        text_add(t, "Content-Length: ");
-        text_add_int(t, n);
-        text_add(t, "\r\n");
+        if n >= 0 {
+            text_add(t, "Content-Length: ");
+            text_add_int(t, n);
+            text_add(t, "\r\n");
+        }
     }
     if list_get(q, SQ_KEEP) == 0 || sv_on == 0 {
         text_add(t, "Connection: close\r\n");
