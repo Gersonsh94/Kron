@@ -1,0 +1,910 @@
+kron_program
+kron_domain std_http;
+kron_imports
+acquire_domain "std_file.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- HTTP and HTTPS, as a client.
+//
+//     var r: i64 = http_get("https://example.com/");
+//     if failed() { ... }                     // no answer at all
+//     print(http_status(r));                  // 200
+//     say(http_body(r));
+//     http_free(r);
+//
+// Asking (each gives a response; free it with http_free)
+//   http_get(url)
+//   http_post(url, content_type, body)
+//                                  http_post(u, "application/json", "{}")
+//   http_request(method, url, headers, body)
+//                                  any method; headers one a line,
+//                                  "Authorization: Bearer x\nAccept: a/b",
+//                                  "" for none
+//   http_download(url, path)       the body into a file as it arrives, not
+//                                  through memory; returns the status, and
+//                                  the file is made only when it is 200-299
+// The response
+//   http_status(r)                 200, 404, ... An answer that says no is
+//                                  an answer: 404 is not a failure
+//   http_ok(r)                     1 when the status is 200 to 299
+//   http_body(r)                   the body, a text that r owns
+//   http_headers(r)                every header, one a line, r's too
+//   http_header(r, name)           one header's value as a new text, ""
+//                                  when it is not there; any case
+//   http_url(r)                    where it came from, redirects followed
+//   http_free(r)                   the response and its texts
+// Settings, for the requests after them
+//   http_set_timeout(ms)           give up when nothing arrives for this
+//                                  long (30000 at the start)
+//   http_set_max_body(bytes)       fail when a body in memory would pass
+//                                  this (1 GB at the start)
+// Helping
+//   http_encode(x)                 x for a query or a form: "a b&c" is
+//                                  "a%20b%26c"
+//
+// The system does the encryption and checks the certificates against its
+// own list: WinHTTP on Windows (nothing to install), libcurl on macOS (the
+// system's) and on Linux (libcurl.so.4, on nearly every distribution). TLS
+// 1.2 or newer. A certificate that is expired, for another name, or signed
+// by nobody known fails the request, and there is no switch to accept it.
+// A proxy set in the system (Windows) or in https_proxy (the others) is
+// used.
+//
+// Redirects are followed, ten at most; one from https to http is refused,
+// and one to another host does not take Authorization or Cookie along.
+//
+// Each call waits for its answer: in a program with a window, call it from
+// a thread. Any thread may ask. Not on the web target nor on phones yet:
+// there every request fails with that hint.
+// =========================================================================
+
+shared var ht_timeout: i64 = 30000;
+shared var ht_max_body: i64 = 1073741824;
+
+// a response is a list: status, headers, body, url (three texts)
+const HT_STATUS: i64 = 0;
+const HT_HEAD: i64 = 1;
+const HT_BODY: i64 = 2;
+const HT_URL: i64 = 3;
+
+// what a request writes to while it runs, given to the callbacks by address
+const HS_HEAD: i64 = 0;                  // the text the headers go to
+const HS_BODY: i64 = 1;                  // the text the body goes to
+const HS_FILE: i64 = 2;                  // or the file, 0 for none
+const HS_BYTES: i64 = 3;                 // body bytes so far
+const HS_STATUS: i64 = 4;                // the last status line's
+const HS_ERR: i64 = 5;                   // why a callback stopped it
+
+// failures, one number for both systems
+const HE_LIB: i64 = 1;
+const HE_NAME: i64 = 2;
+const HE_CONNECT: i64 = 3;
+const HE_CERT: i64 = 4;
+const HE_TIME: i64 = 5;
+const HE_BIG: i64 = 6;
+const HE_FILE: i64 = 7;
+const HE_BROKEN: i64 = 8;
+const HE_LONG: i64 = 9;
+const HE_HEAD: i64 = 10;
+
+extern "winhttp.dll" {
+    fn WinHttpOpen(agent: i64, access: u32, proxy: i64, bypass: i64, flags: u32) -> i64;
+    fn WinHttpSetTimeouts(h: i64, resolve: i32, connect: i32, send: i32, recv: i32) -> i32;
+    fn WinHttpSetOption(h: i64, option: u32, value: i64, n: u32) -> i32;
+    fn WinHttpConnect(session: i64, host: i64, port: u32, zero: u32) -> i64;
+    fn WinHttpOpenRequest(conn: i64, verb: i64, path: i64, version: i64, referrer: i64, types: i64, flags: u32) -> i64;
+    fn WinHttpSendRequest(rq: i64, headers: i64, hn: u32, body: i64, bn: u32, total: u32, ctx: i64) -> i32;
+    fn WinHttpReceiveResponse(rq: i64, zero: i64) -> i32;
+    fn WinHttpQueryHeaders(rq: i64, what: u32, name: i64, out: i64, n: i64, index: i64) -> i32;
+    fn WinHttpReadData(rq: i64, out: i64, n: u32, got: i64) -> i32;
+    fn WinHttpCloseHandle(h: i64) -> i32;
+}
+extern "kernel32.dll" {
+    fn GetLastError() -> u32;
+}
+extern "/usr/lib/libcurl.4.dylib", "libcurl.so.4", "libcurl-gnutls.so.4" {
+    fn curl_easy_init() -> i64;
+    fn curl_easy_setopt(h: i64, option: i32, ...) -> i32;
+    fn curl_easy_perform(h: i64) -> i32;
+    fn curl_easy_cleanup(h: i64);
+    fn curl_slist_append(l: i64, line: i64) -> i64;
+    fn curl_slist_free_all(l: i64);
+}
+
+// ------------------------------------------------------------ failures ---
+
+fn ht_fail(e: i64) -> i64 {
+    switch e {
+        case 1: { fail "HTTP is not available here" hint "Linux needs libcurl (Debian, Ubuntu: apt install libcurl4); the web target and phone apps cannot make requests from Kron yet"; }
+        case 2: { fail "the server's name was not found" hint "check the address, and that the computer is on the network"; }
+        case 3: { fail "could not connect to the server" hint "nothing answers at that address and port, or a firewall is in the way"; }
+        case 4: { fail "no secure connection: the server's certificate is not valid, or its TLS is too old" hint "a certificate may be expired, for another name, or signed by nobody this system trusts; check the computer's date too"; }
+        case 5: { fail "the server took too long" hint "http_set_timeout(ms) waits longer"; }
+        case 6: { fail "the body is larger than allowed" hint "http_set_max_body(bytes), or http_download for a large file"; }
+        case 7: { fail "the downloaded file could not be written" hint "check the path, and the room left on the disk"; }
+        case 9: { fail "the address or the headers are too long" hint "8000 characters each at most"; }
+        case 10: { fail "a header or method is not well formed" hint "one header a line, Name: value; no other control characters"; }
+    }
+    fail "the connection broke before the answer was complete" hint "try again; the server closed it or the network failed";
+}
+
+fn ht_bad_url() -> i64 {
+    fail "not an http or https address" hint "https://host/path, with no spaces in the host and no user:password@";
+}
+
+// ------------------------------------------------------------ settings ---
+
+fn http_set_timeout(ms: i64) -> i64 {
+    if ms < 1 || ms > 2000000000 {
+        fail "a timeout has to be 1 to 2000000000 milliseconds" hint "http_set_timeout(30000) is what it starts with";
+    }
+    ht_timeout = ms;
+    return ms;
+}
+
+fn http_set_max_body(bytes: i64) -> i64 {
+    if bytes < 1 {
+        fail "the largest body has to be 1 byte or more" hint "http_set_max_body(1073741824) is what it starts with";
+    }
+    ht_max_body = bytes;
+    return bytes;
+}
+
+// ----------------------------------------------------------- addresses ---
+
+fn ht_hex(t: i64, c: i64) -> i64 {
+    var hi: i64 = c >> 4;
+    var lo: i64 = c & 15;
+    text_add_char(t, 37);
+    if hi < 10 { text_add_char(t, 48 + hi); } else { text_add_char(t, 55 + hi); }
+    if lo < 10 { text_add_char(t, 48 + lo); } else { text_add_char(t, 55 + lo); }
+    return 0;
+}
+
+fn http_encode(x: i64) -> text {
+    var t: text = text_new();
+    var n: i64 = text_len(x);
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(x, i);
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126 {
+            text_add_char(t, c);
+        } else {
+            ht_hex(t, c);
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+// where the host starts: 7 or 8, 0 when url is no http or https address
+fn ht_host_at(url: i64) -> i64 {
+    var head: text = text_lower(text_part(url, 0, ht_min(8, text_len(url))));
+    if text_starts(head, "https://") { return 8; }
+    if text_starts(head, "http://") { return 7; }
+    return 0;
+}
+
+fn ht_min(a: i64, b: i64) -> i64 {
+    if a < b { return a; }
+    return b;
+}
+
+// where the host and port end: the first / ? or #, or the end
+fn ht_host_end(url: i64) -> i64 {
+    var i: i64 = ht_host_at(url);
+    var n: i64 = text_len(url);
+    while i < n {
+        var c: i64 = text_at(url, i);
+        if c == 47 || c == 63 || c == 35 { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+// the address ready to send: the fragment gone, spaces and bytes past ASCII
+// written %XX; "" when it is no address
+fn ht_clean(url: i64) -> text {
+    var t: text = text_new();
+    var at: i64 = ht_host_at(url);
+    if at == 0 { return t; }
+    var e: i64 = ht_host_end(url);
+    if e == at { return t; }
+    var n: i64 = text_len(url);
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(url, i);
+        if i < e {
+            if c <= 32 || c >= 127 || c == 64 || c == 92 {
+                text_clear(t);
+                return t;
+            }
+            text_add_char(t, c);
+        } else if c == 35 {
+            i = n;
+        } else if c < 32 || c == 127 {
+            text_clear(t);
+            return t;
+        } else if c == 32 || c > 127 {
+            ht_hex(t, c);
+        } else {
+            text_add_char(t, c);
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+// scheme, host and port, in lower case
+fn ht_origin(url: i64) -> text {
+    return text_lower(text_part(url, 0, ht_host_end(url)));
+}
+
+// where a Location header leads from url
+fn ht_resolve(url: i64, to: i64) -> text {
+    if ht_host_at(to) != 0 {
+        return text(to);
+    }
+    var t: text = text_new();
+    if text_starts(to, "//") {
+        text_add(t, text_part(url, 0, ht_host_at(url) - 2));
+        text_add(t, to);
+        return t;
+    }
+    var e: i64 = ht_host_end(url);
+    var cut: i64 = e;
+    if text_starts(to, "/") == 0 {
+        // from the folder of url's path; "?x" keeps the whole path
+        var n: i64 = text_len(url);
+        var q: i64 = e;
+        while q < n && text_at(url, q) != 63 {
+            q = q + 1;
+        }
+        cut = q;
+        if text_starts(to, "?") == 0 {
+            while cut > e && text_at(url, cut - 1) != 47 {
+                cut = cut - 1;
+            }
+        }
+    }
+    text_add(t, text_part(url, 0, cut));
+    if cut == e && text_starts(to, "/") == 0 {
+        text_add(t, "/");
+    }
+    text_add(t, to);
+    return t;
+}
+
+// ------------------------------------------------------------- headers ---
+
+// the value of the header name in lines, "" when it is not there
+fn ht_find(lines: i64, name: i64) -> text {
+    var want: text = text_lower(name);
+    var l: i64 = text_lines(lines);
+    var found: text = text_new();
+    var i: i64 = 0;
+    var n: i64 = list_len(l);
+    while i < n {
+        var line: i64 = list_get(l, i);
+        var c: i64 = text_find(line, ":");
+        if c > 0 {
+            var key: text = text_lower(text_trim(text_part(line, 0, c)));
+            if text_same(key, want) {
+                text_add(found, text_trim(text_part(line, c + 1, text_len(line) - c - 1)));
+                i = n;
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return found;
+}
+
+// the caller's headers checked and tidied, one a line; other 1 leaves out
+// what is meant for the first host only. ok[0] 0 when one is malformed.
+fn ht_tidy(headers: i64, other: i64, ok: ptr<i64>) -> text {
+    var t: text = text_new();
+    var good: i64 = 1;
+    var l: i64 = text_lines(headers);
+    var n: i64 = list_len(l);
+    var i: i64 = 0;
+    while i < n {
+        var line: text = text_trim(list_get(l, i));
+        var m: i64 = text_len(line);
+        if m > 0 {
+            var c: i64 = text_find(line, ":");
+            if c < 1 { good = 0; }
+            var k: i64 = 0;
+            while k < m {
+                var b: i64 = text_at(line, k);
+                if (b < 32 && b != 9) || b == 127 || (k < c && b == 32) { good = 0; }
+                k = k + 1;
+            }
+            var skip: i64 = 0;
+            if other && c > 0 {
+                var key: text = text_lower(text_part(line, 0, c));
+                if text_same(key, "authorization") || text_same(key, "cookie") || text_same(key, "proxy-authorization") {
+                    skip = 1;
+                }
+            }
+            if skip == 0 {
+                text_add(t, line);
+                text_add(t, "\n");
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    raw { poke(ok, good); }
+    return t;
+}
+
+// a method: capital letters only
+fn ht_method_ok(m: i64) -> i64 {
+    var n: i64 = text_len(m);
+    if n < 1 || n > 20 { return 0; }
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(m, i);
+        if c < 65 || c > 90 { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// n bytes of the body arrived at p; 0 when the request has to stop
+fn ht_take(st: i64, p: i64, n: i64) -> i64 {
+    var head: i64 = 0;
+    var body: i64 = 0;
+    var f: i64 = 0;
+    var total: i64 = 0;
+    var status: i64 = 0;
+    raw {
+        body = peek(st + HS_BODY * 8);
+        f = peek(st + HS_FILE * 8);
+        total = peek(st + HS_BYTES * 8) + n;
+        status = peek(st + HS_STATUS * 8);
+        poke(st + HS_BYTES * 8, total);
+    }
+    var err: i64 = 0;
+    if f == 0 && total > ht_max_body {
+        err = HE_BIG;
+    } else if f == 0 || (status >= 200 && status < 300) {
+        // to the file only what was asked for, not an error page
+        var piece: i64 = 0;
+        raw { piece = text_from_bytes(p, n); }
+        if f == 0 {
+            text_add(body, piece);
+        } else if file_write(f, piece) == 0 {
+            err = HE_FILE;
+        }
+        text_free(piece);
+    }
+    if err != 0 {
+        raw { poke(st + HS_ERR * 8, err); }
+        return 0;
+    }
+    return 1;
+}
+
+// ------------------------------------------------------------- libcurl ---
+
+fn export kron_http_body(p: i64, size: i64, n: i64, st: i64) -> i64 {
+    if ht_take(st, p, size * n) == 0 {
+        return 0;
+    }
+    return size * n;
+}
+
+fn export kron_http_head(p: i64, size: i64, n: i64, st: i64) -> i64 {
+    var line: text = "";
+    var head: i64 = 0;
+    raw {
+        line = text_from_bytes(p, size * n);
+        head = peek(st + HS_HEAD * 8);
+    }
+    if text_starts(line, "HTTP/") {
+        // a new answer: what came before was a proxy's, or 100 Continue
+        text_clear(head);
+        var sp: i64 = text_find(line, " ");
+        var code: i64 = 0;
+        if sp > 0 && text_len(line) >= sp + 4 {
+            code = text_to_int_or(text_part(line, sp + 1, 3), 0);
+        }
+        raw { poke(st + HS_STATUS * 8, code); }
+    } else {
+        var clean: text = text_trim(line);
+        if text_len(clean) > 0 {
+            text_add(head, clean);
+            text_add(head, "\n");
+        }
+    }
+    return size * n;
+}
+
+fn ht_curl_err(code: i64) -> i64 {
+    switch code {
+        case 5: { return HE_NAME; }
+        case 6: { return HE_NAME; }
+        case 7: { return HE_CONNECT; }
+        case 28: { return HE_TIME; }
+        case 35: { return HE_CERT; }
+        case 51: { return HE_CERT; }
+        case 60: { return HE_CERT; }
+        case 77: { return HE_CERT; }
+    }
+    return HE_BROKEN;
+}
+
+fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
+    var h: i64 = 0;
+    // the first call starts libcurl, which older ones do not do for two
+    // threads at once
+    lock_take(28);
+    raw { h = curl_easy_init(); }
+    lock_give(28);
+    if failed() || h == 0 {
+        return HE_LIB;
+    }
+    var secs: i64 = (ht_timeout + 999) / 1000;
+    var lines: i64 = 0;
+    var r: i64 = 0;
+    var i: i64 = 0;
+    var l: i64 = text_lines(headers);
+    var typ: text = ht_find(headers, "content-type");
+    raw {
+        while i < list_len(l) {
+            if text_len(list_get(l, i)) > 0 {
+                lines = curl_slist_append(lines, text_cstr(list_get(l, i)));
+            }
+            i = i + 1;
+        }
+        lines = curl_slist_append(lines, "Expect:");
+        if text_len(typ) == 0 {
+            lines = curl_slist_append(lines, "Content-Type:");
+        }
+        curl_easy_setopt(h, 10002, text_cstr(url));              // URL
+        curl_easy_setopt(h, 181, 3);                             // PROTOCOLS: http, https
+        curl_easy_setopt(h, 32, 6);                              // SSLVERSION: TLS 1.2 on
+        curl_easy_setopt(h, 99, 1);                              // NOSIGNAL: threads
+        curl_easy_setopt(h, 156, ht_timeout);                    // CONNECTTIMEOUT_MS
+        curl_easy_setopt(h, 19, 1);                              // LOW_SPEED_LIMIT
+        curl_easy_setopt(h, 20, secs);                           // LOW_SPEED_TIME
+        curl_easy_setopt(h, 10018, "Kron");                      // USERAGENT
+        curl_easy_setopt(h, 10023, lines);                       // HTTPHEADER
+        curl_easy_setopt(h, 20011, c_fn(kron_http_body));        // WRITEFUNCTION
+        curl_easy_setopt(h, 10001, st);
+        curl_easy_setopt(h, 20079, c_fn(kron_http_head));        // HEADERFUNCTION
+        curl_easy_setopt(h, 10029, st);
+        if text_same(method, "HEAD") {
+            curl_easy_setopt(h, 44, 1);                          // NOBODY
+        } else {
+            if text_len(body) > 0 || text_same(method, "POST") || text_same(method, "PUT") {
+                curl_easy_setopt(h, 30120, text_len(body));      // POSTFIELDSIZE_LARGE
+                curl_easy_setopt(h, 10015, text_cstr(body));     // POSTFIELDS
+            }
+            curl_easy_setopt(h, 10036, text_cstr(method));       // CUSTOMREQUEST
+        }
+        r = curl_easy_perform(h);
+        curl_easy_cleanup(h);
+        curl_slist_free_all(lines);
+    }
+    list_free_texts(l);
+    if r != 0 {
+        return ht_curl_err(r);
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------- WinHTTP ---
+
+// x in UTF-16 at buf, which holds cap units; 0 when it does not fit. (Its
+// raw block hides from the compiler that x is only read: a text local
+// given to it is not freed by itself, so the ones below are, by hand.)
+fn ht_wide(x: i64, buf: i64, cap: i64) -> i64 {
+    var p: i64 = 0;
+    raw { p = text_view(x); }
+    if hp_to_utf16(p, text_len(x), buf, cap) < 0 {
+        return 0;
+    }
+    return 1;
+}
+
+fn ht_win_err() -> i64 {
+    var e: i64 = 0;
+    raw { e = GetLastError(); }
+    switch e {
+        case 12002: { return HE_TIME; }
+        case 10060: { return HE_TIME; }
+        case 12007: { return HE_NAME; }
+        case 12029: { return HE_CONNECT; }
+        case 12037: { return HE_CERT; }
+        case 12038: { return HE_CERT; }
+        case 12044: { return HE_CERT; }
+        case 12045: { return HE_CERT; }
+        case 12055: { return HE_CERT; }
+        case 12057: { return HE_CERT; }
+        case 12157: { return HE_CERT; }
+        case 12169: { return HE_CERT; }
+        case 12170: { return HE_CERT; }
+        case 12175: { return HE_CERT; }
+        case 12179: { return HE_CERT; }
+    }
+    return HE_BROKEN;
+}
+
+// The session: one for the whole program, never closed, so that requests
+// to the same server share its connections. 0 when there is no WinHTTP.
+shared var ht_session: i64;
+
+fn ht_win_open() -> i64 {
+    var wa: [i64; 16];
+    var opt: [i64; 1];
+    lock_take(28);
+    if ht_session == 0 {
+        var s: i64 = 0;
+        raw {
+            GetLastError();                  // found now, so that finding it
+                                             // later does not change the error
+            ht_wide("Kron", &wa[0], 64);
+            // the system's proxy settings; before Windows 8.1, WinHTTP's own
+            s = WinHttpOpen(&wa[0], 4, 0, 0, 0);
+            if s == 0 {
+                s = WinHttpOpen(&wa[0], 0, 0, 0, 0);
+            }
+            if s != 0 {
+                opt[0] = 10240;              // TLS 1.2 and 1.3
+                if WinHttpSetOption(s, 84, &opt[0], 4) == 0 {
+                    opt[0] = 2048;           // a Windows without 1.3
+                    WinHttpSetOption(s, 84, &opt[0], 4);
+                }
+            }
+        }
+        ht_session = s;
+    }
+    lock_give(28);
+    return ht_session;
+}
+
+fn ht_win(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
+    var s: i64 = ht_win_open();
+    if failed() || s == 0 {
+        return HE_LIB;
+    }
+    var at: i64 = ht_host_at(url);
+    var end: i64 = ht_host_end(url);
+    var secure: i64 = at == 8;
+    var port: i64 = 80;
+    if secure { port = 443; }
+    // host:port, the host perhaps [an IPv6 address]
+    var host: i64 = text_part(url, at, end - at);
+    var k: i64 = text_len(host) - 1;
+    while k >= 0 && text_at(host, k) >= 48 && text_at(host, k) <= 57 {
+        k = k - 1;
+    }
+    if k > 0 && text_at(host, k) == 58 {
+        port = text_to_int_or(text_part(host, k + 1, text_len(host) - k - 1), port);
+        text_free(host);
+        host = text_part(url, at, k);
+    }
+    var err: i64 = 0;
+    var w: [i64; 2048];
+    if port < 1 || port > 65535 { err = HE_CONNECT; }
+    if ht_wide(host, &w[0], 8192) == 0 { err = HE_LONG; }
+    text_free(host);
+    if err != 0 { return err; }
+    var c: i64 = 0;
+    var q: i64 = 0;
+    var wm: [i64; 8];
+    raw {
+        c = WinHttpConnect(s, &w[0], port, 0);
+    }
+    if c == 0 { return ht_win_err(); }
+    var path: i64 = text_new();
+    if end == text_len(url) || text_at(url, end) != 47 { text_add(path, "/"); }
+    text_add(path, text_part(url, end, text_len(url) - end));
+    if ht_wide(path, &w[0], 8192) == 0 { err = HE_LONG; }
+    text_free(path);
+    ht_wide(method, &wm[0], 32);
+    if err == 0 {
+        var flags: i64 = 64;                 // the path goes as it is
+        if secure { flags = flags | 0x800000; }
+        raw { q = WinHttpOpenRequest(c, &wm[0], &w[0], 0, 0, 0, flags); }
+        if q == 0 { err = ht_win_err(); }
+    }
+    if err == 0 {
+        err = ht_win_send(q, method, headers, body, st);
+    }
+    raw {
+        if q != 0 { WinHttpCloseHandle(q); }
+        WinHttpCloseHandle(c);
+    }
+    return err;
+}
+
+fn ht_win_send(q: i64, method: i64, headers: i64, body: i64, st: i64) -> i64 {
+    var w: [i64; 2048];
+    var opt: [i64; 1];
+    var ok: i64 = 0;
+    var bn: i64 = text_len(body);
+    var bp: i64 = 0;
+    if bn > 4294967295 { return HE_BIG; }
+    var lines: i64 = text_replace(headers, "\n", "\r\n");
+    var fits: i64 = ht_wide(lines, &w[0], 8192);
+    text_free(lines);
+    if fits == 0 { return HE_LONG; }
+    raw {
+        WinHttpSetTimeouts(q, ht_timeout, ht_timeout, ht_timeout, ht_timeout);
+        opt[0] = ht_timeout;                 // for the first line of an answer
+        WinHttpSetOption(q, 7, &opt[0], 4);
+        opt[0] = 3;                          // no cookies kept, and no
+        WinHttpSetOption(q, 63, &opt[0], 4); // redirects: http_request's
+        if bn > 0 { bp = text_cstr(body); }
+        if text_len(headers) > 0 {
+            ok = WinHttpSendRequest(q, &w[0], 0xFFFFFFFF, bp, bn, bn, 0);
+        } else {
+            ok = WinHttpSendRequest(q, 0, 0, bp, bn, bn, 0);
+        }
+        if ok != 0 { ok = WinHttpReceiveResponse(q, 0); }
+    }
+    if ok == 0 { return ht_win_err(); }
+    // the status as a number, then every header
+    var num: [i64; 1];
+    var size: [i64; 1];
+    size[0] = 4;
+    raw {
+        ok = WinHttpQueryHeaders(q, 0x20000013, 0, &num[0], &size[0], 0);
+        if ok == 0 { return HE_BROKEN; }
+        poke(st + HS_STATUS * 8, num[0] & 0xFFFFFFFF);
+    }
+    ht_win_heads(q, st);
+    var buf: [u8; 16384];
+    var got: [i64; 1];
+    var n: i64 = 1;
+    while n > 0 {
+        got[0] = 0;
+        raw { ok = WinHttpReadData(q, &buf[0], 16384, &got[0]); }
+        if ok == 0 { return ht_win_err(); }
+        n = got[0] & 0xFFFFFFFF;
+        if n > 0 {
+            raw { ok = ht_take(st, &buf[0], n); }
+            if ok == 0 { return HE_BROKEN; }
+        }
+    }
+    // a connection closed early reads as the end of the body: the length
+    // the server announced tells it apart
+    var head: i64 = 0;
+    var total: i64 = 0;
+    raw {
+        head = peek(st + HS_HEAD * 8);
+        total = peek(st + HS_BYTES * 8);
+    }
+    if text_same(method, "HEAD") == 0 && num[0] != 204 && num[0] != 304 {
+        if text_to_int_or(ht_find(head, "content-length"), total) != total {
+            return HE_BROKEN;
+        }
+    }
+    return 0;
+}
+
+// WINHTTP_QUERY_RAW_HEADERS_CRLF: the status line, then a header a line
+fn ht_win_heads(q: i64, st: i64) -> i64 {
+    var wide: [i64; 8192];
+    var utf: [i64; 12288];
+    var size: [i64; 1];
+    var n: i64 = -1;
+    size[0] = 65534;
+    raw {
+        if WinHttpQueryHeaders(q, 22, 0, &wide[0], &size[0], 0) != 0 {
+            n = hp_from_utf16(&wide[0], &utf[0], 98304);
+        }
+    }
+    if n <= 0 { return 0; }
+    var all: i64 = 0;
+    var head: i64 = 0;
+    raw {
+        all = text_from_bytes(&utf[0], n);
+        head = peek(st + HS_HEAD * 8);
+    }
+    var l: i64 = text_lines(all);
+    text_free(all);
+    var i: i64 = 1;
+    while i < list_len(l) {
+        var line: text = text_trim(list_get(l, i));
+        if text_len(line) > 0 {
+            text_add(head, line);
+            text_add(head, "\n");
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return 1;
+}
+
+// ------------------------------------------------------------- asking ---
+
+// one request, redirects followed; f a file for the body, 0 for a text.
+// The response, or 0 with e[0] saying why (-1: not an address).
+fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: ptr<i64>) -> i64 {
+    var st: [i64; 8];
+    var good: [i64; 1];
+    var why: i64 = 0;
+    // held as numbers and freed by hand: the system reads them by address
+    var now: i64 = ht_clean(url);
+    var verb: i64 = text(method);
+    var send: i64 = 0;
+    var sent: i64 = body;                    // the caller's, only read
+    var other: i64 = 0;
+    var hops: i64 = 0;
+    raw { poke(e, 0); }
+    if text_len(now) == 0 {
+        text_free(now);
+        text_free(verb);
+        raw { poke(e, -1); }
+        return 0;
+    }
+    if ht_method_ok(method) == 0 { why = HE_HEAD; }
+    var head: i64 = text_new();
+    var page: i64 = text_new();
+    var more: i64 = 1;
+    while more && why == 0 {
+        more = 0;
+        raw { send = ht_tidy(headers, other, &good[0]); }
+        if good[0] == 0 {
+            st[HS_STATUS] = 0;
+            why = HE_HEAD;
+        } else {
+            text_clear(head);
+            text_clear(page);
+            st[HS_HEAD] = head;
+            st[HS_BODY] = page;
+            st[HS_FILE] = f;
+            st[HS_BYTES] = 0;
+            st[HS_STATUS] = 0;
+            st[HS_ERR] = 0;
+            raw {
+                if target_os() == 1 {
+                    why = ht_win(verb, now, send, sent, &st[0]);
+                } else {
+                    why = ht_curl(verb, now, send, sent, &st[0]);
+                }
+            }
+            if st[HS_ERR] != 0 { why = st[HS_ERR]; }
+        }
+        text_free(send);
+        var code: i64 = st[HS_STATUS];
+        if why == 0 && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            var to: text = ht_find(head, "location");
+            if text_len(to) > 0 {
+                var next: text = ht_clean(ht_resolve(now, to));
+                hops = hops + 1;
+                if text_len(next) == 0 || hops > 10 {
+                    why = 11;
+                } else if ht_host_at(now) == 8 && ht_host_at(next) == 7 {
+                    why = 12;
+                } else {
+                    if text_same(ht_origin(now), ht_origin(next)) == 0 { other = 1; }
+                    // as browsers do: what was posted is not posted again,
+                    // unless 307 or 308 ask for it
+                    if code == 303 || (code < 303 && text_same(verb, "POST")) {
+                        if text_same(verb, "HEAD") == 0 {
+                            text_clear(verb);
+                            text_add(verb, "GET");
+                        }
+                        sent = "";
+                    }
+                    text_clear(now);
+                    text_add(now, next);
+                    more = 1;
+                }
+            }
+        }
+    }
+    text_free(verb);
+    if why != 0 {
+        text_free(now);
+        text_free(head);
+        text_free(page);
+        raw { poke(e, why); }
+        return 0;
+    }
+    var r: i64 = list_new();
+    list_add(r, st[HS_STATUS]);
+    list_add(r, head);
+    list_add(r, page);
+    list_add(r, now);
+    return r;
+}
+
+fn ht_raise(why: i64) -> i64 {
+    if why == -1 { return ht_bad_url(); }
+    if why == 11 { fail "the server redirects without end" hint "more than ten redirects, or one to something that is not http"; }
+    if why == 12 { fail "a redirect from https to http was refused" hint "ask for the http address yourself if it is really meant"; }
+    return ht_fail(why);
+}
+
+fn http_request(method: i64, url: i64, headers: i64, body: i64) -> i64 {
+    var why: [i64; 1];
+    var r: i64 = 0;
+    raw { r = ht_run(method, url, headers, body, 0, &why[0]); }
+    if r == 0 {
+        return ht_raise(why[0]);
+    }
+    return r;
+}
+
+fn http_get(url: i64) -> i64 {
+    return http_request("GET", url, "", "");
+}
+
+fn http_post(url: i64, content_type: i64, body: i64) -> i64 {
+    var h: text = text("Content-Type: ");
+    text_add(h, content_type);
+    return http_request("POST", url, h, body);
+}
+
+fn http_download(url: i64, path: i64) -> i64 {
+    // written beside it and renamed when whole: a download that breaks
+    // leaves no half file, nor takes the old one away
+    var part: text = text(path);
+    text_add(part, ".part");
+    var f: i64 = file_open(part, "w");
+    if f == 0 {
+        return 0;                            // file_open's failure stands
+    }
+    var why: [i64; 1];
+    var r: i64 = 0;
+    raw { r = ht_run("GET", url, "", "", f, &why[0]); }
+    file_close(f);
+    if r == 0 {
+        file_delete(part);
+        return ht_raise(why[0]);
+    }
+    var code: i64 = http_status(r);
+    http_free(r);
+    if code >= 200 && code < 300 {
+        if file_rename(part, path) == 0 {
+            return 0;
+        }
+    } else {
+        file_delete(part);
+    }
+    return code;
+}
+
+// ------------------------------------------------------- the response ---
+
+fn http_status(r: i64) -> i64 {
+    return list_get(r, HT_STATUS);
+}
+
+fn http_ok(r: i64) -> i64 {
+    var s: i64 = list_get(r, HT_STATUS);
+    return s >= 200 && s < 300;
+}
+
+fn http_body(r: i64) -> text {
+    return list_get(r, HT_BODY);
+}
+
+fn http_headers(r: i64) -> text {
+    return list_get(r, HT_HEAD);
+}
+
+fn http_header(r: i64, name: i64) -> text {
+    return ht_find(list_get(r, HT_HEAD), name);
+}
+
+fn http_url(r: i64) -> text {
+    return list_get(r, HT_URL);
+}
+
+fn http_free(r: i64) -> i64 {
+    if r == 0 { return 0; }
+    text_free(list_get(r, HT_HEAD));
+    text_free(list_get(r, HT_BODY));
+    text_free(list_get(r, HT_URL));
+    list_free(r);
+    return 1;
+}

@@ -251,7 +251,7 @@ used. Read that comment for the module the task needs, not the whole file.
 | files, time, the system | `std_file.kr` `std_time.kr` `std_os.kr` |
 | threads | `std_task.kr` `std_chan.kr` |
 | memory | `std_arena.kr` (checked slices: `slice<i64>`, `slice<f64>`, `slice<f32>` with `arena_slice_f32`; an arena up to 32 GB) |
-| network | `std_net.kr` (TCP, UDP) |
+| network | `std_net.kr` (TCP, UDP); HTTP and HTTPS requests: `std_http.kr` (`http_get(url)` gives a response: `http_status(r)`, `http_body(r)`, `http_free(r)`; `http_post`, `http_request`, `http_download`) |
 | pictures | `std_image.kr` (PNG, JPEG, BMP) |
 | a window, keys, mouse, touches | `std_window.kr`; controls: `std_ui.kr` |
 | 3D, shaders, compute | `std_gpu.kr` `std_shader.kr` (KSL); G-buffers, hdr, indirect draws: MANUAL_EN.md, "What a renderer is built from"; training on the card (`compute(16, 16)`, `workgroup var`, `barrier()`, `item`, `gpu_buffer`, `gpu_batch_begin`, `gpu_dispatch`, `gpu_open_compute`): MANUAL_EN.md, "Training on the card" |

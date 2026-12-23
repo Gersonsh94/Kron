@@ -2394,3 +2394,28 @@ functions; text_to_int("") still failing).
   `test_textfree` has a function taking an array that makes a text local
   each call (a global array and a local one passed), one that returns a
   new text, and one that a new text is lent to, 1500 rounds each.
+
+# HTTPS (23-12-2026)
+
+- **The system's TLS, not one of ours.** std_http asks through WinHTTP on
+  Windows and libcurl on macOS (`/usr/lib/libcurl.4.dylib`) and Linux
+  (`libcurl.so.4`), found with `extern` when first called. A TLS written in
+  Kron would need its own list of authorities and its own security fixes;
+  the system's is updated with it. Nothing is linked in, and a program that
+  does not use std_http does not need them.
+- **No switch to accept a bad certificate.** One would end up in programs
+  that ship.
+- **Redirects are followed in Kron**, the same on both systems: ten at
+  most, never from https to http, Authorization and Cookie left behind when
+  the host changes, a POST becoming a GET at 301, 302 and 303.
+- **404 is an answer.** Only having no answer is a failure.
+- **WinHTTP: one session for the program**, never closed, so requests to a
+  server share connections. It reports a body cut short as its end, so the
+  length announced is compared with what arrived. curl: a handle a request.
+- **A client only.** A server goes behind a proxy that does TLS.
+
+Tests: `test_http` (a server in the same program, plain HTTP: the whole of
+std_http but the encryption); `tests/net/https_live.kr` by hand, with the
+internet. Tried on Linux and Windows (wine) with local TLS servers: a good
+certificate, an expired one, one for another name, one self-signed, TLS
+1.1, an answer cut short, one too slow, 200 requests from 8 threads.

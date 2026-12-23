@@ -1,0 +1,49 @@
+kron_program
+kron_domain https_live;
+kron_imports
+acquire_domain "std_http.kr";
+kron_definitions
+
+// =========================================================================
+// HTTPS against real servers: needs the internet, so RUNTESTS does not run
+// it. From the repository's folder:
+//
+//     kronc.exe tests/net/https_live.kr -o https_live.exe
+//     https_live.exe
+//
+// Two pages have to arrive, and three servers with a bad certificate have
+// to be refused, each saying that the certificate is not valid (a name not
+// found, or a proxy in the way, is not that). The exit code is the number
+// of checks that failed.
+// =========================================================================
+
+var failures: i64;
+
+fn check(url: i64, want: i64) -> i64 {
+    var r: i64 = http_get(url);
+    var got: i64 = 0;
+    if r != 0 { got = http_ok(r); }
+    if got == want {
+        text_print("  ok    ");
+    } else {
+        text_print("  FAIL  ");
+        failures = failures + 1;
+    }
+    say(url);
+    if r == 0 {
+        print_fail();
+        if failed() { got = 0; }
+    } else {
+        http_free(r);
+    }
+    return got;
+}
+
+fn main() -> i64 {
+    check("https://pypi.org/simple/six/", 1);
+    check("https://example.com/", 1);
+    check("https://expired.badssl.com/", 0);
+    check("https://wrong.host.badssl.com/", 0);
+    check("https://self-signed.badssl.com/", 0);
+    return failures;
+}

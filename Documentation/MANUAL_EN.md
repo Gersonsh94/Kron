@@ -783,6 +783,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_arena.kr` | arenas and slices |
 | `std_chan.kr` | channels between threads |
 | `std_net.kr` | TCP: `net_listen` `net_accept` `net_connect` `net_send` `net_recv` `net_close`; UDP: `net_udp_open` `net_udp_open_shared` (a port other sockets use too) `net_udp_send` `net_udp_recv` `net_udp_try_recv` (never waits: -1 when nothing is there) `net_udp_broadcast`; `net_wait`, `net_nonblocking`; on Windows and Linux |
+| `std_http.kr` | HTTP and HTTPS requests: `http_get` `http_post` `http_request` `http_download` `http_status` `http_ok` `http_body` `http_header` `http_headers` `http_url` `http_free` `http_encode` `http_set_timeout` `http_set_max_body`; below |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
 | `std_stats.kr` | mean, variance, median, percentiles, correlation, linear regression |
 | `std_vec3.kr` | 3D vectors, rotations, projection |
@@ -796,6 +797,35 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_gpu.kr` `std_shader.kr` `std_math3d.kr` `std_audio.kr` `std_gamepad.kr` | the graphics card, sound and controllers (section 19) |
 | `std_json.kr` | reading JSON |
 | `std_debug.kr` | the debugger's side, added by `--debug` (section 20) |
+
+### HTTPS
+
+```
+acquire_domain "std_http.kr";
+
+var r: i64 = http_get("https://example.com/data.json");
+if failed() {
+    say("no answer");                    // or print_fail() before failed()
+} else {
+    print(http_status(r));               // 200, 404, ...
+    say(http_body(r));
+    http_free(r);
+}
+```
+
+`http_post(url, "application/json", body)` posts; `http_request(method, url,
+headers, body)` is any request, headers one a line (`"Authorization: Bearer
+x"`); `http_download(url, path)` writes a large file as it arrives. An answer
+that says no (404, 500) is an answer, not a failure: a failure is no answer,
+and says why (the name not found, nobody there, a certificate that is not
+valid, too slow, cut short).
+
+The system encrypts and checks certificates: WinHTTP on Windows, libcurl on
+macOS and Linux (there `libcurl.so.4` has to be installed). A bad certificate
+is always refused. Each call waits, so a program with a window asks from a
+thread. It is a client: a server written with `std_net` speaks plain HTTP, and
+goes behind one that does TLS (Caddy, nginx) to be reached by https. Not on
+the web target nor phones.
 
 ---
 

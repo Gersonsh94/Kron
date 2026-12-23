@@ -1,0 +1,147 @@
+kron_program
+kron_domain test_http;
+kron_imports
+acquire_domain "std_http.kr";
+acquire_domain "std_net.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: HTTP requests (std_http)
+//
+// A small server on a thread, over 127.0.0.1 only, and the client asking
+// it: a page, a header, a post, a redirect, one to another host (which
+// does not take Authorization along), an endless one, a 404, a download, a
+// body past the limit, and what fails before anything is sent. The
+// encryption is the system's and needs a real server:
+// tests/net/https_live.kr asks for that.
+//
+// Expected output: tests/expected/test_http.txt
+// =========================================================================
+
+shared var listener: i64;
+
+fn reply(c: i64, status: i64, headers: i64, body: i64) -> i64 {
+    var t: text = text("HTTP/1.1 ");
+    text_add(t, status);
+    text_add(t, "\r\nConnection: close\r\nContent-Length: ");
+    text_add_int(t, text_len(body));
+    text_add(t, "\r\n");
+    text_add(t, headers);
+    text_add(t, "\r\n");
+    text_add(t, body);
+    raw { net_send(c, text_cstr(t), text_len(t)); }
+    return 0;
+}
+
+// the whole request: its headers, then Content-Length bytes
+fn ask_of(c: i64) -> text {
+    var buf: [u8; 4096];
+    var t: text = text_new();
+    var need: i64 = -1;
+    var n: i64 = 1;
+    while n > 0 && (need < 0 || text_len(t) < need) {
+        raw {
+            n = net_recv(c, &buf[0], 4096);
+            if n > 0 { text_add(t, text_from_bytes(&buf[0], n)); }
+        }
+        var e: i64 = text_find(t, "\r\n\r\n");
+        if need < 0 && e >= 0 {
+            need = e + 4 + text_to_int_or(ht_find(text_part(t, 0, e), "content-length"), 0);
+        }
+    }
+    return t;
+}
+
+fn server(port: i64) -> i64 {
+    var on: i64 = 1;
+    while on {
+        var c: i64 = net_accept(listener);
+        var q: text = ask_of(c);
+        var e: i64 = text_find(q, "\r\n\r\n");
+        var line: text = text_part(q, 0, text_find(q, "\r\n"));
+        var auth: text = ht_find(text_part(q, 0, e), "authorization");
+        if text_starts(line, "GET /page?q=a%20b%26c ") {
+            reply(c, "200 OK", "Content-Type: text/plain\r\nX-Two: a: b\r\n", "a page");
+        } else if text_starts(line, "POST /echo ") {
+            var b: text = ht_find(text_part(q, 0, e), "content-type");
+            text_add(b, "|");
+            text_add(b, text_part(q, e + 4, text_len(q) - e - 4));
+            reply(c, "201 Created", "", b);
+        } else if text_starts(line, "POST /form ") {
+            reply(c, "302 Found", "Location: dir/after?x=1\r\n", "moved");
+        } else if text_starts(line, "GET /dir/after?x=1 ") {
+            reply(c, "200 OK", "", "after " + auth);
+        } else if text_starts(line, "GET /away ") {
+            reply(c, "302 Found", "Location: http://localhost:47131/dir/after?x=1\r\n", "");
+        } else if text_starts(line, "GET /loop ") {
+            reply(c, "301 Moved", "Location: /loop\r\n", "");
+        } else if text_starts(line, "GET /big ") {
+            reply(c, "200 OK", "", text_repeat("0123456789", 20000));
+        } else if text_starts(line, "DELETE /stop ") {
+            reply(c, "204 No Content", "", "");
+            on = 0;
+        } else {
+            reply(c, "404 Not Found", "", "nothing here");
+        }
+        net_close(c);
+    }
+    return port;
+}
+
+fn show(r: i64) -> i64 {
+    if r == 0 {
+        print_fail();
+        print(failed());
+        return 0;
+    }
+    print(http_status(r));
+    say(http_body(r));
+    http_free(r);
+    return 0;
+}
+
+fn main() -> i64 {
+    listener = net_listen_on(127, 0, 0, 1, 47131);
+    var h: i64 = thread_start(&server, 47131);
+    var at: text = "http://127.0.0.1:47131";
+
+    var r: i64 = http_get(at + "/page?q=" + http_encode("a b&c") + "#part");
+    print(http_ok(r));                             // 1
+    say(http_header(r, "CONTENT-type"));           // text/plain
+    say(http_header(r, "x-two"));                  // a: b
+    print(text_len(http_header(r, "none")));       // 0
+    show(r);                                       // 200, a page
+    show(http_post(at + "/echo", "application/json", "{\"a\": 1}"));
+    r = http_request("POST", at + "/form", "Authorization: Bearer k\nX-A: 1", "x");
+    say(http_url(r));                              // .../dir/after?x=1
+    show(r);                                       // 200, after Bearer k
+    show(http_request("GET", at + "/away", "Authorization: Bearer k", ""));
+    show(http_get(at + "/nowhere"));               // 404, nothing here
+
+    // failures say why
+    print(http_get(at + "/loop"));                 // 0
+    print(failed());                               // 1
+    http_set_max_body(100000);
+    print(http_get(at + "/big"));                  // 0: past the limit
+    print(failed());
+    print(http_download(at + "/big", "zz_http.bin"));      // 200: not held in memory
+    print(file_length("zz_http.bin"));             // 200000
+    print(http_download(at + "/nowhere", "zz_http2.bin")); // 404
+    print(file_exists("zz_http2.bin"));            // 0
+    print(file_exists("zz_http2.bin.part"));       // 0
+    file_delete("zz_http.bin");
+    print(http_get("ftp://127.0.0.1/"));           // 0
+    print(failed());
+    print(http_get("http://user:pw@127.0.0.1/"));  // 0
+    print(failed());
+    print(http_request("GET", at + "/page", "A: 1\nno colon", ""));
+    print(failed());
+    print(failed());                               // 0: nothing left behind
+
+    show(http_request("DELETE", at + "/stop", "", ""));    // 204
+    thread_wait(h);
+    net_close(listener);
+    print(http_get(at + "/page"));                 // 0: nobody answers now
+    print(failed());
+    return 0;
+}
