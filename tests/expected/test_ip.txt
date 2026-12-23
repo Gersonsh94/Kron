@@ -1,0 +1,36 @@
+10.0.0.7: 10.0.0.7 4
+2001:DB8:0:0:1:0:0:1: 2001:db8::1:0:0:1 6
+0:0:0:0:0:0:0:0: :: 6
+1:2:3:4:5:6:7::: 1:2:3:4:5:6:7:0 6
+::ffff:10.0.0.7: 10.0.0.7 6
+64:ff9b::1.2.3.4: 64:ff9b::102:304 6
+fe80::1%2: fe80::1%2 6
+010.0.0.7: no
+1.2.3: no
+1::2::3: no
+12345::: no
+1:2:3:4:5:6:7: no
+example.com: no
+::1
+1
+::1
+5 ::1
+::1
+127.0.0.1
+5 127.0.0.1
+127.0.0.1
+127.0.0.1
+fail: cannot connect
+hint: check the port, and that the server is listening
+  at net_connect_within (std_dns.kr:344)
+  called from net_connect_to (std_dns.kr:332)
+  called from main (test_ip.kr:119)
+fail: that is not an address
+hint: "10.0.0.7" or "2001:db8::1"; for a name, net_connect_to in std_dns.kr
+  at net_connect_ip (std_ip.kr:314)
+  called from main (test_ip.kr:121)
+fail: cannot listen on that address
+hint: it has to be one of this computer's, and the port free
+  at net_listen_ip (std_ip.kr:361)
+  called from main (test_ip.kr:123)
+done

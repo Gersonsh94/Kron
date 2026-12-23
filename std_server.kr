@@ -2,6 +2,7 @@ kron_program
 kron_domain std_server;
 kron_imports
 acquire_domain "std_net.kr";
+acquire_domain "std_ip.kr";
 acquire_domain "std_file.kr";
 acquire_domain "std_http_text.kr";
 kron_definitions
@@ -26,7 +27,8 @@ kron_definitions
 //
 // Running
 //   server_run(port, app)          answers with app until server_stop, on
-//                                  every interface; then returns 1
+//                                  every interface, IPv4 and IPv6; then
+//                                  returns 1
 //   server_run_local(port, app)    the same, for this computer only: what a
 //                                  proxy (Caddy, nginx) in front needs
 //   server_stop()                  from app or another thread: requests in
@@ -43,6 +45,8 @@ kron_definitions
 //   server_query(q, name)          a field after the ?
 //   server_form(q, name)           a field of a form that was posted
 //   server_header(q, name)  server_cookie(q, name)
+//   server_ip(q)                   who asks: "203.0.113.7", "2001:db8::1";
+//                                  behind a proxy, the proxy
 // The answer, one for each request; each returns 1
 //   server_text(q, status, x)  server_html(q, status, x)
 //   server_json(q, status, x)
@@ -94,6 +98,7 @@ const SC_H2: i64 = 4;                    // std_http2's block, 0 for HTTP/1.1
 
 shared var sv_app: fn(i64) -> i64;
 shared var sv_listener: i64;
+shared var sv_also: i64 = -1;             // and IPv6's, when it is apart
 shared var sv_port: i64;
 shared var sv_on: i64;
 shared var sv_n: i64 = 32;
@@ -140,16 +145,27 @@ fn server_max_body(bytes: i64) -> i64 {
 
 fn server_run(port: i64, app: fn(i64) -> i64) -> i64 {
     sv_app = app;
+    sv_also = -1;
     return sv_start(net_listen(port), port);
 }
 
 fn server_run_local(port: i64, app: fn(i64) -> i64) -> i64 {
     sv_app = app;
-    return sv_start(net_listen_on(127, 0, 0, 1, port), port);
+    // "localhost" is both: a browser may try either first
+    var also: i64 = net_listen_ip("::1", port);
+    if failed() { also = -1; }
+    sv_also = also;
+    var s: i64 = net_listen_on(127, 0, 0, 1, port);
+    if failed() {
+        if also != -1 { net_close(also); }
+        sv_also = -1;
+        s = -1;
+    }
+    return sv_start(s, port);
 }
 
 fn sv_start(listener: i64, port: i64) -> i64 {
-    if failed() {
+    if failed() || listener == -1 {
         fail "the server could not take the port" hint "another program may have it, or ports under 1024 need permission: try 8080";
     }
     var h: [i64; 256];
@@ -174,6 +190,7 @@ fn sv_start(listener: i64, port: i64) -> i64 {
     }
     if sv_sockets { sv_over(0); }
     net_close(listener);
+    if sv_also != -1 { net_close(sv_also); }
     return 1;
 }
 
@@ -181,6 +198,31 @@ fn server_stop() -> i64 {
     if sv_on == 0 { return 0; }
     sv_on = 0;
     return 1;
+}
+
+// the listening socket somebody has come to, -1 after ms
+fn sv_ready(ms: i64) -> i64 {
+    var f: [i64; 4];
+    if sv_also == -1 {
+        if net_sys_poll(sv_listener, ms) > 0 { return sv_listener; }
+        return -1;
+    }
+    raw {
+        if target_os() == 1 {
+            f[0] = sv_listener;
+            f[1] = 768;
+            f[2] = sv_also;
+            f[3] = 768;
+            if net_int(call p_poll(&f[0], 2, ms)) <= 0 { return -1; }
+            if (f[1] >> 16) & 65535 { return sv_listener; }
+        } else {
+            f[0] = (sv_listener & 0xFFFFFFFF) | (1 << 32);
+            f[1] = (sv_also & 0xFFFFFFFF) | (1 << 32);
+            if syscall(NET_SYS_POLL, &f[0], 2, ms) <= 0 { return -1; }
+            if (f[0] >> 48) & 65535 { return sv_listener; }
+        }
+    }
+    return sv_also;
 }
 
 // One worker waits for the next connection, the others for their turn at
@@ -191,8 +233,9 @@ fn sv_worker(k: i64) -> i64 {
         lock_take(SV_LOCK);
         while sv_on && c == -1 {
             // half a second at a time, to see server_stop
-            if net_sys_poll(sv_listener, 500) > 0 {
-                c = net_sys_accept(sv_listener);
+            var from_s: i64 = sv_ready(500);
+            if from_s != -1 {
+                c = net_sys_accept(from_s);
                 if c == -1 { thread_yield(); }
             }
         }
@@ -500,6 +543,12 @@ fn server_form(q: i64, name: i64) -> text {
 
 fn server_header(q: i64, name: i64) -> text {
     return http_find_header(list_get(q, SQ_HEAD), name);
+}
+
+fn server_ip(q: i64) -> text {
+    var s: i64 = 0;
+    raw { s = peek(list_get(q, SQ_CONN) + SC_SOCK * 8); }
+    return net_peer(s);
 }
 
 fn server_cookie(q: i64, name: i64) -> text {

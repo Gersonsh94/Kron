@@ -2,25 +2,40 @@ kron_program
 kron_domain std_dns;
 kron_imports
 acquire_domain "std_net.kr";
+acquire_domain "std_ip.kr";
 acquire_domain "std_text.kr";
+acquire_domain "std_list.kr";
+acquire_domain "std_time.kr";
 kron_definitions
 
 // =========================================================================
 // Kron standard library -- connecting by name.
 //
-//   net_connect_to(host, port)     a TCP socket to host, "example.com" or
-//                                  "10.0.0.7": every address the name has
-//                                  is tried in turn
-//   net_lookup(host)               the name's first address as a new text,
-//                                  "93.184.215.14"; fails when it has none
+//   net_connect_to(host, port)     a TCP socket to host: "example.com",
+//                                  "10.0.0.7", "2001:db8::1" or
+//                                  "[2001:db8::1]"
+//   net_connect_within(host, port, ms)     the same, giving up after ms
+//                                  milliseconds (net_connect_to: 30000)
+//   net_lookup(host)               the name's address as a new text,
+//                                  "93.184.215.14": an IPv4 one if it has
+//                                  any, else an IPv6 one; fails when it has
+//                                  none
+//   net_lookup_all(host)           a list of all of them, new texts, the best
+//                                  first; list_free_texts frees it
+//
+// A name often has addresses of both kinds, and a network may say it has
+// IPv6 when what it is given to carry goes nowhere. So the addresses are
+// tried in turn, one kind and then the other, a quarter of a second apart
+// and without dropping those before: the first that answers is the
+// connection (RFC 8305).
 //
 // The rest of the socket's life is std_net's: net_send, net_recv,
-// net_close. host is a text or a literal; IPv4. The system finds the names
+// net_close. host is a text or a literal. The system finds the names
 // (getaddrinfo), its hosts file and its DNS settings included. Not on the
 // web target.
 //
 // Apart from std_net because on Linux getaddrinfo is the C library's: a
-// program with std_net alone is one file that needs nothing else.
+// program with std_net and std_ip alone is one file that needs nothing else.
 // =========================================================================
 
 extern "ws2_32.dll", "libc.so.6", "libc.so", "/usr/lib/libSystem.B.dylib" {
@@ -28,35 +43,66 @@ extern "ws2_32.dll", "libc.so.6", "libc.so", "/usr/lib/libSystem.B.dylib" {
     fn freeaddrinfo(l: i64);
 }
 
-// the IPv4 addresses of host into out, four bytes a number as the network
-// orders them; how many, 0 to cap, -1 when the network did not start
-fn dns_all(host: i64, out: i64, cap: i64) -> i64 {
+const DNS_MOST: i64 = 16;                // addresses of a name that are used
+
+// the addresses of host, four numbers each as std_ip has them, at out
+// (DNS_MOST of them): how many
+fn dns_all(host: i64, out: i64) -> i64 {
     var hints: [i64; 8];
     var res: [i64; 1];
     var n: i64 = 0;
     var r: i64 = 0;
     net_init();                              // Windows needs WSAStartup first
-    if failed() { return -1; }
-    if target_os() == 2 {
-        var under: i64 = 0;
-        raw { under = syscall(1100); }       // 1 macOS, 2 the web
-        if under == 2 { return 0; }
+    if failed() { return 0; }
+    // an address, with the brackets it has inside a URL or without
+    var name: i64 = text(host);
+    if text_len(name) > 2 && text_at(name, 0) == 91 && text_at(name, text_len(name) - 1) == 93 {
+        r = text_part(name, 1, text_len(name) - 2);
+        text_free(name);
+        name = r;
     }
-    hints[0] = 2 << 32;                      // ai_flags 0, ai_family AF_INET
+    raw { r = ip_read(name, out); }
+    if r {
+        text_free(name);
+        return 1;
+    }
+    if target_os() == 2 {
+        raw { r = syscall(1100); }           // 1 macOS, 2 the web
+        if r == 2 {
+            text_free(name);
+            return 0;
+        }
+    }
+    hints[0] = 0;                            // any family
     hints[1] = 1;                            // ai_socktype SOCK_STREAM
     raw {
-        r = getaddrinfo(text_view(host), 0, &hints[0], &res[0]);
+        r = getaddrinfo(text_view(name), 0, &hints[0], &res[0]);
     }
+    text_free(name);
     if failed() || r != 0 { return 0; }
     raw {
         var a: i64 = res[0];
-        while a != 0 && n < cap {
+        var six: i64 = net_af6();
+        while a != 0 && n < DNS_MOST {
             // ai_addr and ai_canonname come in one order on Linux, in the
             // other on the rest; no name was asked for, so it is a 0
             var at: i64 = peek(a + 24);
             if at == 0 { at = peek(a + 32); }
-            poke(out + n * 8, peek32(at + 4) & 0xFFFFFFFF);
-            n = n + 1;
+            var af: i64 = peek32(a + 4);
+            var to: i64 = out + n * 32;
+            if af == NET_AF_INET {
+                poke(to, 4);
+                poke(to + 8, peek32(at + 4) & 0xFFFFFFFF);
+                poke(to + 16, 0);
+                poke(to + 24, 0);
+                n = n + 1;
+            } else if af == six {
+                poke(to, 6);
+                poke(to + 8, peek(at + 8));
+                poke(to + 16, peek(at + 16));
+                poke(to + 24, peek32(at + 24) & 0xFFFFFFFF);
+                n = n + 1;
+            }
             a = peek(a + 40);
         }
         freeaddrinfo(res[0]);
@@ -64,38 +110,238 @@ fn dns_all(host: i64, out: i64, cap: i64) -> i64 {
     return n;
 }
 
-fn net_lookup(host: i64) -> text {
-    var ip: [i64; 1];
-    var n: i64 = 0;
-    raw { n = dns_all(host, &ip[0], 1); }
-    if n < 1 {
-        fail "the name was not found" hint "check it, and that the computer is on the network";
-    }
-    var t: text = text_new();
-    var i: i64 = 0;
-    while i < 4 {
-        if i > 0 { text_add(t, "."); }
-        text_add_int(t, (ip[0] >> (i * 8)) & 255);
-        i = i + 1;
-    }
-    return t;
+fn dns_text(p: i64) -> text {
+    raw { return ip_write(peek(p), peek(p + 8), peek(p + 16), peek(p + 24)); }
+    return text_new();
 }
 
-fn net_connect_to(host: i64, port: i64) -> i64 {
-    var ip: [i64; 16];
+fn net_lookup(host: i64) -> text {
+    var all: [i64; 64];
     var n: i64 = 0;
-    raw { n = dns_all(host, &ip[0], 16); }
+    var i: i64 = 0;
+    var k: i64 = 0;
+    raw { n = dns_all(host, &all[0]); }
     if n < 1 {
         fail "the name was not found" hint "check it, and that the computer is on the network";
     }
-    var i: i64 = 0;
     while i < n {
-        var a: i64 = ip[i];
-        var s: i64 = net_connect(a & 255, (a >> 8) & 255, (a >> 16) & 255, (a >> 24) & 255, port);
-        if failed() == 0 {
-            return s;
+        if all[i * 4] == 4 {
+            k = i;
+            break;
         }
         i = i + 1;
     }
-    fail "cannot connect" hint "check the port, and that the server is listening";
+    raw { return dns_text(&all[0] + k * 32); }
+    return text_new();
+}
+
+fn net_lookup_all(host: i64) -> i64 {
+    var all: [i64; 64];
+    var n: i64 = 0;
+    var i: i64 = 0;
+    raw { n = dns_all(host, &all[0]); }
+    if n < 1 {
+        fail "the name was not found" hint "check it, and that the computer is on the network";
+    }
+    var l: i64 = list_new();
+    while i < n {
+        raw {
+            var t: i64 = dns_text(&all[0] + i * 32);
+            list_add(l, t);
+        }
+        i = i + 1;
+    }
+    return l;
+}
+
+// ---------------------------------------------------------- connecting ---
+
+// a socket on its way to address p: -1 when it could not even start
+fn dns_start(p: i64, port: i64) -> i64 {
+    var sa: [i64; 4];
+    var s: i64 = 0;
+    raw {
+        var n: i64 = ip_sockaddr(&sa[0], peek(p), peek(p + 8), peek(p + 16), peek(p + 24), port);
+        s = net_sys_open(peek(p), NET_SOCK_STREAM);
+        if s == -1 { return -1; }
+        net_nonblocking(s, 1);
+        if failed() {
+            net_sys_close(s);
+            return -1;
+        }
+        var r: i64 = 0;
+        if target_os() == 1 {
+            r = net_int(call p_connect(s, &sa[0], n));
+            // WSAEWOULDBLOCK
+            if r != 0 && net_int(call p_lasterr()) != 10035 { r = -1; } else { r = 0; }
+        } else {
+            r = syscall(NET_SYS_CONNECT, s, &sa[0], n);
+            // EINPROGRESS, on Linux and on macOS
+            if r == -115 || r == -36 { r = 0; }
+        }
+        if r != 0 {
+            net_sys_close(s);
+            return -1;
+        }
+    }
+    return s;
+}
+
+// Waits ms for any of the n sockets at list (-1 is an empty place) to have
+// come to an end, good or bad; which, -1 when none did
+fn dns_wait(list: i64, n: i64, ms: i64) -> i64 {
+    var i: i64 = 0;
+    var k: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            // select, whose third set tells of failures: WSAPoll said nothing
+            // of them before Windows 10 2004
+            var w: [i64; 65];
+            var x: [i64; 65];
+            var tv: [i64; 1];
+            while i < n {
+                if peek(list + i * 8) != -1 {
+                    w[1 + k] = peek(list + i * 8);
+                    x[1 + k] = peek(list + i * 8);
+                    k = k + 1;
+                }
+                i = i + 1;
+            }
+            w[0] = k;
+            x[0] = k;
+            tv[0] = (ms / 1000) | (((ms % 1000) * 1000) << 32);
+            if net_int(call p_select(0, 0, &w[0], &x[0], &tv[0])) <= 0 { return -1; }
+            var hit: i64 = x[1];
+            if (w[0] & 0xFFFFFFFF) > 0 { hit = w[1]; }
+            i = 0;
+            while i < n {
+                if peek(list + i * 8) == hit { return i; }
+                i = i + 1;
+            }
+            return -1;
+        }
+        var f: [i64; 16];
+        while i < n {
+            // a place with no socket is passed over: its number is negative
+            f[i] = (peek(list + i * 8) & 0xFFFFFFFF) | (4 << 32);
+            i = i + 1;
+        }
+        if syscall(NET_SYS_POLL, &f[0], n, ms) <= 0 { return -1; }
+        i = 0;
+        while i < n {
+            if peek(list + i * 8) != -1 && ((f[i] >> 48) & 65535) != 0 { return i; }
+            i = i + 1;
+        }
+    }
+    return -1;
+}
+
+// the first of the n addresses at all to answer: its socket; -1 when none
+// does, -2 when the time is over
+fn dns_race(all: i64, n: i64, port: i64, ms: i64) -> i64 {
+    var socks: [i64; 16];
+    var peer: [i64; 4];
+    var until: i64 = time_ms() + ms;
+    var next: i64 = 0;                       // to start
+    var going: i64 = 0;
+    var won: i64 = -1;
+    var over: i64 = 0;
+    while won == -1 && over == 0 {
+        if next < n {
+            raw {
+                socks[next] = dns_start(all + next * 32, port);
+                if socks[next] != -1 { going = going + 1; }
+            }
+            next = next + 1;
+        }
+        // the next one starts at once when nobody is on the way
+        var step: i64 = time_ms() + 250;
+        while going > 0 && won == -1 {
+            var left: i64 = until - time_ms();
+            if next < n && step - time_ms() < left { left = step - time_ms(); }
+            if left < 0 { left = 0; }
+            var i: i64 = 0;
+            raw { i = dns_wait(&socks[0], next, left); }
+            if i < 0 {
+                if time_ms() >= until { over = 1; }
+                break;
+            }
+            // connected is to have somebody at the other end
+            var there: i64 = 0;
+            raw { there = net_sys_peer(socks[i], &peer[0]); }
+            if there > 0 {
+                won = socks[i];
+            } else {
+                net_sys_close(socks[i]);
+                going = going - 1;
+            }
+            socks[i] = -1;
+            if next < n && won == -1 { break; }
+        }
+        if going == 0 && next >= n { break; }
+    }
+    var k: i64 = 0;
+    while k < next {
+        if socks[k] != -1 { net_sys_close(socks[k]); }
+        k = k + 1;
+    }
+    if won != -1 {
+        net_nonblocking(won, 0);
+        return won;
+    }
+    if over { return -2; }
+    return -1;
+}
+
+// a socket to host, or -1 when the name has no address, -2 when none of them
+// answers, -3 when the time was over: what net_connect_to says with failures
+fn dns_open(host: i64, port: i64, ms: i64) -> i64 {
+    var all: [i64; 64];
+    var turn: [i64; 64];
+    var n: i64 = 0;
+    var i: i64 = 0;
+    var k: i64 = 0;
+    raw { n = dns_all(host, &all[0]); }
+    if n < 1 { return -1; }
+    if port < 1 || port > 65535 { return -2; }
+    // one kind and then the other, the system's first one first
+    var first: i64 = all[0];
+    while k < n {
+        var want: i64 = first;
+        if k & 1 { want = 10 - first; }
+        // the next of that kind that was not taken, or of the other
+        i = 0;
+        while i < n && all[i * 4] != want { i = i + 1; }
+        if i == n {
+            i = 0;
+            while i < n && all[i * 4] == 0 { i = i + 1; }
+        }
+        turn[k * 4] = all[i * 4];
+        turn[k * 4 + 1] = all[i * 4 + 1];
+        turn[k * 4 + 2] = all[i * 4 + 2];
+        turn[k * 4 + 3] = all[i * 4 + 3];
+        all[i * 4] = 0;
+        k = k + 1;
+    }
+    raw { i = dns_race(&turn[0], n, port, ms); }
+    if i < 0 { return i - 1; }
+    return i;
+}
+
+fn net_connect_to(host: i64, port: i64) -> i64 {
+    return net_connect_within(host, port, 30000);
+}
+
+fn net_connect_within(host: i64, port: i64, ms: i64) -> i64 {
+    var s: i64 = dns_open(host, port, ms);
+    if s == -1 {
+        fail "the name was not found" hint "check it, and that the computer is on the network";
+    }
+    if s == -3 {
+        fail "nobody answered in time" hint "check the address and the port; a firewall may be dropping what is sent";
+    }
+    if s < 0 {
+        fail "cannot connect" hint "check the port, and that the server is listening";
+    }
+    return s;
 }

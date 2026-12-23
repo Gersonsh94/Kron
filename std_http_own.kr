@@ -142,19 +142,21 @@ fn ho_ask(method: i64, secure: i64, host: i64, port: i64, path: i64, headers: i6
         raw { s = pn_connect(host, port, ms, &e[0]); }
         if s < 0 { return 0 - e[0]; }
     } else {
-        s = net_connect_to(host, port);
-        if failed() {
-            var ip: i64 = net_lookup(host);
-            if failed() { return -2; }
-            text_free(ip);
-            return -3;
-        }
+        s = dns_open(host, port, ms);
+        if s == -3 { return -5; }
+        if s < 0 { return s - 1; }           // -2 the name, -3 no connection
     }
     var t: i64 = text(method);
     text_add(t, " ");
     text_add(t, path);
     text_add(t, " HTTP/1.1\r\nHost: ");
-    text_add(t, host);
+    if text_find(host, ":") >= 0 {
+        text_add(t, "[");                    // an IPv6 address
+        text_add(t, host);
+        text_add(t, "]");
+    } else {
+        text_add(t, host);
+    }
     if port != 80 + secure * 363 {
         text_add(t, ":");
         text_add_int(t, port);

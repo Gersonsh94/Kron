@@ -422,6 +422,7 @@ fn md_sem_message(k: i64) -> i64 {
     if k == 6 { return "array smaller than the parameter it is passed to "; }
     if k == 7 { return "only allowed inside raw: "; }
     if k == 9 { return "array element type differs from the parameter's "; }
+    if k == 12 { return "not an array: "; }
     return "undeclared name ";
 }
 
@@ -461,6 +462,8 @@ fn md_sem_report(msg: i64) -> i64 {
         md_say("  hint: put it inside raw { ... }: memory by address (peek, poke, *p) and the system (dll_load, dll_proc, syscall) are reached only there\r\n");
     } else if k == 9 {
         md_say("  hint: elements are stored at their own width ([u8; N] one byte each), so the parameter must declare the same element type\r\n");
+    } else if k == 12 {
+        md_say("  hint: [ ] is for arrays, lists, maps and slices. Memory by address is read with peek(p + 8 * i) and written with poke, inside raw; a parameter declared [i64; N] takes an array\r\n");
     } else if k == 10 || k == 11 {
         if md_hint != 0 {
             md_say(md_hint);

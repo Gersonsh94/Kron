@@ -51,6 +51,6 @@ hint: wss://host/path or ws://host:port/path, with no spaces in the host and no 
 8
 fail: no such WebSocket
 hint: one that ws_open gave, before its ws_close
-  at ws_wait (std_websocket.kr:425)
+  at ws_wait (std_websocket.kr:430)
   called from main (test_websocket.kr:177)
 done

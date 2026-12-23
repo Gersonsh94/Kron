@@ -2534,3 +2534,30 @@ wine's CNG has no PKCS#8). By hand: h2spec (generic, HTTP/2 and HPACK, with
 beside it; std_http and std_websocket inside a desktop Java
 (tests/net/java), 700 connections, -Xcheck:jni. CFStream (iOS) and macOS's
 OpenSSL are only compiled: there is no Mac here.
+
+# IPv6 (23-12-2026)
+
+- **One listening socket for both**: an IPv6 one with IPV6_V6ONLY off, which
+  sees IPv4 as ::ffff:a.b.c.d; these are always shown as a.b.c.d. A system
+  without IPv6 gets the IPv4 socket as before. A port that is taken is a
+  failure, not a reason to try the other.
+- **server_run_local has two**, 127.0.0.1 and ::1: no one address is "this
+  computer" in both, and browsers try ::1 first for localhost.
+- **Addresses are raced** (dns_race, RFC 8305): one kind and then the other,
+  250 ms apart, none dropped until one answers. Connected means that
+  getpeername answers, which is the same everywhere; on Windows select waits
+  for them, since WSAPoll did not tell of failed ones before Windows 10 2004.
+- **net_lookup still prefers IPv4**: programs pass it to functions of four
+  numbers. net_lookup_all has everything.
+- **std_ip has no `extern`**, so a static server can use it. An interface is
+  given by number (fe80::1%2), not by name.
+- **[ ] on what is not an array is an error** (semantic kind 12). `p[0] = 7`
+  with p a ptr<T> or an i64 took the variable's own place for an array and
+  wrote over its neighbours, without a word. Found writing std_ip; no program
+  of the repository did it.
+
+Tests: `test_ip` (without IPv6 it prints what it would have), `test_ptrindex_bad`.
+Claude's machine has no IPv6, so by hand in a virtual one that has: servers
+and clients of http, https, ws and wss over ::1 and another address, a name
+whose IPv6 goes nowhere, the same under wine, std_http without libcurl, ARM64.
+3034 addresses read and written as Python's ipaddress does.

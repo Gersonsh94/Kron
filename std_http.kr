@@ -468,12 +468,18 @@ fn ht_own(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
     var end: i64 = ht_host_end(url);
     var port: i64 = 80 + (at == 8) * 363;
     var host: i64 = text_part(url, at, end - at);
-    var colon: i64 = text_find(host, ":");
     var r: i64 = -3;
+    var from_at: i64 = text_find(host, "]"); // [an IPv6 address]
+    if from_at < 0 { from_at = 0; }
+    var colon: i64 = text_find_after(host, ":", from_at);
     if colon >= 0 {
         port = text_to_int_or(text_part(host, colon + 1, text_len(host) - colon - 1), 0);
         text_free(host);
         host = text_part(url, at, colon);
+    }
+    if from_at > 0 {
+        text_free(host);
+        host = text_part(url, at + 1, from_at - 1);
     }
     var path: i64 = text_part(url, end, text_len(url) - end);
     if text_starts(path, "/") == 0 {

@@ -233,6 +233,12 @@ fn wx_open_native(url: i64, protocols: i64, lines: i64) -> i64 {
     } else {
         host = text(name);
     }
+    if text_len(host) > 2 && text_at(host, 0) == 91 {
+        // the address without its [ ], which only a URL needs
+        colon = text_part(host, 1, text_len(host) - 2);
+        text_free(host);
+        host = colon;
+    }
     // these are read by address: freed by hand
     var path: i64 = text_new();
     if end == text_len(url) || text_at(url, end) != 47 { text_add(path, "/"); }
@@ -267,12 +273,11 @@ fn wx_connect(url: i64, end: i64, secure: i64, name: i64, host: i64, port: i64, 
     } else if secure && java_vm != 0 {
         carried = 1;
     } else {
-        s = net_connect_to(host, port);
-        if failed() {
-            var ip: i64 = net_lookup(host);
-            e[0] = HE_CONNECT;
-            if failed() { e[0] = HE_NAME; } else { text_free(ip); }
-            return -10 - e[0];
+        s = dns_open(host, port, wx_timeout);
+        switch s {
+            case -1: { return -10 - HE_NAME; }
+            case -2: { return -10 - HE_CONNECT; }
+            case -3: { return -10 - HE_TIME; }
         }
         wx_nodelay(s);
         if target_os() == 1 { net_nonblocking(s, 1); }

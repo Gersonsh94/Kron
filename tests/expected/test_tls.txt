@@ -2,18 +2,18 @@ rsa: taken
 fail: no secure connection: the server's certificate is not valid, or its TLS is too old
 hint: a certificate may be expired, for another name, or signed by nobody this system trusts; check the computer's date too
   at ht_fail (std_http.kr:133)
-  called from ht_raise (std_http.kr:888)
-  called from http_request (std_http.kr:896)
-  called from http_get (std_http.kr:902)
+  called from ht_raise (std_http.kr:894)
+  called from http_request (std_http.kr:902)
+  called from http_get (std_http.kr:908)
   called from try_one (test_tls.kr:38)
   called from main (test_tls.kr:46)
 ec: taken
 fail: no secure connection: the server's certificate is not valid, or its TLS is too old
 hint: a certificate may be expired, for another name, or signed by nobody this system trusts; check the computer's date too
   at ht_fail (std_http.kr:133)
-  called from ht_raise (std_http.kr:888)
-  called from http_request (std_http.kr:896)
-  called from http_get (std_http.kr:902)
+  called from ht_raise (std_http.kr:894)
+  called from http_request (std_http.kr:902)
+  called from http_get (std_http.kr:908)
   called from try_one (test_tls.kr:38)
   called from main (test_tls.kr:47)
 1

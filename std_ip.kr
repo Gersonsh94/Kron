@@ -1,0 +1,446 @@
+kron_program
+kron_domain std_ip;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- internet addresses as texts, IPv4 and IPv6, and
+// the sockets of both.
+//
+//   ip_kind(x)                     4 for "10.0.0.7", 6 for "2001:db8::1", 0
+//                                  for what is no address (a name)
+//   ip_clean(x)                    the address as everybody writes it, a new
+//                                  text: "2001:DB8:0:0::1" is "2001:db8::1",
+//                                  and an IPv4 one inside an IPv6 one
+//                                  ("::ffff:10.0.0.7") is "10.0.0.7"; fails
+//                                  for what is none
+// TCP
+//   net_connect_ip(ip, port)       a socket connected there
+//   net_listen_ip(ip, port)        a listening one on that address alone:
+//                                  "::1" is this computer in IPv6. "::" is
+//                                  every one, IPv4's too, as net_listen
+//   net_peer(sock)                 the address at the other end, a new text,
+//                                  "" when there is none; IPv4 as IPv4
+//   net_peer_port(sock)
+// UDP
+//   net_udp_open_ip(ip, port)      a socket of ip's kind, on that address;
+//                                  "::" hears and sends both kinds
+//   net_udp_send_ip(sock, ip, port, address, length)
+//   net_from_text()                who sent the last datagram received
+//                                  (net_udp_recv, net_udp_try_recv)
+//
+// An address of the local link needs the number of its interface after a %:
+// "fe80::1%2". By name: std_dns.kr. Like std_net this needs no library.
+// =========================================================================
+
+// an address: 4 or 6, its bytes as the network orders them, its interface
+const IP_KIND: i64 = 0;
+const IP_HIGH: i64 = 1;                  // IPv4's four are the first here
+const IP_LOW: i64 = 2;
+const IP_SCOPE: i64 = 3;
+
+// ------------------------------------------------------ reading a text ---
+
+fn ip_digit(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    return 99;
+}
+
+// four numbers and three dots from i to end of x: the bytes, -1 when it is
+// not that. A leading 0 is refused: some read it as octal
+fn ip_read4(x: i64, start: i64, end: i64) -> i64 {
+    var i: i64 = start;
+    var part: i64 = 0;
+    var r: i64 = 0;
+    while part < 4 {
+        var v: i64 = 0;
+        var n: i64 = 0;
+        while i < end {
+            var c: i64 = text_at(x, i) - 48;
+            if c < 0 || c > 9 { break; }
+            if n > 0 && v == 0 { return -1; }
+            v = v * 10 + c;
+            n = n + 1;
+            i = i + 1;
+            if v > 255 { return -1; }
+        }
+        if n == 0 { return -1; }
+        r = r | (v << (part * 8));
+        part = part + 1;
+        if part < 4 {
+            if i >= end || text_at(x, i) != 46 { return -1; }
+            i = i + 1;
+        }
+    }
+    if i != end { return -1; }
+    return r;
+}
+
+// x read into the four numbers at out; 1, or 0 when it is no address
+fn ip_read(x: i64, out: i64) -> i64 {
+    var g: [i64; 8];                         // the eight groups of IPv6
+    var n: i64 = text_len(x);
+    var i: i64 = 0;
+    var k: i64 = 0;
+    var gap: i64 = -1;                       // where :: stood
+    var scope: i64 = 0;
+    raw {
+        poke(out, 0);
+        poke(out + 8, 0);
+        poke(out + 16, 0);
+        poke(out + 24, 0);
+    }
+    if n == 0 || n > 60 { return 0; }
+    if text_find(x, ":") < 0 {
+        var four: i64 = ip_read4(x, 0, n);
+        if four < 0 { return 0; }
+        raw {
+            poke(out, 4);
+            poke(out + 8, four);
+        }
+        return 1;
+    }
+    var pc: i64 = text_find(x, "%");
+    if pc >= 0 {
+        i = pc + 1;
+        if i == n { return 0; }
+        while i < n {
+            var d: i64 = text_at(x, i) - 48;
+            if d < 0 || d > 9 || scope > 100000000 { return 0; }
+            scope = scope * 10 + d;
+            i = i + 1;
+        }
+        n = pc;
+    }
+    i = 0;
+    if n >= 2 && text_at(x, 0) == 58 {
+        if text_at(x, 1) != 58 { return 0; }
+        gap = 0;
+        i = 2;
+    }
+    while i < n {
+        if k == 8 { return 0; }
+        var v: i64 = 0;
+        var m: i64 = 0;
+        var start: i64 = i;
+        while i < n && m < 5 {
+            var h: i64 = ip_digit(text_at(x, i));
+            if h > 15 { break; }
+            v = v * 16 + h;
+            m = m + 1;
+            i = i + 1;
+        }
+        if m == 0 || m > 4 { return 0; }
+        if i < n && text_at(x, i) == 46 {
+            // the last two groups written as IPv4
+            v = ip_read4(x, start, n);
+            if v < 0 || k > 6 { return 0; }
+            g[k] = ((v & 255) << 8) | ((v >> 8) & 255);
+            g[k + 1] = (((v >> 16) & 255) << 8) | ((v >> 24) & 255);
+            k = k + 2;
+            i = n;
+            break;
+        }
+        g[k] = v;
+        k = k + 1;
+        if i == n { break; }
+        if text_at(x, i) != 58 { return 0; }
+        i = i + 1;
+        if i == n { return 0; }              // a : that nothing follows
+        if text_at(x, i) == 58 {
+            if gap >= 0 { return 0; }
+            gap = k;
+            i = i + 1;
+        }
+    }
+    if gap < 0 {
+        if k != 8 { return 0; }
+    } else {
+        if k == 8 { return 0; }
+        // what came after the gap goes to the end
+        var from_at: i64 = k - 1;
+        var to: i64 = 7;
+        while from_at >= gap {
+            g[to] = g[from_at];
+            g[from_at] = 0;
+            from_at = from_at - 1;
+            to = to - 1;
+        }
+    }
+    raw {
+        poke(out, 6);
+        poke(out + 24, scope);
+        i = 0;
+        while i < 8 {
+            var at: i64 = out + 8 + (i / 4) * 8;
+            poke(at, peek(at) | ((((g[i] & 255) << 8) | (g[i] >> 8)) << ((i % 4) * 16)));
+            i = i + 1;
+        }
+    }
+    return 1;
+}
+
+// ------------------------------------------------------ writing a text ---
+
+fn ip_add4(t: i64, v: i64) -> i64 {
+    var i: i64 = 0;
+    while i < 4 {
+        if i > 0 { text_add(t, "."); }
+        text_add_int(t, (v >> (i * 8)) & 255);
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn ip_add_hex(t: i64, v: i64) -> i64 {
+    var k: i64 = 12;
+    var on: i64 = 0;
+    while k >= 0 {
+        var d: i64 = (v >> k) & 15;
+        if d != 0 || on || k == 0 {
+            on = 1;
+            if d < 10 { text_add_char(t, 48 + d); } else { text_add_char(t, 87 + d); }
+        }
+        k = k - 4;
+    }
+    return 1;
+}
+
+// the group i of an address's bytes
+fn ip_group(high: i64, low: i64, i: i64) -> i64 {
+    var v: i64 = high;
+    if i > 3 { v = low; }
+    v = (v >> ((i & 3) * 16)) & 65535;
+    return ((v & 255) << 8) | (v >> 8);
+}
+
+// 1 when an IPv6 address is an IPv4 one in disguise, ::ffff:a.b.c.d
+fn ip_is_mapped(high: i64, low: i64) -> i64 {
+    return high == 0 && (low & 0xFFFFFFFF) == 0xFFFF0000;
+}
+
+// an address as a new text, the way RFC 5952 asks for
+fn ip_write(kind: i64, high: i64, low: i64, scope: i64) -> text {
+    var t: text = text_new();
+    var i: i64 = 0;
+    var best: i64 = -1;                      // the longest run of zero groups
+    var most: i64 = 1;
+    if kind == 4 {
+        ip_add4(t, high);
+        return t;
+    }
+    if ip_is_mapped(high, low) {
+        ip_add4(t, (low >> 32) & 0xFFFFFFFF);
+        return t;
+    }
+    while i < 8 {
+        var n: i64 = 0;
+        while i + n < 8 && ip_group(high, low, i + n) == 0 { n = n + 1; }
+        if n > most {
+            most = n;
+            best = i;
+        }
+        i = i + n + 1;
+    }
+    i = 0;
+    while i < 8 {
+        if i == best {
+            text_add(t, "::");
+            i = i + most;
+            continue;
+        }
+        if i > 0 && i != best + most { text_add(t, ":"); }
+        ip_add_hex(t, ip_group(high, low, i));
+        i = i + 1;
+    }
+    if scope != 0 {
+        text_add(t, "%");
+        text_add_int(t, scope);
+    }
+    return t;
+}
+
+fn ip_kind(x: i64) -> i64 {
+    var a: [i64; 4];
+    raw { ip_read(x, &a[0]); }
+    return a[IP_KIND];
+}
+
+fn ip_clean(x: i64) -> text {
+    var a: [i64; 4];
+    var ok: i64 = 0;
+    raw { ok = ip_read(x, &a[0]); }
+    if ok == 0 {
+        fail "that is not an address" hint "\"10.0.0.7\" or \"2001:db8::1\"";
+    }
+    return ip_write(a[IP_KIND], a[IP_HIGH], a[IP_LOW], a[IP_SCOPE]);
+}
+
+// ------------------------------------------------------------- sockets ---
+
+// an address and a port as the system wants them, at out (32 bytes): how
+// many bytes it takes
+fn ip_sockaddr(out: i64, kind: i64, high: i64, low: i64, scope: i64, port: i64) -> i64 {
+    var be: i64 = ((port & 255) << 8) | ((port >> 8) & 255);
+    raw {
+        poke(out, 0);
+        poke(out + 8, 0);
+        poke(out + 16, 0);
+        poke(out + 24, 0);
+        if kind == 4 {
+            poke(out, NET_AF_INET | (be << 16) | (high << 32));
+            return 16;
+        }
+        poke(out, net_af6() | (be << 16));
+        poke(out + 8, high);
+        poke(out + 16, low);
+        poke(out + 24, scope);
+    }
+    return 28;
+}
+
+fn net_connect_ip(ip: i64, port: i64) -> i64 {
+    var a: [i64; 4];
+    var sa: [i64; 4];
+    var s: i64 = 0;
+    var r: i64 = 0;
+    var ok: i64 = 0;
+    raw { ok = ip_read(ip, &a[0]); }
+    if ok == 0 {
+        fail "that is not an address" hint "\"10.0.0.7\" or \"2001:db8::1\"; for a name, net_connect_to in std_dns.kr";
+    }
+    net_init();
+    if failed() {
+        fail "the network could not start" hint "WSAStartup refused: check that networking is available";
+    }
+    raw {
+        r = ip_sockaddr(&sa[0], a[IP_KIND], a[IP_HIGH], a[IP_LOW], a[IP_SCOPE], port);
+        s = net_sys_open(a[IP_KIND], NET_SOCK_STREAM);
+        if s != -1 {
+            if net_sys_connect_at(s, &sa[0], r) == 0 { return s; }
+            net_sys_close(s);
+        }
+    }
+    if s == -1 {
+        fail "no socket of that kind" hint "this computer may have no IPv6";
+    }
+    fail "cannot connect" hint "check the address and the port, and that the server is listening";
+}
+
+fn net_listen_ip(ip: i64, port: i64) -> i64 {
+    var a: [i64; 4];
+    var sa: [i64; 4];
+    var s: i64 = 0;
+    var ok: i64 = 0;
+    raw { ok = ip_read(ip, &a[0]); }
+    if ok == 0 {
+        fail "that is not an address" hint "\"10.0.0.7\" or \"2001:db8::1\"; for a name, net_connect_to in std_dns.kr";
+    }
+    net_init();
+    if failed() {
+        fail "the network could not start" hint "WSAStartup refused: check that networking is available";
+    }
+    raw {
+        var n: i64 = ip_sockaddr(&sa[0], a[IP_KIND], a[IP_HIGH], a[IP_LOW], a[IP_SCOPE], port);
+        s = net_sys_open(a[IP_KIND], NET_SOCK_STREAM);
+        if s != -1 {
+            if a[IP_KIND] == 6 { net_sys_only6(s, (a[IP_HIGH] | a[IP_LOW]) != 0); }
+            if net_sys_bind_at(s, &sa[0], n) == 0 {
+                if net_sys_listen(s) == 0 { return s; }
+            }
+            net_sys_close(s);
+        }
+    }
+    if s == -1 {
+        fail "no socket of that kind" hint "this computer may have no IPv6";
+    }
+    fail "cannot listen on that address" hint "it has to be one of this computer's, and the port free";
+}
+
+// the n bytes the system wrote about an address, as a text
+fn ip_from_sockaddr(p: i64, n: i64) -> text {
+    raw {
+        if n == 28 { return ip_write(6, peek(p + 8), peek(p + 16), peek(p + 24) & 0xFFFFFFFF); }
+        if n == 16 { return ip_write(4, (peek(p) >> 32) & 0xFFFFFFFF, 0, 0); }
+    }
+    return text_new();
+}
+
+fn net_peer(sock: i64) -> text {
+    var sa: [i64; 4];
+    var n: i64 = 0;
+    raw {
+        n = net_sys_peer(sock, &sa[0]);
+        return ip_from_sockaddr(&sa[0], n);
+    }
+    return text_new();
+}
+
+fn net_peer_port(sock: i64) -> i64 {
+    var sa: [i64; 4];
+    var n: i64 = 0;
+    raw { n = net_sys_peer(sock, &sa[0]); }
+    if n < 16 { return 0; }
+    return (((sa[0] >> 16) & 255) << 8) | ((sa[0] >> 24) & 255);
+}
+
+fn net_udp_open_ip(ip: i64, port: i64) -> i64 {
+    var a: [i64; 4];
+    var sa: [i64; 4];
+    var s: i64 = 0;
+    var ok: i64 = 0;
+    raw { ok = ip_read(ip, &a[0]); }
+    if ok == 0 {
+        fail "that is not an address" hint "\"10.0.0.7\" or \"2001:db8::1\"; for a name, net_connect_to in std_dns.kr";
+    }
+    net_init();
+    if failed() {
+        fail "the network could not start" hint "WSAStartup refused: check that networking is available";
+    }
+    raw {
+        var n: i64 = ip_sockaddr(&sa[0], a[IP_KIND], a[IP_HIGH], a[IP_LOW], a[IP_SCOPE], port);
+        s = net_sys_open(a[IP_KIND], NET_SOCK_DGRAM);
+        if s != -1 {
+            if a[IP_KIND] == 6 { net_sys_only6(s, (a[IP_HIGH] | a[IP_LOW]) != 0); }
+            if net_sys_bind_at(s, &sa[0], n) == 0 { return s; }
+            net_sys_close(s);
+        }
+    }
+    if s == -1 {
+        fail "no socket of that kind" hint "this computer may have no IPv6";
+    }
+    fail "cannot use this port" hint "another program may be using it, or the address is not this computer's";
+}
+
+fn net_udp_send_ip(sock: i64, ip: i64, port: i64, address: i64, length: i64) -> i64 {
+    var a: [i64; 4];
+    var sa: [i64; 4];
+    var r: i64 = 0;
+    var ok: i64 = 0;
+    raw { ok = ip_read(ip, &a[0]); }
+    if ok == 0 {
+        fail "that is not an address" hint "\"10.0.0.7\" or \"2001:db8::1\"; for a name, net_connect_to in std_dns.kr";
+    }
+    raw {
+        var n: i64 = ip_sockaddr(&sa[0], a[IP_KIND], a[IP_HIGH], a[IP_LOW], a[IP_SCOPE], port);
+        r = net_sys_sendto_at(sock, address, length, &sa[0], n);
+        if r == -1 && a[IP_KIND] == 4 {
+            // a socket of both kinds knows an IPv4 address as ::ffff:a.b.c.d
+            n = ip_sockaddr(&sa[0], 6, 0, 0xFFFF0000 | (a[IP_HIGH] << 32), 0, port);
+            r = net_sys_sendto_at(sock, address, length, &sa[0], n);
+        }
+    }
+    if r == -1 {
+        fail "the datagram could not be sent" hint "check the address, and that the socket is of its kind: net_udp_open_ip(\"::\", port) is of both";
+    }
+    return r;
+}
+
+fn net_from_text() -> text {
+    raw { return ip_from_sockaddr(&net_from[0], net_fromlen[0] & 0xFFFFFFFF); }
+    return text_new();
+}

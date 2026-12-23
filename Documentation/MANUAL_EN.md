@@ -793,7 +793,8 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_websocket.kr` | WebSocket, as a client: `ws_open` `ws_open_with` `ws_wait` `ws_data` `ws_send` `ws_send_bytes` `ws_close` `ws_code`; below |
 | `std_server_ws.kr` | WebSockets on a server: `ws_accept` `ws_join` `ws_leave` `ws_send_room` `ws_send_room_but` `ws_send_all` `ws_count` `ws_allow_origin`; below |
 | `std_deflate.kr` | `deflate(x)` `inflate(x, max)`: raw DEFLATE |
-| `std_dns.kr` | `net_connect_to("example.com", 80)` `net_lookup(host)`: TCP by name |
+| `std_dns.kr` | `net_connect_to("example.com", 80)` `net_connect_within(host, port, ms)` `net_lookup(host)` `net_lookup_all(host)`: TCP by name, IPv4 and IPv6 |
+| `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
 | `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
 | `std_stats.kr` | mean, variance, median, percentiles, correlation, linear regression |
@@ -877,6 +878,17 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+### IPv6
+
+There is nothing to do for it: `net_listen` and `server_run` answer on both
+kinds of address, and everything that takes a name (`net_connect_to`,
+`std_http`, `std_websocket`) tries both, the second kind a quarter of a second
+after the first, so that a network whose IPv6 goes nowhere does not make the
+program wait. An address goes inside a URL between brackets:
+`http://[2001:db8::1]:8080/`. `server_ip(q)` is who asks, `net_peer(sock)` who
+is at the other end of a socket. The functions of `std_net` that take four
+numbers are IPv4's; `std_ip` has those that take a text of either kind.
 
 ### WebSockets
 

@@ -1,0 +1,20 @@
+kron_program
+kron_domain test_ptrindex_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// TEST (must be refused): brackets on a variable that is not an array. They
+// used to compile, and wrote over what lies beside the variable itself.
+// =========================================================================
+
+fn fill(p: ptr<i64>) -> i64 {
+    raw { p[0] = 7; }
+    return 1;
+}
+
+fn main() {
+    var a: [i64; 4];
+    fill(&a);
+    print(a[0]);
+}
