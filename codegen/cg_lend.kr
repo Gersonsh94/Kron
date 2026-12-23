@@ -305,7 +305,52 @@ fn ld_ensure() -> i64 {
             f += 1;
         }
     }
+    ld_edits();
     lf_ensure();
+    return 0;
+}
+
+// The parameters a function of the program changes in place (text_add, or
+// a function that does the same to it) and does not keep: ld_mmask, as the
+// table has it for std_text. A text local given to one stays its own, and
+// is freed as any other. Every parameter that is not READ or VIEW starts
+// as one of these, and the passes take away those that are kept.
+fn ld_edits() -> i64 {
+    var f: i64 = 0;
+    var m: i64 = 0;
+    var n: i64 = 0;
+    var again: i64 = 1;
+    while f < fn_count {
+        m = cg_q(&ld_mmask, f);
+        if cg_q(&ld_fixed, f) == 0 {
+            m = ld_candidates(cg_q(&fn_nodes, f)) & ~(cg_q(&ld_mask, f) | cg_q(&ld_vmask, f));
+        }
+        cg_qs(&ld_emask, f, m);
+        f += 1;
+    }
+    ld_emode = 1;
+    while again != 0 {
+        again = 0;
+        f = 0;
+        while f < fn_count {
+            m = cg_q(&ld_emask, f);
+            if cg_q(&ld_fixed, f) == 0 && m != 0 {
+                ld_analyze(f);
+                n = m & (ld_ar | ld_av);
+                if n != m {
+                    cg_qs(&ld_emask, f, n);
+                    again = 1;
+                }
+            }
+            f += 1;
+        }
+    }
+    ld_emode = 0;
+    f = 0;
+    while f < fn_count {
+        cg_qs(&ld_mmask, f, cg_q(&ld_emask, f));
+        f += 1;
+    }
     return 0;
 }
 
@@ -883,12 +928,17 @@ fn ld_call(c: ptr<Ast>) -> i64 {
         v = cg_q(&ld_vmask, g);
         if ld_lmode != 0 {
             mm = cg_q(&ld_mmask, g);
+        } else if ld_emode != 0 {
+            mm = cg_q(&ld_emask, g);
         }
     }
     while a != 0 {
         m = ld_val(a.left);
         if (r & ld_bit(j)) == 0 {
             if (v & ld_bit(j)) != 0 {
+                res = res | m;
+            } else if (mm & ld_bit(j)) != 0 && ld_emode != 0 {
+                // changed in place, not kept; the result may be that text
                 res = res | m;
             } else if (mm & ld_bit(j)) != 0 {
                 // a text local changed in place (text_add) stays its own;

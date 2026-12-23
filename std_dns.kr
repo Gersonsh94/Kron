@@ -1,0 +1,100 @@
+kron_program
+kron_domain std_dns;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- connecting by name.
+//
+//   net_connect_to(host, port)     a TCP socket to host, "example.com" or
+//                                  "10.0.0.7": every address the name has
+//                                  is tried in turn
+//   net_lookup(host)               the name's first address as a new text,
+//                                  "93.184.215.14"; fails when it has none
+//
+// The rest of the socket's life is std_net's: net_send, net_recv,
+// net_close. host is a text or a literal; IPv4. The system finds the names
+// (getaddrinfo), its hosts file and its DNS settings included. Not on the
+// web target.
+//
+// Apart from std_net because on Linux getaddrinfo is the C library's: a
+// program with std_net alone is one file that needs nothing else.
+// =========================================================================
+
+extern "ws2_32.dll", "libc.so.6", "/usr/lib/libSystem.B.dylib" {
+    fn getaddrinfo(host: i64, service: i64, hints: i64, out: i64) -> i32;
+    fn freeaddrinfo(l: i64);
+}
+
+// the IPv4 addresses of host into out, four bytes a number as the network
+// orders them; how many, 0 to cap, -1 when the network did not start
+fn dns_all(host: i64, out: i64, cap: i64) -> i64 {
+    var hints: [i64; 8];
+    var res: [i64; 1];
+    var n: i64 = 0;
+    var r: i64 = 0;
+    // ai_addr: after ai_canonname on Windows and macOS, before it on Linux
+    var at: i64 = 32;
+    net_init();                              // Windows needs WSAStartup first
+    if failed() { return -1; }
+    if target_os() == 2 {
+        var under: i64 = 0;
+        raw { under = syscall(1100); }       // 1 macOS, 2 the web
+        if under == 2 { return 0; }
+        if under != 1 { at = 24; }
+    }
+    hints[0] = 2 << 32;                      // ai_flags 0, ai_family AF_INET
+    hints[1] = 1;                            // ai_socktype SOCK_STREAM
+    raw {
+        r = getaddrinfo(text_view(host), 0, &hints[0], &res[0]);
+    }
+    if failed() || r != 0 { return 0; }
+    raw {
+        var a: i64 = res[0];
+        while a != 0 && n < cap {
+            poke(out + n * 8, peek32(peek(a + at) + 4) & 0xFFFFFFFF);
+            n = n + 1;
+            a = peek(a + 40);
+        }
+        freeaddrinfo(res[0]);
+    }
+    return n;
+}
+
+fn net_lookup(host: i64) -> text {
+    var ip: [i64; 1];
+    var n: i64 = 0;
+    raw { n = dns_all(host, &ip[0], 1); }
+    if n < 1 {
+        fail "the name was not found" hint "check it, and that the computer is on the network";
+    }
+    var t: text = text_new();
+    var i: i64 = 0;
+    while i < 4 {
+        if i > 0 { text_add(t, "."); }
+        text_add_int(t, (ip[0] >> (i * 8)) & 255);
+        i = i + 1;
+    }
+    return t;
+}
+
+fn net_connect_to(host: i64, port: i64) -> i64 {
+    var ip: [i64; 16];
+    var n: i64 = 0;
+    raw { n = dns_all(host, &ip[0], 16); }
+    if n < 1 {
+        fail "the name was not found" hint "check it, and that the computer is on the network";
+    }
+    var i: i64 = 0;
+    while i < n {
+        var a: i64 = ip[i];
+        var s: i64 = net_connect(a & 255, (a >> 8) & 255, (a >> 16) & 255, (a >> 24) & 255, port);
+        if failed() == 0 {
+            return s;
+        }
+        i = i + 1;
+    }
+    fail "cannot connect" hint "check the port, and that the server is listening";
+}

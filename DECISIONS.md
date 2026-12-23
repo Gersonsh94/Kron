@@ -2419,3 +2419,39 @@ std_http but the encryption); `tests/net/https_live.kr` by hand, with the
 internet. Tried on Linux and Windows (wine) with local TLS servers: a good
 certificate, an expired one, one for another name, one self-signed, TLS
 1.1, an answer cut short, one too slow, 200 requests from 8 threads.
+
+# A web server, names, texts changed by functions (23-12-2026)
+
+- **std_server has no library.** An `extern` anywhere in a program makes
+  its Linux executable a dynamic one, even if never called, so what needs
+  one is apart: std_tls (OpenSSL) and std_dns (getaddrinfo). A server
+  without them is a single static file. std_tls puts its functions in
+  `shared var`s of std_server (open, read, write, close).
+- **Threads that wait their turn.** 32 workers; one waits for the next
+  connection under lock 18 and answers what it takes, so the others sleep
+  on the lock, not on the socket. A worker stays with its connection while
+  it is kept, 10 seconds without a byte at most.
+- **What is refused**: a request with two lengths (400), a chunked one
+  (411), a body or headers past the limit (413, 431), a path with `..`,
+  `\`, `:`, `//` or a name that starts with a dot (404), header values with
+  line ends (a failure). Nothing about a failure is sent, only 500.
+- **https for a server on Linux only.** Windows' Schannel wants the
+  certificate in its store and macOS gives no server side to C programs;
+  a proxy does it there, and renews certificates too.
+- **On the web, std_http is a synchronous XMLHttpRequest**: the program
+  runs in a worker, which may wait. Host calls 1240 and 1241. In node, a
+  process of its own runs fetch.
+- **Texts changed in place.** `ld_mmask`, the parameters a function
+  changes and does not keep, was the table of std_text only; a local given
+  to `fn row(t: text) { text_add(t, ...); }` was taken as kept and never
+  freed. ld_edits finds them for the program's functions: the walk of
+  ld_analyze with text_add and the like let through, from every parameter
+  not already READ or VIEW, lowered until nothing changes. One that is
+  put in a global or a list, or given on to something that keeps it, is
+  still kept.
+
+Tests: `test_server` (the server asked by std_http and by hand);
+`test_textfree` (+3: changed by functions that call each other, built by
+one, changed and kept). By hand: ab (24 at once, 80 000 requests, 1.5 MB
+of memory before and after), std_tls with the same requests as plain,
+std_http in Chromium with and without CORS.

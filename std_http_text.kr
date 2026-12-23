@@ -1,0 +1,135 @@
+kron_program
+kron_domain std_http_text;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- the text side of HTTP, which std_http (the
+// client) and std_server share. A program has it by importing either.
+//
+//   http_encode(x)                 x for a query or a form: "a b&c" is
+//                                  "a%20b%26c"
+//   http_decode(x)                 back again; + is a space
+//   http_decode_path(x)            the same for a path, where + is a +
+//   http_find_header(lines, name)  a header's value in lines of
+//                                  "Name: value", "" when it is not there;
+//                                  any case
+//   http_find_field(x, name)       a field of "a=1&b=two%20words", decoded,
+//                                  "" when it is not there
+// =========================================================================
+
+// c as %XX at the end of t
+fn ht_hex(t: i64, c: i64) -> i64 {
+    var hi: i64 = c >> 4;
+    var lo: i64 = c & 15;
+    text_add_char(t, 37);
+    if hi < 10 { text_add_char(t, 48 + hi); } else { text_add_char(t, 55 + hi); }
+    if lo < 10 { text_add_char(t, 48 + lo); } else { text_add_char(t, 55 + lo); }
+    return 0;
+}
+
+// one byte at the end of t: text_add_char writes a code past 127 as UTF-8
+fn ht_byte(t: i64, c: i64) -> i64 {
+    text_add_char(t, 48);
+    text_set_at(t, text_len(t) - 1, c);
+    return 0;
+}
+
+fn http_encode(x: i64) -> text {
+    var t: text = text_new();
+    var n: i64 = text_len(x);
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(x, i);
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126 {
+            text_add_char(t, c);
+        } else {
+            ht_hex(t, c);
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+fn ht_digit(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    return -1;
+}
+
+// a % that two hex digits do not follow stays as it is
+fn ht_decode(x: i64, plus: i64) -> text {
+    var t: text = text_new();
+    var n: i64 = text_len(x);
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(x, i);
+        if c == 43 && plus {
+            c = 32;
+        } else if c == 37 && i + 2 < n {
+            var hi: i64 = ht_digit(text_at(x, i + 1));
+            var lo: i64 = ht_digit(text_at(x, i + 2));
+            if hi >= 0 && lo >= 0 {
+                c = hi * 16 + lo;
+                i = i + 2;
+            }
+        }
+        ht_byte(t, c);
+        i = i + 1;
+    }
+    return t;
+}
+
+fn http_decode(x: i64) -> text {
+    return ht_decode(x, 1);
+}
+
+fn http_decode_path(x: i64) -> text {
+    return ht_decode(x, 0);
+}
+
+fn http_find_header(lines: i64, name: i64) -> text {
+    var want: text = text_lower(name);
+    var l: i64 = text_lines(lines);
+    var found: text = text_new();
+    var i: i64 = 0;
+    var n: i64 = list_len(l);
+    while i < n {
+        var line: i64 = list_get(l, i);
+        var c: i64 = text_find(line, ":");
+        if c > 0 {
+            var key: text = text_lower(text_trim(text_part(line, 0, c)));
+            if text_same(key, want) {
+                text_add(found, text_trim(text_part(line, c + 1, text_len(line) - c - 1)));
+                i = n;
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return found;
+}
+
+fn http_find_field(x: i64, name: i64) -> text {
+    var l: i64 = text_split(x, "&");
+    var found: text = text_new();
+    var i: i64 = 0;
+    var n: i64 = list_len(l);
+    while i < n {
+        var part: i64 = list_get(l, i);
+        var e: i64 = text_find(part, "=");
+        if e < 0 { e = text_len(part); }
+        var key: text = http_decode(text_part(part, 0, e));
+        if text_same(key, name) {
+            if e < text_len(part) {
+                text_add(found, http_decode(text_part(part, e + 1, text_len(part) - e - 1)));
+            }
+            i = n;
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return found;
+}

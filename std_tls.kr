@@ -1,0 +1,137 @@
+kron_program
+kron_domain std_tls;
+kron_imports
+acquire_domain "std_server.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- HTTPS for std_server, on Linux.
+//
+//     server_tls("fullchain.pem", "privkey.pem");
+//     server_run(443, app);
+//
+//   server_tls(cert, key)          from here on the server speaks https
+//                                  only, with the certificate (and the ones
+//                                  that sign it, in that order) and its key
+//                                  in PEM files, as certbot leaves them
+//
+// The encryption is the system's OpenSSL (libssl.so.3 or 1.1), TLS 1.2 or
+// newer. On Windows and macOS server_tls fails: there, and wherever
+// certificates should renew by themselves, put Caddy or nginx in front and
+// use server_run_local. The files are read once: after renewing them, start
+// the server again.
+//
+// This is the server's side. Asking an https address is std_http's.
+// =========================================================================
+
+extern "libssl.so.3", "libssl.so.1.1" {
+    fn TLS_server_method() -> i64;
+    fn SSL_CTX_new(method: i64) -> i64;
+    fn SSL_CTX_free(ctx: i64);
+    fn SSL_CTX_ctrl(ctx: i64, cmd: i32, n: i64, p: i64) -> i64;
+    fn SSL_CTX_use_certificate_chain_file(ctx: i64, file: i64) -> i32;
+    fn SSL_CTX_use_PrivateKey_file(ctx: i64, file: i64, kind: i32) -> i32;
+    fn SSL_CTX_check_private_key(ctx: i64) -> i32;
+    fn SSL_new(ctx: i64) -> i64;
+    fn SSL_set_fd(ssl: i64, fd: i32) -> i32;
+    fn SSL_accept(ssl: i64) -> i32;
+    fn SSL_read(ssl: i64, p: i64, n: i32) -> i32;
+    fn SSL_write(ssl: i64, p: i64, n: i32) -> i32;
+    fn SSL_shutdown(ssl: i64) -> i32;
+    fn SSL_free(ssl: i64);
+}
+extern "libcrypto.so.3", "libcrypto.so.1.1" {
+    fn ERR_clear_error();
+}
+extern "libc.so.6" {
+    fn signal(n: i32, what: i64) -> i64;
+}
+
+shared var tl_ctx: i64;
+
+fn tl_open(s: i64) -> i64 {
+    var ssl: i64 = 0;
+    var v: [i64; 2];
+    raw {
+        v[0] = SV_IDLE / 1000;               // SO_RCVTIMEO: OpenSSL reads the
+        v[1] = 0;                            // socket itself
+        syscall(NET_SYS_SETSOCKOPT, s, NET_SOL_SOCKET, 20, &v, 16);
+        ERR_clear_error();
+        ssl = SSL_new(tl_ctx);
+        if ssl != 0 {
+            SSL_set_fd(ssl, s);
+            if SSL_accept(ssl) != 1 {
+                SSL_free(ssl);
+                ssl = 0;
+            }
+        }
+    }
+    return ssl;
+}
+
+fn tl_read(ssl: i64, p: i64, n: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        ERR_clear_error();
+        r = SSL_read(ssl, p, n);
+    }
+    return r;
+}
+
+fn tl_write(ssl: i64, p: i64, n: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        ERR_clear_error();
+        r = SSL_write(ssl, p, n);
+    }
+    return r;
+}
+
+fn tl_close(ssl: i64) -> i64 {
+    raw {
+        ERR_clear_error();
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
+    return 0;
+}
+
+fn server_tls(cert: i64, key: i64) -> i64 {
+    var ctx: i64 = 0;
+    var under: i64 = 0;
+    if target_os() == 2 {
+        raw { under = syscall(1100); }       // 1 macOS, 2 the web
+    }
+    if target_os() != 2 || under == 1 || under == 2 {
+        fail "https for a server is on Linux only" hint "put Caddy or nginx in front, and use server_run_local";
+    }
+    raw {
+        ctx = SSL_CTX_new(TLS_server_method());
+    }
+    if failed() || ctx == 0 {
+        fail "OpenSSL is not on this system" hint "install it (Debian, Ubuntu: apt install libssl3)";
+    }
+    raw {
+        SSL_CTX_ctrl(ctx, 123, 0x0303, 0);   // the least: TLS 1.2
+        if SSL_CTX_use_certificate_chain_file(ctx, text_view(cert)) != 1 {
+            SSL_CTX_free(ctx);
+            fail "the certificate could not be read" hint "a PEM file, the server's certificate first";
+        }
+        if SSL_CTX_use_PrivateKey_file(ctx, text_view(key), 1) != 1 {
+            SSL_CTX_free(ctx);
+            fail "the key could not be read" hint "a PEM file without a password, that this user may read, and of this certificate";
+        }
+        if SSL_CTX_check_private_key(ctx) != 1 {
+            SSL_CTX_free(ctx);
+            fail "the key is not this certificate's" hint "use the two files made together";
+        }
+        signal(13, 1);                       // a peer that leaves is an error
+    }                                        // to SSL_write, not SIGPIPE
+    tl_ctx = ctx;
+    sv_tls_open = tl_open;
+    sv_tls_read = tl_read;
+    sv_tls_write = tl_write;
+    sv_tls_close = tl_close;
+    sv_secure = 1;
+    return 1;
+}

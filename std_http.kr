@@ -2,6 +2,7 @@ kron_program
 kron_domain std_http;
 kron_imports
 acquire_domain "std_file.kr";
+acquire_domain "std_http_text.kr";
 kron_definitions
 
 // =========================================================================
@@ -41,7 +42,8 @@ kron_definitions
 //                                  this (1 GB at the start)
 // Helping
 //   http_encode(x)                 x for a query or a form: "a b&c" is
-//                                  "a%20b%26c"
+//                                  "a%20b%26c" (std_http_text.kr, which has
+//                                  http_decode too)
 //
 // The system does the encryption and checks the certificates against its
 // own list: WinHTTP on Windows (nothing to install), libcurl on macOS (the
@@ -55,8 +57,12 @@ kron_definitions
 // and one to another host does not take Authorization or Cookie along.
 //
 // Each call waits for its answer: in a program with a window, call it from
-// a thread. Any thread may ask. Not on the web target nor on phones yet:
-// there every request fails with that hint.
+// a thread. Any thread may ask. Not on phones yet: there every request
+// fails with that hint.
+//
+// On a web page the browser asks: another site answers only if it allows
+// the page (CORS), redirects are the browser's, and some headers (Cookie,
+// Host) are its own to set. An address has to be whole there too.
 // =========================================================================
 
 shared var ht_timeout: i64 = 30000;
@@ -87,6 +93,7 @@ const HE_FILE: i64 = 7;
 const HE_BROKEN: i64 = 8;
 const HE_LONG: i64 = 9;
 const HE_HEAD: i64 = 10;
+const HE_WEB: i64 = 13;
 
 extern "winhttp.dll" {
     fn WinHttpOpen(agent: i64, access: u32, proxy: i64, bypass: i64, flags: u32) -> i64;
@@ -116,7 +123,7 @@ extern "/usr/lib/libcurl.4.dylib", "libcurl.so.4", "libcurl-gnutls.so.4" {
 
 fn ht_fail(e: i64) -> i64 {
     switch e {
-        case 1: { fail "HTTP is not available here" hint "Linux needs libcurl (Debian, Ubuntu: apt install libcurl4); the web target and phone apps cannot make requests from Kron yet"; }
+        case 1: { fail "HTTP is not available here" hint "Linux needs libcurl (Debian, Ubuntu: apt install libcurl4); phone apps cannot make requests from Kron yet"; }
         case 2: { fail "the server's name was not found" hint "check the address, and that the computer is on the network"; }
         case 3: { fail "could not connect to the server" hint "nothing answers at that address and port, or a firewall is in the way"; }
         case 4: { fail "no secure connection: the server's certificate is not valid, or its TLS is too old" hint "a certificate may be expired, for another name, or signed by nobody this system trusts; check the computer's date too"; }
@@ -125,6 +132,7 @@ fn ht_fail(e: i64) -> i64 {
         case 7: { fail "the downloaded file could not be written" hint "check the path, and the room left on the disk"; }
         case 9: { fail "the address or the headers are too long" hint "8000 characters each at most"; }
         case 10: { fail "a header or method is not well formed" hint "one header a line, Name: value; no other control characters"; }
+        case 13: { fail "the browser gave no answer" hint "no connection, or that server does not allow this page: it has to send Access-Control-Allow-Origin"; }
     }
     fail "the connection broke before the answer was complete" hint "try again; the server closed it or the network failed";
 }
@@ -152,31 +160,6 @@ fn http_set_max_body(bytes: i64) -> i64 {
 }
 
 // ----------------------------------------------------------- addresses ---
-
-fn ht_hex(t: i64, c: i64) -> i64 {
-    var hi: i64 = c >> 4;
-    var lo: i64 = c & 15;
-    text_add_char(t, 37);
-    if hi < 10 { text_add_char(t, 48 + hi); } else { text_add_char(t, 55 + hi); }
-    if lo < 10 { text_add_char(t, 48 + lo); } else { text_add_char(t, 55 + lo); }
-    return 0;
-}
-
-fn http_encode(x: i64) -> text {
-    var t: text = text_new();
-    var n: i64 = text_len(x);
-    var i: i64 = 0;
-    while i < n {
-        var c: i64 = text_at(x, i);
-        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126 {
-            text_add_char(t, c);
-        } else {
-            ht_hex(t, c);
-        }
-        i = i + 1;
-    }
-    return t;
-}
 
 // where the host starts: 7 or 8, 0 when url is no http or https address
 fn ht_host_at(url: i64) -> i64 {
@@ -278,32 +261,9 @@ fn ht_resolve(url: i64, to: i64) -> text {
 
 // ------------------------------------------------------------- headers ---
 
-// the value of the header name in lines, "" when it is not there
-fn ht_find(lines: i64, name: i64) -> text {
-    var want: text = text_lower(name);
-    var l: i64 = text_lines(lines);
-    var found: text = text_new();
-    var i: i64 = 0;
-    var n: i64 = list_len(l);
-    while i < n {
-        var line: i64 = list_get(l, i);
-        var c: i64 = text_find(line, ":");
-        if c > 0 {
-            var key: text = text_lower(text_trim(text_part(line, 0, c)));
-            if text_same(key, want) {
-                text_add(found, text_trim(text_part(line, c + 1, text_len(line) - c - 1)));
-                i = n;
-            }
-        }
-        i = i + 1;
-    }
-    list_free_texts(l);
-    return found;
-}
-
 // the caller's headers checked and tidied, one a line; other 1 leaves out
 // what is meant for the first host only. ok[0] 0 when one is malformed.
-fn ht_tidy(headers: i64, other: i64, ok: ptr<i64>) -> text {
+fn ht_tidy(headers: i64, other: i64, ok: i64) -> text {
     var t: text = text_new();
     var good: i64 = 1;
     var l: i64 = text_lines(headers);
@@ -452,7 +412,7 @@ fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
     var r: i64 = 0;
     var i: i64 = 0;
     var l: i64 = text_lines(headers);
-    var typ: text = ht_find(headers, "content-type");
+    var typ: text = http_find_header(headers, "content-type");
     raw {
         while i < list_len(l) {
             if text_len(list_get(l, i)) > 0 {
@@ -493,6 +453,68 @@ fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
     list_free_texts(l);
     if r != 0 {
         return ht_curl_err(r);
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------- the web ---
+
+fn ht_is_web() -> i64 {
+    var r: i64 = 0;
+    if target_os() == 2 {
+        raw { r = syscall(1100); }           // 1 macOS, 2 the web
+    }
+    return r == 2;
+}
+
+// calls 1240 and 1241 of kron_web.js
+fn ht_web(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
+    var rq: [i64; 6];
+    var buf: [u8; 65536];
+    var r: i64 = 0;
+    var n: i64 = 1;
+    raw {
+        rq[0] = text_cstr(method);
+        rq[1] = text_cstr(url);
+        rq[2] = text_cstr(headers);
+        rq[3] = text_view(body);
+        rq[4] = text_len(body);
+        rq[5] = ht_timeout;
+        r = syscall(1240, &rq[0]);
+        if r < 0 {
+            switch r {
+                case -2: { return HE_TIME; }
+                case -3: { return HE_NAME; }
+                case -4: { return HE_CONNECT; }
+                case -5: { return HE_CERT; }
+                case -6: { return HE_WEB; }
+            }
+            return HE_BROKEN;
+        }
+        poke(st + HS_STATUS * 8, r);
+        while n > 0 {
+            n = syscall(1241, 0, &buf[0], 65536);
+            if n > 0 {
+                var part: i64 = text_from_bytes(&buf[0], n);
+                text_add(peek(st + HS_HEAD * 8), part);
+                text_free(part);
+            }
+        }
+        n = 1;
+        while n > 0 {
+            n = syscall(1241, 1, &buf[0], 65536);
+            if n > 0 {
+                if ht_take(st, &buf[0], n) == 0 { return HE_BROKEN; }
+            }
+        }
+        // where the browser ended up
+        n = syscall(1241, 2, &buf[0], 65536);
+        if n > 0 {
+            var end: i64 = text_from_bytes(&buf[0], n);
+            text_clear(url);
+            text_add(url, end);
+            text_free(end);
+        }
     }
     return 0;
 }
@@ -681,7 +703,7 @@ fn ht_win_send(q: i64, method: i64, headers: i64, body: i64, st: i64) -> i64 {
         total = peek(st + HS_BYTES * 8);
     }
     if text_same(method, "HEAD") == 0 && num[0] != 204 && num[0] != 304 {
-        if text_to_int_or(ht_find(head, "content-length"), total) != total {
+        if text_to_int_or(http_find_header(head, "content-length"), total) != total {
             return HE_BROKEN;
         }
     }
@@ -726,7 +748,7 @@ fn ht_win_heads(q: i64, st: i64) -> i64 {
 
 // one request, redirects followed; f a file for the body, 0 for a text.
 // The response, or 0 with e[0] saying why (-1: not an address).
-fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: ptr<i64>) -> i64 {
+fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: i64) -> i64 {
     var st: [i64; 8];
     var good: [i64; 1];
     var why: i64 = 0;
@@ -766,6 +788,8 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: ptr<i64>) -
             raw {
                 if target_os() == 1 {
                     why = ht_win(verb, now, send, sent, &st[0]);
+                } else if ht_is_web() {
+                    why = ht_web(verb, now, send, sent, &st[0]);
                 } else {
                     why = ht_curl(verb, now, send, sent, &st[0]);
                 }
@@ -775,7 +799,7 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: ptr<i64>) -
         text_free(send);
         var code: i64 = st[HS_STATUS];
         if why == 0 && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-            var to: text = ht_find(head, "location");
+            var to: text = http_find_header(head, "location");
             if text_len(to) > 0 {
                 var next: text = ht_clean(ht_resolve(now, to));
                 hops = hops + 1;
@@ -893,7 +917,7 @@ fn http_headers(r: i64) -> text {
 }
 
 fn http_header(r: i64, name: i64) -> text {
-    return ht_find(list_get(r, HT_HEAD), name);
+    return http_find_header(list_get(r, HT_HEAD), name);
 }
 
 fn http_url(r: i64) -> text {

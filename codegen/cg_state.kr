@@ -387,7 +387,9 @@ var ld_lvtext: [i64; 512];               // and whether each says 'text'
 var ld_lvc: [i64; 512];                  // and what each carries
 var ld_plan_lit: i64;                    // ld_plan's answer
 var ld_plan_fresh: i64;
-var ld_mmask: [i64; 4096];               // per function of the table: the parameters it changes, not keeps
+var ld_mmask: [i64; 4096];               // per function: the parameters it changes in place, not keeps
+var ld_emask: [i64; 4096];               // the same while it is being found (ld_edits)
+var ld_emode: i64;                       // the walk lets a parameter be changed in place
 var ld_fresh: [i64; 4096];               // 1: a function of the table that returns a new text
 
 // --- texts a local owns (cg_lend.kr, lo_*) ---

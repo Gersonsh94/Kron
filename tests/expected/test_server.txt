@@ -1,0 +1,51 @@
+127.0.0.1
+200
+hello a b+c d
+201
+{"n": 1}
+200
+1/two &
+http://127.0.0.1:47141/hello?name=again
+200
+hello again
+200
+<b>me</b>
+404
+not found
+
+text/plain; charset=utf-8
+200
+0123456789
+304
+
+bytes 2-4/10
+206
+234
+206
+789
+416
+outside the file
+
+404
+not found
+
+404
+not found
+
+404
+not found
+
+405
+GET and HEAD only
+
+HTTP/1.1 200
+HTTP/1.1 200
+HTTP/1.1 404
+HTTP/1.1 400
+HTTP/1.1 400
+HTTP/1.1 413
+HTTP/1.1 411
+204
+
+20
+0

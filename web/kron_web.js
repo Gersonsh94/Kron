@@ -235,6 +235,69 @@ class Kron {
   u8() { return new Uint8Array(this.mem.buffer); }
   dv() { return new DataView(this.mem.buffer); }
   i32() { return new Int32Array(this.mem.buffer); }
+  // A request, waited for: p has the addresses of the method, the address,
+  // the headers (a line each) and the body, its length and the timeout.
+  // Returns the status, or why there is none: -1 broken, -2 too slow, -3 no
+  // such name, -4 nobody there, -5 the certificate, -6 the browser does not
+  // say (no answer, or a server that does not allow this page: CORS).
+  httpAsk(p) {
+    const dv = this.dv(), at = (i) => Number(dv.getBigInt64(p + i * 8, true));
+    const method = this.cstr(at(0)), url = this.cstr(at(1));
+    const heads = this.cstr(at(2)).split('\n').filter((l) => l.indexOf(':') > 0)
+      .map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()]);
+    const body = at(4) > 0 ? this.u8().slice(at(3), at(3) + at(4)) : null;
+    const ms = at(5);
+    this.http = null;
+    if (IS_NODE) return this.httpNode(method, url, heads, body, ms);
+    if (typeof XMLHttpRequest === 'undefined') return -6;
+    const x = new XMLHttpRequest();
+    try {
+      x.open(method, url, false);              // a worker may wait
+      x.responseType = 'arraybuffer';
+      x.timeout = ms;
+      for (const [k, v] of heads) x.setRequestHeader(k, v);
+      x.send(body);
+    } catch (e) { return e && e.name === 'TimeoutError' ? -2 : -6; }
+    if (!x.status) return -6;
+    const te = new TextEncoder();
+    this.http = [te.encode(x.getAllResponseHeaders()), new Uint8Array(x.response || 0), te.encode(x.responseURL || url)];
+    this.httpAt = [0, 0, 0];
+    return x.status;
+  }
+  // node: fetch in a process of its own, since this thread has to wait
+  httpNode(method, url, heads, body, ms) {
+    const code = `
+      const b = require('fs').readFileSync(0), n = b.readUInt32LE(0);
+      const q = JSON.parse(b.subarray(4, 4 + n)), body = b.subarray(4 + n);
+      const out = (o, d) => { const h = Buffer.from(JSON.stringify(o)), l = Buffer.alloc(4);
+        l.writeUInt32LE(h.length); process.stdout.write(Buffer.concat([l, h, d || Buffer.alloc(0)])); };
+      fetch(q.url, { method: q.method, headers: q.heads, body: body.length ? body : undefined,
+        redirect: 'manual', signal: AbortSignal.timeout(q.ms) })
+        .then(async (r) => { const d = Buffer.from(await r.arrayBuffer());
+          out({ s: r.status, h: [...r.headers].map((x) => x.join(': ')).join('\\n') }, d); })
+        .catch((e) => { const c = String((e.cause && e.cause.code) || e.name);
+          out({ s: /Timeout|TIMEDOUT/i.test(c) ? -2 : /ENOTFOUND|EAI_AGAIN/.test(c) ? -3 :
+            /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/.test(c) ? -4 : /CERT|SSL|TLS|SELF_SIGNED|VERIFY/.test(c) ? -5 : -1 }); });`;
+    const q = Buffer.from(JSON.stringify({ method, url, heads, ms })), l = Buffer.alloc(4);
+    l.writeUInt32LE(q.length);
+    const r = require('child_process').spawnSync(process.execPath, ['-e', code],
+      { input: Buffer.concat([l, q, Buffer.from(body || [])]), maxBuffer: 2 ** 31, stdio: ['pipe', 'pipe', 'ignore'] });
+    if (!r.stdout || r.stdout.length < 4) return -1;
+    const n = r.stdout.readUInt32LE(0), o = JSON.parse(r.stdout.subarray(4, 4 + n));
+    if (o.s < 0) return o.s;
+    this.http = [new TextEncoder().encode(o.h), r.stdout.subarray(4 + n), new TextEncoder().encode(url)];
+    this.httpAt = [0, 0, 0];
+    return o.s;
+  }
+  // the next bytes of the last answer, at most n into p: which 0 its
+  // headers, 1 its body, 2 its address; 0 when there are no more
+  httpTake(which, p, n) {
+    if (!this.http || !this.http[which]) return 0;
+    const part = this.http[which].subarray(this.httpAt[which], this.httpAt[which] + n);
+    this.u8().set(part, p);
+    this.httpAt[which] += part.length;
+    return part.length;
+  }
   cstr(p) {
     const m = this.u8(); let e = p;
     while (m[e] !== 0) e++;
@@ -404,6 +467,9 @@ class Kron {
       case 1228: this.gpuSend({ kind: 'gpu-batch', on: 1 }); return 1;
       case 1229: this.gpuSend({ kind: 'gpu-batch', on: 0 }); return 1;
       case 1230: this.gpuSend({ kind: 'gpu-copy', dst: a, doff: b, src: c, soff: d, n: e }); return 1;
+      // ---- HTTP: asked by this worker (std_http.kr) --------------------------
+      case 1240: return this.httpAsk(a);                         // a request: its status
+      case 1241: return this.httpTake(a, b, c);                  // a part of the answer
       // ---- sound: WebAudio, played by the page (std_audio.kr) ---------------
       case 1210: return this.audioOpen(a);
       case 1211: return this.audioWrite(a, b);

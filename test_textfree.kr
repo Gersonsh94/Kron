@@ -92,6 +92,32 @@ fn width_of(xs: [f64; 8192], s: text) -> i64 {
     return text_len(s) + (xs[1] as i64);
 }
 
+// changes a text in place, itself or through another (and back): it is
+// still the caller's, which frees it
+fn row(t: i64, n: i64) -> i64 {
+    text_add(t, "|");
+    if n > 0 { cell(t, n - 1); }
+    return n;
+}
+
+fn cell(t: text, n: i64) -> i64 {
+    text_add_int(t, n);
+    return row(t, n);
+}
+
+fn table(n: i64) -> text {
+    var t: text = text_new();
+    row(t, n);
+    return t;
+}
+
+// changes it and keeps it: not freed
+fn row_kept(t: i64) -> i64 {
+    text_add(t, "!");
+    list_add(kept, t);
+    return 0;
+}
+
 fn main() -> i64 {
     file_write_all("tests/tmp/textfree.txt", "some words in a file\n");
     g_name = "global";
@@ -156,6 +182,25 @@ fn main() -> i64 {
     }
     print(total);
     print(ob_count - base < 8);                    // 1: functions with an array parameter
+    base = ob_count;
+    total = 0;
+    i = 0;
+    while i < 1500 {
+        var rw: text = text_from_int(i);
+        row(rw, 3);
+        var tb: text = table(2);
+        total = total + text_len(rw) + text_len(tb);
+        i += 1;
+    }
+    print(total);
+    print(ob_count - base < 8);                    // 1: changed by other functions
+    var once: text = "a";
+    row(once, 1);
+    say(once);                                     // a|0|
+    var held: text = "b";
+    row_kept(held);
+    held = "c";
+    say(list_pop(kept));                           // b!
     base = ob_count;
     i = 0;
     while i < 200 {

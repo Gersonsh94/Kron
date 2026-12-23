@@ -1,5 +1,5 @@
 Kron bootstrap seed
-  promoted from : boot3.exe
-  date          : Fri 12/04/2026 15:21:52.23
-  size          : 1248768 bytes
-  sha256        : 01470b92e9adae1b65e24afeba08fc152f34567e7975d60cefc6220fd365aefc
+  promoted from : fixpoint (three identical generations)
+  date          : 12/23/2026
+  size          : 1253888 bytes
+  sha256        : 98b0896d5033c195ca52edf6b064b7ea4e4cd2f7aff450f8fe1fd9e016e902c8

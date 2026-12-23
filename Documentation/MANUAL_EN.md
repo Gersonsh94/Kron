@@ -512,6 +512,9 @@ fn main() {
   changed, it is the `"..."` itself and no text is made. A local whose
   text goes into a global, a field, a list, another name or the result
   keeps it, and the program frees it with `text_free`.
+- A function of the program that changes a text it is given
+  (`fn row(t: text, n: i64)` with `text_add(t, ...)` inside) and does not
+  keep it leaves it the caller's: a local given to it is freed as any other.
 - A new text is one nobody else holds: what std_text's makers give
   (`text_from_int`, `text_upper`, ...), what `file_read_all`,
   `file_read`, `file_read_line`, `env_get`, `os_cwd`, `os_run_output`,
@@ -784,6 +787,10 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_chan.kr` | channels between threads |
 | `std_net.kr` | TCP: `net_listen` `net_accept` `net_connect` `net_send` `net_recv` `net_close`; UDP: `net_udp_open` `net_udp_open_shared` (a port other sockets use too) `net_udp_send` `net_udp_recv` `net_udp_try_recv` (never waits: -1 when nothing is there) `net_udp_broadcast`; `net_wait`, `net_nonblocking`; on Windows and Linux |
 | `std_http.kr` | HTTP and HTTPS requests: `http_get` `http_post` `http_request` `http_download` `http_status` `http_ok` `http_body` `http_header` `http_headers` `http_url` `http_free` `http_encode` `http_set_timeout` `http_set_max_body`; below |
+| `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_redirect` `server_file` `server_stop`; below |
+| `std_tls.kr` | `server_tls(cert, key)`: https for that server, on Linux |
+| `std_dns.kr` | `net_connect_to("example.com", 80)` `net_lookup(host)`: TCP by name |
+| `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
 | `std_stats.kr` | mean, variance, median, percentiles, correlation, linear regression |
 | `std_vec3.kr` | 3D vectors, rotations, projection |
@@ -805,7 +812,7 @@ acquire_domain "std_http.kr";
 
 var r: i64 = http_get("https://example.com/data.json");
 if failed() {
-    say("no answer");                    // or print_fail() before failed()
+    print_fail();                        // why there is no answer
 } else {
     print(http_status(r));               // 200, 404, ...
     say(http_body(r));
@@ -823,9 +830,45 @@ valid, too slow, cut short).
 The system encrypts and checks certificates: WinHTTP on Windows, libcurl on
 macOS and Linux (there `libcurl.so.4` has to be installed). A bad certificate
 is always refused. Each call waits, so a program with a window asks from a
-thread. It is a client: a server written with `std_net` speaks plain HTTP, and
-goes behind one that does TLS (Caddy, nginx) to be reached by https. Not on
-the web target nor phones.
+thread. On a web page the browser asks, so another site has to allow the page
+(CORS). Not on phones yet.
+
+### A web server
+
+```
+kron_program
+kron_domain my_site;
+kron_imports
+acquire_domain "std_server.kr";
+kron_definitions
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/hello") {
+        return server_text(q, 200, "hello " + server_query(q, "name"));
+    }
+    if server_is(q, "POST", "/api/notes") {
+        return server_json(q, 201, server_body(q));
+    }
+    return server_file(q, "public");       // the files of a folder
+}
+
+fn main() -> i64 {
+    server_run(8080, app);                 // until server_stop()
+    return 0;
+}
+```
+
+`app` is called once for each request, from several threads at once: what it
+writes for others is `shared var`, under a lock. It answers once; no answer is
+a 404, and a failure is a 500 with the failure printed on the server's side.
+`server_file` serves only what is under its folder (no `..`, no names that
+start with a dot), parts of a file (a song's position) and "not changed".
+
+`server_run` listens on every interface, `server_run_local` for this computer
+only. On Linux `server_tls("fullchain.pem", "privkey.pem")` (std_tls) makes it
+https; elsewhere, or to have certificates renewed by themselves, put Caddy or
+nginx in front of `server_run_local`. A server without std_tls is one file on
+Linux, with no library needed.
 
 ---
 
@@ -867,8 +910,8 @@ What a program has on the web:
   when it closes; each thread has its own open files.
 - **Time**: the clock, `time_sleep` and `window_sleep`.
 
-Not there: running other programs (`os_run`), the network (`std_net`) and
-command-line arguments (`arg_count()` is 1). A program runs about one and a
+Not there: running other programs (`os_run`), sockets (`std_net`; requests with
+`std_http` do work, through the browser) and command-line arguments (`arg_count()` is 1). A program runs about one and a
 half to three times slower than as native code. 3D (`std_gpu`) draws with
 WebGPU (Chrome, Edge; Firefox and Safari as they enable it), sound plays
 after the first click or key (browsers ask for that), gamepads and the

@@ -1,0 +1,143 @@
+kron_program
+kron_domain test_server;
+kron_imports
+acquire_domain "std_server.kr";
+acquire_domain "std_http.kr";
+acquire_domain "std_dns.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: a web server (std_server), asked by std_http and by hand
+//
+// The server runs on a thread, for this computer only. Fields, a posted
+// body, a cookie, a redirect, a file whole and in part and not changed, a
+// path that tries to leave its folder, a request cut in two pieces, two
+// requests in one, what is no request; then it is told to stop. The socket
+// asked by hand is opened by name (std_dns).
+//
+// Expected output: tests/expected/test_server.txt
+// =========================================================================
+
+shared var hits: i64;
+
+fn app(q: i64) -> i64 {
+    lock_take(1);
+    hits = hits + 1;
+    lock_give(1);
+    if server_is(q, "GET", "/hello") {
+        return server_text(q, 200, "hello " + server_query(q, "name"));
+    }
+    if server_is(q, "POST", "/notes") {
+        return server_json(q, 201, server_body(q));
+    }
+    if server_is(q, "POST", "/form") {
+        return server_text(q, 200, server_form(q, "a") + "/" + server_form(q, "b"));
+    }
+    if server_is(q, "GET", "/in") {
+        server_set_header(q, "Set-Cookie", "who=gerson; HttpOnly");
+        return server_redirect(q, "/hello?name=again");
+    }
+    if server_is(q, "GET", "/who") {
+        return server_html(q, 200, "<b>" + server_cookie(q, "who") + "</b>");
+    }
+    if server_is(q, "GET", "/stop") {
+        server_stop();
+        return server_reply(q, 204, "", "");
+    }
+    if text_starts(server_path(q), "/quiet") {
+        return 0;                              // no answer: 404
+    }
+    return server_file(q, "tests");
+}
+
+fn run(port: i64) -> i64 {
+    return server_run_local(port, app);
+}
+
+fn show(r: i64) -> i64 {
+    if failed() { print_fail(); return 0; }
+    print(http_status(r));
+    say(http_body(r));
+    http_free(r);
+    return 0;
+}
+
+// bytes sent as they are, in two pieces; the status lines that came back
+fn by_hand(a: i64, b: i64) -> i64 {
+    var s: i64 = net_connect_to("localhost", 47141);
+    var buf: [u8; 4096];
+    var all: text = text_new();
+    var n: i64 = 1;
+    raw {
+        net_send(s, text_view(a), text_len(a));
+        if text_len(b) > 0 {
+            net_wait(s, 60);
+            net_send(s, text_view(b), text_len(b));
+        }
+        while n > 0 {
+            n = net_recv(s, &buf[0], 4096);
+            if n > 0 { text_add(all, text_from_bytes(&buf[0], n)); }
+        }
+    }
+    net_close(s);
+    // the first follows nothing, the next one the body before it
+    var at: i64 = text_find(all, "HTTP/1.1 ");
+    while at >= 0 {
+        say(text_part(all, at, 12));
+        at = text_find_after(all, "HTTP/1.1 ", at + 1);
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    lock_init(1);
+    file_write_all("zz_server.txt", "0123456789");
+    file_rename("zz_server.txt", "tests/zz_server.txt");
+    var h: i64 = thread_start(&run, 47141);
+    // until it listens
+    var up: i64 = 0;
+    while up == 0 {
+        var s: i64 = net_connect(127, 0, 0, 1, 47141);
+        if failed() { thread_yield(); } else { up = 1; net_close(s); }
+    }
+    say(net_lookup("127.0.0.1"));
+    var at: text = "http://127.0.0.1:47141";
+    show(http_get(at + "/hello?x=1&name=a%20b%2Bc+d"));        // hello a b+c d
+    show(http_post(at + "/notes", "application/json", "{\"n\": 1}"));
+    show(http_post(at + "/form", "application/x-www-form-urlencoded", "a=1&b=two+%26"));
+    var r: i64 = http_get(at + "/in");
+    say(http_url(r));                                          // .../hello?name=again
+    show(r);
+    show(http_request("GET", at + "/who", "Cookie: a=b; who=me", ""));
+    show(http_get(at + "/quiet"));                             // 404
+    r = http_get(at + "/zz_server.txt");
+    say(http_header(r, "content-type"));
+    var tag: text = http_header(r, "etag");
+    show(r);                                                   // 0123456789
+    show(http_request("GET", at + "/zz_server.txt", "If-None-Match: " + tag, ""));     // 304
+    r = http_request("GET", at + "/zz_server.txt", "Range: bytes=2-4", "");
+    say(http_header(r, "content-range"));                      // bytes 2-4/10
+    show(r);                                                   // 206, 234
+    show(http_request("GET", at + "/zz_server.txt", "Range: bytes=-3", ""));           // 789
+    show(http_request("GET", at + "/zz_server.txt", "Range: bytes=10-", ""));          // 416
+    show(http_get(at + "/%2e%2e/README.md"));                  // 404
+    show(http_get(at + "/..%5cREADME.md"));                    // 404
+    show(http_get(at + "/none"));                              // 404
+    show(http_request("DELETE", at + "/zz_server.txt", "", "")); // 405
+
+    by_hand("GET /hel", "lo HTTP/1.1\r\nConnection: close\r\n\r\n");            // 200
+    by_hand("GET /hello HTTP/1.1\r\n\r\nGET /none HTTP/1.0\r\n\r\n", "");       // 200, 404
+    by_hand("what is this\r\n\r\n", "");                                        // 400
+    by_hand("POST /notes HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", "");  // 400
+    by_hand("POST /notes HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n", ""); // 413
+    by_hand("POST /notes HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "");  // 411
+
+    show(http_get(at + "/stop"));                              // 204
+    thread_wait(h);
+    print(hits);                                               // 20
+    file_delete("tests/zz_server.txt");
+    up = failed();
+    if up { print_fail(); }
+    print(up);                                                 // 0
+    return 0;
+}

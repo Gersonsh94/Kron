@@ -43,6 +43,7 @@ optimization is in Kron. Parts 1 to 5:
 | The first failure kept (30-11-2026) | a failure not yet read by `failed()` nor shown by `print_fail()` is no longer replaced by those after it: they are counted and the last one's message told after it; `text_to_int_or`, `text_to_real_or`; std_ui: a new window starts with nothing pressed, a release counts only after a press its UI saw, a button already down when the window came is not a press |
 | Functions with an array parameter in the text analysis (04-12-2026) | the walk that finds what a function does with its texts read the header up to the body and gave up at a ';' -- the one in an array parameter's size, `xs: [f64; 8192]` -- so such a function was left out: its text locals owned nothing (each `text_from_real` leaked), nothing it returned was new, and a text passed to it was never lent. The ';' counts only outside brackets now |
 | HTTPS (23-12-2026) | std_http: HTTP and HTTPS requests through WinHTTP (Windows) and libcurl (macOS, Linux); certificates checked by the system, redirects, timeouts, downloads to a file. The compiler is unchanged |
+| Web servers, names, texts changed by functions (23-12-2026) | std_server: an HTTP server in threads (fields, forms, cookies, files with ranges and ETag, connections kept), std_tls: its https on Linux through OpenSSL; std_dns: TCP by name; std_http on the web target through the browser. Compiler: a text local given to a function of the program that changes it in place and does not keep it stays owned and is freed (it leaked), and what such a function builds counts as new |
 | Fixed (04-11-2026, from the engine) | a call of 7+ arguments with a call among them lost stack each time; `s.items[i]` on a list, map or slice field read the list itself and its write replaced it; task_for with hooks of other shapes no longer fails the thread check; std_net: a shared UDP port, `net_udp_try_recv`, `net_nonblocking` |
 | 100% Kron (03-11-2026) | `main.asm`, `kron_all.asm`, `KRONPARTS.bat` and the `.inc` files are gone: the compiler is the Kron program `kron.kr`, built with `kronc kron.kr -o kronc.exe`; its calls into Windows are `main_os.kr` (an extern block of kernel32), its buffers `main_buf.kr`; it writes the same files, messages and exit codes as before |
 | No doors left (03-11-2026) | The doors are gone: every Kron part calls the others directly, the writers' flags and xarm's state are Kron globals, the shims are `xarm_tails.kr`; `runtime/runtime.asm` and `linker/linker.asm`, which nothing called, are gone too; main.asm (380 lines) is the only assembly written by hand |
@@ -501,7 +502,8 @@ but are not yet enforced.
 - `failed();` alone as a statement: write `if failed() { }` or keep the
   value.
 - Windows on macOS (`std_window`): `window_open` fails and says so.
-- On the web: running other programs and the network; files are in memory
+- On the web: running other programs and sockets (std_http asks through the
+  browser); files are in memory
   and each thread has its own descriptors.
 
 ---

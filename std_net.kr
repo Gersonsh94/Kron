@@ -14,6 +14,8 @@ kron_definitions
 //   net_recv(sock, address, capacity)  bytes received; 0 when the other side
 //                                      closed the connection
 //   net_close(sock)
+//   By name instead of by address: net_connect_to("example.com", 80), in
+//   std_dns.kr. A web server: std_server.kr. HTTPS requests: std_http.kr.
 //
 // UDP: datagrams, for games and discovery on a LAN.
 //   net_udp_open(port)                 a UDP socket on every interface; 0 any port
@@ -210,12 +212,12 @@ fn net_sys_listen(s: i64) -> i64 {
     var r: i64 = 0;
     if net_is_linux() {
         raw {
-            r = syscall(NET_SYS_LISTEN, s, 16);
+            r = syscall(NET_SYS_LISTEN, s, 128);
         }
         return net_linux(r);
     }
     raw {
-        r = call p_listen(s, 16);
+        r = call p_listen(s, 128);
     }
     return net_int(r);
 }

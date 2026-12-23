@@ -1,0 +1,780 @@
+kron_program
+kron_domain std_server;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_file.kr";
+acquire_domain "std_http_text.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- a web server.
+//
+//     fn app(q: i64) -> i64 {
+//         if server_is(q, "GET", "/hello") {
+//             return server_text(q, 200, "hello " + server_query(q, "name"));
+//         }
+//         if server_is(q, "POST", "/api/notes") {
+//             return server_json(q, 201, server_body(q));
+//         }
+//         return server_file(q, "public");        // the files of a folder
+//     }
+//
+//     fn main() -> i64 {
+//         server_run(8080, app);                  // http://localhost:8080
+//         return 0;
+//     }
+//
+// Running
+//   server_run(port, app)          answers with app until server_stop, on
+//                                  every interface; then returns 1
+//   server_run_local(port, app)    the same, for this computer only: what a
+//                                  proxy (Caddy, nginx) in front needs
+//   server_stop()                  from app or another thread: requests in
+//                                  hand are finished
+//   server_workers(n)              answer n at a time (32), before it runs
+//   server_max_body(bytes)         refuse a longer body (10 MB)
+//   HTTPS: server_tls(cert, key), in std_tls.kr
+// What was asked (texts q owns: copy with text(x) what outlives app)
+//   server_method(q)  server_path(q)       "GET", "/a b" (%20 decoded)
+//   server_is(q, method, path)             both at once
+//   server_body(q)  server_headers(q)
+// and as new texts, "" when it is not there
+//   server_query(q, name)          a field after the ?
+//   server_form(q, name)           a field of a form that was posted
+//   server_header(q, name)  server_cookie(q, name)
+// The answer, one for each request; each returns 1
+//   server_text(q, status, x)  server_html(q, status, x)
+//   server_json(q, status, x)
+//   server_reply(q, status, content_type, body)
+//   server_redirect(q, url)        303: the browser asks url with GET
+//   server_file(q, folder)         the file the path names, under folder
+//                                  and nowhere else; index.html for a
+//                                  folder, 404 when there is none. Parts of
+//                                  a file (a song's position) and "not
+//                                  changed since" are answered
+//   server_set_header(q, name, value)      before the answer: Set-Cookie...
+//
+// app runs in several threads at once: what it writes that others see is
+// shared var, under a lock (0 to 7, each after lock_init). An app that
+// answers nothing gives 404; one that fails gives 500, and the failure is
+// printed here, not sent.
+//
+// A connection is kept for more requests. One that sends nothing is let go
+// after 10 seconds, so 32 slow ones do not hold the server for long; a
+// server open to the internet still wants a proxy in front.
+//
+// Without std_tls this needs no library: on Linux the server is one file.
+// Lock 18 is the server's.
+// =========================================================================
+
+const SV_LOCK: i64 = 18;
+const SV_MAX: i64 = 256;
+const SV_HEAD_MAX: i64 = 32768;
+const SV_IDLE: i64 = 10000;              // milliseconds without a byte
+
+// a request is a list
+const SQ_CONN: i64 = 0;                  // the connection: sv_conn's numbers
+const SQ_METHOD: i64 = 1;
+const SQ_PATH: i64 = 2;
+const SQ_QUERY: i64 = 3;
+const SQ_HEAD: i64 = 4;
+const SQ_BODY: i64 = 5;
+const SQ_EXTRA: i64 = 6;                 // headers of the answer
+const SQ_SENT: i64 = 7;                  // 1 once answered
+const SQ_KEEP: i64 = 8;                  // the connection goes on after it
+
+// a connection: where its bytes come from and go
+const SC_SOCK: i64 = 0;
+const SC_TLS: i64 = 1;                   // std_tls's number, 0 for plain
+const SC_BROKEN: i64 = 2;
+
+shared var sv_app: fn(i64) -> i64;
+shared var sv_listener: i64;
+shared var sv_port: i64;
+shared var sv_on: i64;
+shared var sv_n: i64 = 32;
+shared var sv_body_max: i64 = 10485760;
+
+// what std_tls puts here; sv_secure 1 when it did
+shared var sv_secure: i64;
+shared var sv_tls_open: fn(i64) -> i64;              // a socket -> its number
+shared var sv_tls_read: fn(i64, i64, i64) -> i64;    // number, address, room
+shared var sv_tls_write: fn(i64, i64, i64) -> i64;
+shared var sv_tls_close: fn(i64) -> i64;
+
+// ------------------------------------------------------------- running ---
+
+fn server_workers(n: i64) -> i64 {
+    if n < 1 || n > SV_MAX {
+        fail "a server has 1 to 256 workers" hint "server_workers(32) is what it starts with";
+    }
+    sv_n = n;
+    return n;
+}
+
+fn server_max_body(bytes: i64) -> i64 {
+    if bytes < 0 {
+        fail "the largest body has to be 0 or more" hint "server_max_body(10485760) is what it starts with";
+    }
+    sv_body_max = bytes;
+    return bytes;
+}
+
+fn server_run(port: i64, app: fn(i64) -> i64) -> i64 {
+    sv_app = app;
+    return sv_start(net_listen(port), port);
+}
+
+fn server_run_local(port: i64, app: fn(i64) -> i64) -> i64 {
+    sv_app = app;
+    return sv_start(net_listen_on(127, 0, 0, 1, port), port);
+}
+
+fn sv_start(listener: i64, port: i64) -> i64 {
+    if failed() {
+        fail "the server could not take the port" hint "another program may have it, or ports under 1024 need permission: try 8080";
+    }
+    var h: [i64; 256];
+    var i: i64 = 0;
+    var n: i64 = 0;
+    sv_listener = listener;
+    sv_port = port;
+    sv_on = 1;
+    while i < sv_n {
+        h[n] = thread_start(&sv_worker, i);
+        if failed() == 0 { n = n + 1; }
+        i = i + 1;
+    }
+    if n == 0 {
+        // no threads here: this one answers
+        sv_worker(0);
+    }
+    i = 0;
+    while i < n {
+        thread_wait(h[i]);
+        i = i + 1;
+    }
+    net_close(listener);
+    return 1;
+}
+
+fn server_stop() -> i64 {
+    if sv_on == 0 { return 0; }
+    sv_on = 0;
+    return 1;
+}
+
+// One worker waits for the next connection, the others for their turn at
+// waiting; what it takes it answers itself.
+fn sv_worker(k: i64) -> i64 {
+    while sv_on {
+        var c: i64 = -1;
+        lock_take(SV_LOCK);
+        while sv_on && c == -1 {
+            // half a second at a time, to see server_stop
+            if net_sys_poll(sv_listener, 500) > 0 {
+                c = net_sys_accept(sv_listener);
+                if c == -1 { thread_yield(); }
+            }
+        }
+        lock_give(SV_LOCK);
+        if c != -1 {
+            sv_serve(c);
+        }
+    }
+    return k;
+}
+
+// sent at once; and a peer that takes nothing for a while does not keep a
+// worker for ever
+fn sv_send_limit(s: i64) -> i64 {
+    var v: [i64; 2];
+    v[0] = 1;                                // TCP_NODELAY: a file's headers
+    raw {                                    // and its bytes are two sends
+        if target_os() == 1 {
+            net_int(call p_setsockopt(s, 6, 1, &v, 4));
+            v[0] = SV_IDLE;                  // SO_SNDTIMEO, milliseconds
+            net_int(call p_setsockopt(s, 65535, 4101, &v, 4));
+        } else {
+            syscall(NET_SYS_SETSOCKOPT, s, NET_IPPROTO_TCP, 1, &v, 4);
+            v[0] = SV_IDLE / 1000;           // SO_SNDTIMEO, a timeval
+            v[1] = 0;
+            syscall(NET_SYS_SETSOCKOPT, s, NET_SOL_SOCKET, 21, &v, 16);
+        }
+    }
+    return 0;
+}
+
+fn sv_serve(s: i64) -> i64 {
+    var cn: [i64; 4];
+    cn[SC_SOCK] = s;
+    cn[SC_TLS] = 0;
+    cn[SC_BROKEN] = 0;
+    sv_send_limit(s);
+    if sv_secure {
+        cn[SC_TLS] = sv_tls_open(s);
+        if cn[SC_TLS] == 0 {
+            net_sys_close(s);
+            return 0;
+        }
+    }
+    var buf: i64 = text_new();
+    var go: i64 = 1;
+    while go {
+        raw { go = sv_one(&cn[0], buf); }
+        if cn[SC_BROKEN] || sv_on == 0 { go = 0; }
+    }
+    text_free(buf);
+    if failed() { go = 0; }                  // nothing stays for the next one
+    if cn[SC_TLS] != 0 {
+        sv_tls_close(cn[SC_TLS]);
+    }
+    net_sys_close(s);
+    return 0;
+}
+
+// ---------------------------------------------------------- the bytes ---
+
+// what arrived, at the end of buf: how many bytes, 0 when none will
+fn sv_more(cn: i64, buf: i64) -> i64 {
+    var room: [u8; 16384];
+    var n: i64 = 0;
+    var s: i64 = 0;
+    var t: i64 = 0;
+    raw {
+        s = peek(cn + SC_SOCK * 8);
+        t = peek(cn + SC_TLS * 8);
+        if t != 0 {
+            n = sv_tls_read(t, &room[0], 16384);
+        } else if net_sys_poll(s, SV_IDLE) > 0 {
+            n = net_sys_recv(s, &room[0], 16384);
+        }
+        if n > 0 {
+            var piece: i64 = text_from_bytes(&room[0], n);
+            text_add(buf, piece);
+            text_free(piece);
+        } else {
+            poke(cn + SC_BROKEN * 8, 1);
+            n = 0;
+        }
+    }
+    return n;
+}
+
+fn sv_write(cn: i64, p: i64, n: i64) -> i64 {
+    var done: i64 = 0;
+    var r: i64 = 0;
+    raw {
+        var s: i64 = peek(cn + SC_SOCK * 8);
+        var t: i64 = peek(cn + SC_TLS * 8);
+        while done < n {
+            var k: i64 = n - done;
+            if k > 1048576 { k = 1048576; }
+            if t != 0 {
+                r = sv_tls_write(t, p + done, k);
+            } else {
+                r = net_sys_send(s, p + done, k);
+            }
+            if r <= 0 {
+                poke(cn + SC_BROKEN * 8, 1);
+                return 0;
+            }
+            done = done + r;
+        }
+    }
+    return 1;
+}
+
+fn sv_write_text(cn: i64, x: i64) -> i64 {
+    var r: i64 = 0;
+    raw { r = sv_write(cn, text_view(x), text_len(x)); }
+    return r;
+}
+
+// an answer to what is not a request, and the end of the connection
+fn sv_refuse(cn: i64, status: i64) -> i64 {
+    var t: i64 = text("HTTP/1.1 ");
+    text_add(t, sv_reason(status));
+    text_add(t, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    sv_write_text(cn, t);
+    text_free(t);
+    return 0;
+}
+
+// --------------------------------------------------------- one request ---
+
+fn sv_digits(x: i64) -> i64 {
+    var n: i64 = text_len(x);
+    if n < 1 || n > 15 { return 0; }
+    var i: i64 = 0;
+    while i < n {
+        if text_at(x, i) < 48 || text_at(x, i) > 57 { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// how many headers of that name: two lengths are an attack, not a request
+fn sv_count(head: i64, name: i64) -> i64 {
+    var low: text = "\n" + text_lower(head);
+    return text_count(low, name);
+}
+
+// reads a request and answers it; 1 when the connection goes on
+fn sv_one(cn: i64, buf: i64) -> i64 {
+    var e: i64 = text_find(buf, "\r\n\r\n");
+    while e < 0 {
+        if text_len(buf) > SV_HEAD_MAX {
+            return sv_refuse(cn, 431);
+        }
+        if sv_more(cn, buf) == 0 { return 0; }
+        e = text_find(buf, "\r\n\r\n");
+    }
+    if e > SV_HEAD_MAX { return sv_refuse(cn, 431); }
+    // METHOD target HTTP/1.x
+    var eol: i64 = text_find(buf, "\r\n");
+    var line: text = text_part(buf, 0, eol);
+    var a: i64 = text_find(line, " ");
+    var b: i64 = -1;
+    if a > 0 { b = text_find_after(line, " ", a + 1); }
+    if b < 0 || text_find(text_part(line, b, text_len(line) - b), " HTTP/1.") != 0 {
+        return sv_refuse(cn, 400);
+    }
+    if text_at(line, a + 1) != 47 { return sv_refuse(cn, 400); }
+    var head: text = "";
+    if e > eol { head = text_part(buf, eol + 2, e - eol - 2); }
+    if sv_count(head, "\ntransfer-encoding") > 0 {
+        return sv_refuse(cn, 411);           // a body has to say its length
+    }
+    var need: i64 = 0;
+    var lens: i64 = sv_count(head, "\ncontent-length");
+    if lens > 0 {
+        var given: text = http_find_header(head, "content-length");
+        if lens > 1 || sv_digits(given) == 0 { return sv_refuse(cn, 400); }
+        need = text_to_int(given);
+        if need > sv_body_max { return sv_refuse(cn, 413); }
+    }
+    var end: i64 = e + 4 + need;
+    if text_len(buf) < end && text_same(text_lower(http_find_header(head, "expect")), "100-continue") {
+        sv_write_text(cn, "HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    while text_len(buf) < end {
+        if sv_more(cn, buf) == 0 { return 0; }
+    }
+    var keep: i64 = 1;
+    var says: text = text_lower(http_find_header(head, "connection"));
+    if text_contains(says, "close") || text_ends(line, "HTTP/1.0") { keep = 0; }
+    // the request: its texts are its own until sv_done
+    var target: text = text_part(line, a + 1, b - a - 1);
+    var m: i64 = text_find(target, "?");
+    if m < 0 { m = text_len(target); }
+    var q: i64 = list_new();
+    var part: i64 = 0;
+    list_add(q, cn);
+    part = text_part(line, 0, a);
+    list_add(q, part);
+    part = http_decode_path(text_part(target, 0, m));
+    list_add(q, part);
+    part = text_new();
+    if m < text_len(target) {
+        text_add(part, text_part(target, m + 1, text_len(target) - m - 1));
+    }
+    list_add(q, part);
+    part = text(head);
+    list_add(q, part);
+    part = text_part(buf, e + 4, need);
+    list_add(q, part);
+    part = text_new();
+    list_add(q, part);
+    list_add(q, 0);
+    list_add(q, keep);
+    // what came after this request is the next one's
+    if text_len(buf) == end {
+        text_clear(buf);
+    } else {
+        var rest: text = text_part(buf, end, text_len(buf) - end);
+        text_clear(buf);
+        text_add(buf, rest);
+    }
+    if text_find(list_get(q, SQ_PATH), text_nul()) >= 0 {
+        server_text(q, 400, "bad path\n");
+    } else {
+        sv_app(q);
+    }
+    if failed() {
+        print_fail();
+        if list_get(q, SQ_SENT) == 0 {
+            text_clear(list_get(q, SQ_EXTRA));
+            server_text(q, 500, "something went wrong\n");
+        }
+    }
+    if list_get(q, SQ_SENT) == 0 {
+        server_text(q, 404, "not found\n");
+    }
+    keep = list_get(q, SQ_KEEP);
+    var i: i64 = SQ_METHOD;
+    while i <= SQ_EXTRA {
+        text_free(list_get(q, i));
+        i = i + 1;
+    }
+    list_free(q);
+    return keep;
+}
+
+// a text of one 0 byte
+fn text_nul() -> text {
+    var t: text = text_new();
+    ht_byte(t, 0);
+    return t;
+}
+
+// ------------------------------------------------------ what was asked ---
+
+fn server_method(q: i64) -> text { return list_get(q, SQ_METHOD); }
+fn server_path(q: i64) -> text { return list_get(q, SQ_PATH); }
+fn server_headers(q: i64) -> text { return list_get(q, SQ_HEAD); }
+fn server_body(q: i64) -> text { return list_get(q, SQ_BODY); }
+
+// HEAD is GET without the body, which server_reply leaves out
+fn server_is(q: i64, method: i64, path: i64) -> i64 {
+    if text_same(list_get(q, SQ_PATH), path) == 0 { return 0; }
+    if text_same(list_get(q, SQ_METHOD), method) { return 1; }
+    return text_same(method, "GET") && text_same(list_get(q, SQ_METHOD), "HEAD");
+}
+
+fn server_query(q: i64, name: i64) -> text {
+    return http_find_field(list_get(q, SQ_QUERY), name);
+}
+
+fn server_form(q: i64, name: i64) -> text {
+    return http_find_field(list_get(q, SQ_BODY), name);
+}
+
+fn server_header(q: i64, name: i64) -> text {
+    return http_find_header(list_get(q, SQ_HEAD), name);
+}
+
+fn server_cookie(q: i64, name: i64) -> text {
+    var all: text = http_find_header(list_get(q, SQ_HEAD), "cookie");
+    var l: i64 = text_split(all, ";");
+    var found: text = text_new();
+    var i: i64 = 0;
+    var n: i64 = list_len(l);
+    while i < n {
+        var one: text = text_trim(list_get(l, i));
+        var e: i64 = text_find(one, "=");
+        if e > 0 {
+            if text_same(text_part(one, 0, e), name) {
+                text_add(found, text_part(one, e + 1, text_len(one) - e - 1));
+                i = n;
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return found;
+}
+
+// ---------------------------------------------------------- the answer ---
+
+// "200 OK"
+fn sv_reason(status: i64) -> text {
+    var t: text = text_new();
+    text_add_int(t, status);
+    switch status {
+        case 200: { text_add(t, " OK"); }
+        case 201: { text_add(t, " Created"); }
+        case 204: { text_add(t, " No Content"); }
+        case 206: { text_add(t, " Partial Content"); }
+        case 301: { text_add(t, " Moved Permanently"); }
+        case 302: { text_add(t, " Found"); }
+        case 303: { text_add(t, " See Other"); }
+        case 304: { text_add(t, " Not Modified"); }
+        case 400: { text_add(t, " Bad Request"); }
+        case 401: { text_add(t, " Unauthorized"); }
+        case 403: { text_add(t, " Forbidden"); }
+        case 404: { text_add(t, " Not Found"); }
+        case 405: { text_add(t, " Method Not Allowed"); }
+        case 409: { text_add(t, " Conflict"); }
+        case 411: { text_add(t, " Length Required"); }
+        case 413: { text_add(t, " Content Too Large"); }
+        case 416: { text_add(t, " Range Not Satisfiable"); }
+        case 422: { text_add(t, " Unprocessable Content"); }
+        case 429: { text_add(t, " Too Many Requests"); }
+        case 431: { text_add(t, " Request Header Fields Too Large"); }
+        case 500: { text_add(t, " Internal Server Error"); }
+        case 503: { text_add(t, " Service Unavailable"); }
+        default: { text_add(t, " Status"); }
+    }
+    return t;
+}
+
+// 1 when x can be written in a header: no line ends to start another with
+fn sv_plain(x: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(x, i);
+        if (c < 32 && c != 9) || c == 127 { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn server_set_header(q: i64, name: i64, value: i64) -> i64 {
+    if text_len(name) == 0 || sv_plain(name) == 0 || sv_plain(value) == 0 || text_find(name, ":") >= 0 || text_find(name, " ") >= 0 {
+        fail "a header is not well formed" hint "a name without spaces or :, and a value on one line";
+    }
+    var x: i64 = list_get(q, SQ_EXTRA);
+    text_add(x, name);
+    text_add(x, ": ");
+    text_add(x, value);
+    text_add(x, "\r\n");
+    return 1;
+}
+
+// the status line and the headers, for a body of n bytes, into t
+fn sv_head(q: i64, t: i64, status: i64, kind: i64, n: i64) -> i64 {
+    if status < 200 || status > 599 {
+        fail "a status is 200 to 599" hint "200 when all is well, 404 when there is no such thing";
+    }
+    if sv_plain(kind) == 0 {
+        fail "a content type has to be on one line" hint "text/html; charset=utf-8";
+    }
+    if list_get(q, SQ_SENT) {
+        fail "a request is answered once" hint "return after server_text, server_json, server_file...";
+    }
+    list_set(q, SQ_SENT, 1);
+    text_add(t, "HTTP/1.1 ");
+    text_add(t, sv_reason(status));
+    text_add(t, "\r\n");
+    if status != 204 && status != 304 {
+        if text_len(kind) > 0 {
+            text_add(t, "Content-Type: ");
+            text_add(t, kind);
+            text_add(t, "\r\n");
+        }
+        text_add(t, "Content-Length: ");
+        text_add_int(t, n);
+        text_add(t, "\r\n");
+    }
+    if list_get(q, SQ_KEEP) == 0 || sv_on == 0 {
+        text_add(t, "Connection: close\r\n");
+        list_set(q, SQ_KEEP, 0);
+    }
+    text_add(t, list_get(q, SQ_EXTRA));
+    text_add(t, "\r\n");
+    return 1;
+}
+
+fn server_reply(q: i64, status: i64, content_type: i64, body: i64) -> i64 {
+    var t: i64 = text_new();
+    var ok: i64 = sv_head(q, t, status, content_type, text_len(body));
+    if ok {
+        if status != 204 && status != 304 && text_same(list_get(q, SQ_METHOD), "HEAD") == 0 {
+            text_add(t, body);               // one send for both
+        }
+        sv_write_text(list_get(q, SQ_CONN), t);
+    }
+    text_free(t);
+    return ok;
+}
+
+fn server_text(q: i64, status: i64, x: i64) -> i64 {
+    return server_reply(q, status, "text/plain; charset=utf-8", x);
+}
+
+fn server_html(q: i64, status: i64, x: i64) -> i64 {
+    return server_reply(q, status, "text/html; charset=utf-8", x);
+}
+
+fn server_json(q: i64, status: i64, x: i64) -> i64 {
+    return server_reply(q, status, "application/json", x);
+}
+
+fn server_redirect(q: i64, url: i64) -> i64 {
+    if server_set_header(q, "Location", url) == 0 { return 0; }
+    return server_reply(q, 303, "", "");
+}
+
+// --------------------------------------------------------------- files ---
+
+fn sv_kind(path: i64) -> text {
+    var p: text = text_lower(path);
+    if text_ends(p, ".html") || text_ends(p, ".htm") { return text("text/html; charset=utf-8"); }
+    if text_ends(p, ".css") { return text("text/css; charset=utf-8"); }
+    if text_ends(p, ".js") || text_ends(p, ".mjs") { return text("text/javascript; charset=utf-8"); }
+    if text_ends(p, ".json") { return text("application/json"); }
+    if text_ends(p, ".wasm") { return text("application/wasm"); }
+    if text_ends(p, ".txt") || text_ends(p, ".md") { return text("text/plain; charset=utf-8"); }
+    if text_ends(p, ".xml") { return text("application/xml"); }
+    if text_ends(p, ".csv") { return text("text/csv; charset=utf-8"); }
+    if text_ends(p, ".pdf") { return text("application/pdf"); }
+    if text_ends(p, ".zip") { return text("application/zip"); }
+    if text_ends(p, ".png") { return text("image/png"); }
+    if text_ends(p, ".jpg") || text_ends(p, ".jpeg") { return text("image/jpeg"); }
+    if text_ends(p, ".gif") { return text("image/gif"); }
+    if text_ends(p, ".webp") { return text("image/webp"); }
+    if text_ends(p, ".svg") { return text("image/svg+xml"); }
+    if text_ends(p, ".ico") { return text("image/x-icon"); }
+    if text_ends(p, ".mp3") { return text("audio/mpeg"); }
+    if text_ends(p, ".wav") { return text("audio/wav"); }
+    if text_ends(p, ".ogg") || text_ends(p, ".opus") { return text("audio/ogg"); }
+    if text_ends(p, ".mp4") { return text("video/mp4"); }
+    if text_ends(p, ".webm") { return text("video/webm"); }
+    if text_ends(p, ".woff2") { return text("font/woff2"); }
+    return text("application/octet-stream");
+}
+
+// 1 when path stays under its folder on every system: no .. to go up, no \
+// or : that Windows reads its own way, no // that a browser would take for
+// another host in a redirect, no name that starts with a dot (.git, .env)
+fn sv_safe(path: i64) -> i64 {
+    if text_starts(path, "/") == 0 { return 0; }
+    if text_find(path, "\\") >= 0 || text_find(path, ":") >= 0 { return 0; }
+    if text_find(path, "//") >= 0 || text_find(path, "/.") >= 0 { return 0; }
+    return sv_plain(path);
+}
+
+// "bytes=a-b", "bytes=a-", "bytes=-last" of a file of size bytes into
+// r[0], r[1] (first, last): 1; 0 when it says nothing usable, -1 outside
+fn sv_range(x: i64, size: i64, r: i64) -> i64 {
+    var d: i64 = text_find(x, "-");
+    if text_starts(x, "bytes=") == 0 || text_find(x, ",") >= 0 || d < 6 { return 0; }
+    var a: i64 = sv_number(x, 6, d);
+    var b: i64 = sv_number(x, d + 1, text_len(x));
+    var first: i64 = a;
+    var last: i64 = size - 1;
+    if a == -2 || b == -2 || (a == -1 && b == -1) { return 0; }
+    if a == -1 {
+        first = size - b;
+        if first < 0 { first = 0; }
+        if b == 0 { return -1; }
+    } else if b >= 0 {
+        if b < a { return 0; }
+        if b < last { last = b; }
+    }
+    if first >= size { return -1; }
+    raw {
+        poke(r, first);
+        poke(r + 8, last);
+    }
+    return 1;
+}
+
+// the number written in x from i to end: -1 when nothing is, -2 when it is
+// no number
+fn sv_number(x: i64, i: i64, end: i64) -> i64 {
+    var t: text = text_trim(text_part(x, i, end - i));
+    if text_len(t) == 0 { return -1; }
+    if sv_digits(t) == 0 { return -2; }
+    return text_to_int(t);
+}
+
+fn server_file(q: i64, folder: i64) -> i64 {
+    var path: i64 = list_get(q, SQ_PATH);
+    var method: i64 = list_get(q, SQ_METHOD);
+    if text_same(method, "GET") == 0 && text_same(method, "HEAD") == 0 {
+        server_set_header(q, "Allow", "GET, HEAD");
+        return server_text(q, 405, "GET and HEAD only\n");
+    }
+    if sv_safe(path) == 0 {
+        return server_text(q, 404, "not found\n");
+    }
+    var file: i64 = text(folder);
+    text_add(file, path);
+    var r: i64 = sv_file(q, path, file);
+    text_free(file);
+    return r;
+}
+
+fn sv_file(q: i64, path: i64, file: i64) -> i64 {
+    if text_ends(path, "/") {
+        text_add(file, "index.html");
+    } else if dir_exists(file) {
+        // the page's own addresses count from the folder
+        var to: text = text_replace(http_encode(path), "%2F", "/");
+        text_add(to, "/");
+        return server_redirect(q, to);
+    }
+    if file_exists(file) == 0 {
+        return server_text(q, 404, "not found\n");
+    }
+    var f: i64 = file_open(file, "r");
+    if failed() || f == 0 {
+        return server_text(q, 404, "not found\n");
+    }
+    var size: i64 = file_size(f);
+    var tag: text = text("\"");
+    text_add_int(tag, size);
+    text_add(tag, "-");
+    text_add_int(tag, file_modified_ms(file));
+    text_add(tag, "\"");
+    server_set_header(q, "ETag", tag);
+    server_set_header(q, "Cache-Control", "no-cache");       // ask again, 304
+    if text_same(server_header(q, "if-none-match"), tag) {
+        file_close(f);
+        return server_reply(q, 304, "", "");
+    }
+    server_set_header(q, "Accept-Ranges", "bytes");
+    var rg: [i64; 2];
+    var got: i64 = 0;
+    var status: i64 = 200;
+    rg[0] = 0;
+    rg[1] = size - 1;
+    var asked: text = server_header(q, "range");
+    if text_len(asked) > 0 {
+        raw { got = sv_range(asked, size, &rg[0]); }
+        if got != 0 {
+            var cr: text = text("bytes ");
+            if got == 1 {
+                text_add_int(cr, rg[0]);
+                text_add(cr, "-");
+                text_add_int(cr, rg[1]);
+                status = 206;
+            } else {
+                text_add(cr, "*");
+            }
+            text_add(cr, "/");
+            text_add_int(cr, size);
+            server_set_header(q, "Content-Range", cr);
+            if got == -1 {
+                file_close(f);
+                return server_text(q, 416, "outside the file\n");
+            }
+        }
+    }
+    var head: i64 = text_new();
+    var ok: i64 = sv_head(q, head, status, sv_kind(file), rg[1] - rg[0] + 1);
+    if ok {
+        ok = sv_write_text(list_get(q, SQ_CONN), head);
+        if text_same(list_get(q, SQ_METHOD), "HEAD") == 0 && ok {
+            sv_send_part(q, f, rg[0], rg[1] + 1);
+        }
+    }
+    text_free(head);
+    file_close(f);
+    return 1;
+}
+
+// the file's bytes from at up to end
+fn sv_send_part(q: i64, f: i64, from: i64, end: i64) -> i64 {
+    var room: [u8; 65536];
+    var at: i64 = from;
+    while at < end {
+        var n: i64 = end - at;
+        if n > 65536 { n = 65536; }
+        raw {
+            n = file_read_at(f, at, &room[0], n);
+            if n <= 0 || failed() {
+                // cut short since it was measured: the length promised
+                // cannot be kept, and closing says so
+                list_set(q, SQ_KEEP, 0);
+                return 0;
+            }
+            if sv_write(list_get(q, SQ_CONN), &room[0], n) == 0 { return 0; }
+        }
+        at = at + n;
+    }
+    return 1;
+}
