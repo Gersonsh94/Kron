@@ -1,0 +1,589 @@
+kron_program
+kron_domain std_multipart;
+kron_imports
+acquire_domain "std_file.kr";
+acquire_domain "std_http_text.kr";
+acquire_domain "std_deflate.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- multipart/form-data (RFC 7578), what a page's
+// form sends when it has files. std_server reads it with this; see there
+// for how a program gets at the files (server_upload).
+//
+// A file that was sent, u:
+//   upload_field(u)                the name of the form's field
+//   upload_name(u)                 the file's name, made safe: no folders, no
+//                                  characters or names some system refuses
+//   upload_type(u)                 what the browser says it is, "image/png":
+//                                  a claim, not a check
+//   upload_size(u)                 bytes
+//   upload_data(u)                 all of it, a new text
+//   upload_save(u, path)           into a file of that name, over one that
+//                                  was there. A large one, on disk already,
+//                                  is only renamed: then u is spent
+//   upload_save_in(u, folder)      into the folder by its own name, with a
+//                                  number when that is taken: "cat (2).png".
+//                                  Returns the path, a new text
+// They are texts and files of the request: what was not saved is gone when
+// the program has answered.
+//
+// The reader takes the bytes as they come, pieces of any length, and keeps a
+// long file on disk (over 1 MB, or when they fill half of the memory they
+// may have together), when it is given a folder for that:
+//   up_new(boundary, folder, most)    folder 0: everything in memory, most
+//                                  bytes of it
+//   up_feed(p, address, n)         1; 0 malformed, -1 too much for memory,
+//                                  -2 the disk refused
+//   up_end(p)                      the parts, a list, and the reader is no
+//                                  more; 0 when it was not whole
+//   up_free(parts)                 with the files nobody saved
+//   up_boundary(content_type)      a new text, "" when it is no such form
+// Lock 27 is this module's.
+// =========================================================================
+
+const UP_LOCK: i64 = 27;
+const UP_SPILL: i64 = 1048576;           // in memory up to here
+const UP_CAP: i64 = 131072;
+const UP_PARTS: i64 = 1000;
+const UP_HEAD: i64 = 16384;
+
+// the reader: a block, numbers first and then what waits to be understood
+const UP_STATE: i64 = 0;                 // US_
+const UP_N: i64 = 8;
+const UP_MARK: i64 = 16;                 // a text: CR LF - - boundary
+const UP_LIST: i64 = 24;
+const UP_NOW: i64 = 32;                  // the part being read
+const UP_DIR: i64 = 40;                  // a text, 0 for none
+const UP_MOST: i64 = 48;
+const UP_HELD: i64 = 56;                 // bytes in memory
+const UP_SKIP: i64 = 64;                 // 256 numbers: how far to jump
+const UP_BUF: i64 = 2112;
+
+const US_BEFORE: i64 = 0;                // up to the first mark
+const US_AFTER: i64 = 1;                 // right after one
+const US_HEAD: i64 = 2;
+const US_DATA: i64 = 3;
+const US_DONE: i64 = 4;
+
+// a part is a list
+const PT_FIELD: i64 = 0;
+const PT_NAME: i64 = 1;                  // as it was sent
+const PT_TYPE: i64 = 2;
+const PT_DATA: i64 = 3;                  // a text, or 0
+const PT_PATH: i64 = 4;                  // or where it is on disk, or 0
+const PT_SIZE: i64 = 5;
+const PT_IS_FILE: i64 = 6;
+const PT_FILE: i64 = 7;                  // the file while it is written
+
+// ------------------------------------------------------- small things ---
+
+fn up_add(t: i64, p: i64, n: i64) -> i64 {
+    lock_take(16);
+    tx_add_bytes(t, p, n);
+    var bad: i64 = hp_take_err();
+    lock_give(16);
+    return bad == 0;
+}
+
+// where x starts among the n bytes at p, -1 nowhere. skip says for a byte
+// how far the end of x can be moved when that byte is under it
+fn up_find(p: i64, n: i64, x: i64, m: i64, skip: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        var last: i64 = peek8(x + m - 1);
+        while i + m <= n {
+            var c: i64 = peek8(p + i + m - 1);
+            if c == last {
+                var k: i64 = 0;
+                while k < m && peek8(p + i + k) == peek8(x + k) { k = k + 1; }
+                if k == m { return i; }
+            }
+            i = i + peek(skip + c * 8);
+        }
+    }
+    return -1;
+}
+
+// the value of a header's parameter, name="value" or name=value; "" when it
+// is not there
+fn up_param(x: i64, name: i64) -> text {
+    var out: text = text_new();
+    var n: i64 = text_len(x);
+    var i: i64 = text_find(x, ";");
+    while i >= 0 && i < n {
+        i = i + 1;
+        while i < n && (text_at(x, i) == 32 || text_at(x, i) == 9) { i = i + 1; }
+        var start: i64 = i;
+        while i < n && text_at(x, i) != 61 && text_at(x, i) != 59 { i = i + 1; }
+        var it: i64 = text_same(text_lower(text_trim(text_part(x, start, i - start))), name);
+        if i < n && text_at(x, i) == 61 {
+            i = i + 1;
+            var quoted: i64 = 0;
+            if i < n && text_at(x, i) == 34 {
+                quoted = 1;
+                i = i + 1;
+            }
+            while i < n {
+                var c: i64 = text_at(x, i);
+                if quoted && c == 34 {
+                    i = i + 1;
+                    break;
+                }
+                if quoted == 0 && (c == 59 || c == 32) { break; }
+                if quoted && c == 92 && i + 1 < n {
+                    // \" and \\ are what curl writes; any other \ is a
+                    // Windows path's
+                    if text_at(x, i + 1) == 34 || text_at(x, i + 1) == 92 {
+                        i = i + 1;
+                        c = text_at(x, i);
+                    }
+                }
+                if it { ht_byte(out, c); }
+                i = i + 1;
+            }
+            if it { return out; }
+        }
+        while i < n && text_at(x, i) != 59 { i = i + 1; }
+    }
+    return out;
+}
+
+// browsers write a " and line ends inside a name as %22, %0D and %0A, and a
+// % as it is: only those three are read back
+fn up_plain(x: i64) -> text {
+    return text_replace(text_replace(text_replace(x, "%22", "\""), "%0D", "\r"), "%0A", "\n");
+}
+
+fn up_boundary(kind: i64) -> text {
+    var low: text = text_lower(kind);
+    if text_starts(low, "multipart/form-data") == 0 { return ""; }
+    var b: text = up_param(kind, "boundary");
+    if text_len(b) > 200 { return ""; }
+    return b;
+}
+
+fn up_random_name() -> text {
+    var r: [i64; 2];
+    var t: text = "up-";
+    var i: i64 = 0;
+    raw { ht_random(&r[0], 16); }
+    while i < 32 {
+        var d: i64 = (r[i / 16] >> ((i % 16) * 4)) & 15;
+        if d < 10 { text_add_char(t, 48 + d); } else { text_add_char(t, 87 + d); }
+        i = i + 1;
+    }
+    text_add(t, ".part");
+    return t;
+}
+
+// ------------------------------------------------------------ reading ---
+
+fn up_new(boundary: i64, folder: i64, most: i64) -> i64 {
+    var p: i64 = df_mem(UP_BUF + UP_CAP);
+    var i: i64 = 0;
+    if p == 0 { return 0; }
+    var mark: i64 = text("\r\n--");
+    text_add(mark, boundary);
+    var dir: i64 = 0;
+    if folder != 0 { dir = text(folder); }
+    raw {
+        poke(p + UP_MARK, mark);
+        poke(p + UP_LIST, list_new());
+        poke(p + UP_DIR, dir);
+        poke(p + UP_MOST, most);
+        // the first mark has no line before it: one is put there
+        poke16(p + UP_BUF, 0x0A0D);
+        poke(p + UP_N, 2);
+        var m: i64 = text_len(mark);
+        while i < 256 {
+            poke(p + UP_SKIP + i * 8, m);
+            i = i + 1;
+        }
+        i = 0;
+        while i < m - 1 {
+            poke(p + UP_SKIP + text_at(mark, i) * 8, m - 1 - i);
+            i = i + 1;
+        }
+    }
+    return p;
+}
+
+// n bytes of the part that is being read: as up_feed
+fn up_take(p: i64, a: i64, n: i64) -> i64 {
+    var part: i64 = 0;
+    var dir: i64 = 0;
+    var held: i64 = 0;
+    var most: i64 = 0;
+    raw {
+        part = peek(p + UP_NOW);
+        dir = peek(p + UP_DIR);
+        held = peek(p + UP_HELD);
+        most = peek(p + UP_MOST);
+    }
+    if n == 0 { return 1; }
+    var size: i64 = list_get(part, PT_SIZE);
+    if list_get(part, PT_FILE) == 0 && dir != 0 && list_get(part, PT_IS_FILE) && (size + n > UP_SPILL || held + n > most / 2) {
+        // too long to keep, or half the memory is taken (the other half is for
+        // the fields that are text): what there is of it goes to a file, and
+        // the rest
+        var path: i64 = text(dir);
+        text_add(path, "/");
+        text_add(path, up_random_name());
+        var f: i64 = file_open(path, "w");
+        if failed() {
+            text_free(path);
+            return -2;
+        }
+        list_set(part, PT_PATH, path);
+        list_set(part, PT_FILE, f);
+        file_write(f, list_get(part, PT_DATA));
+        if failed() { return -2; }
+        text_free(list_get(part, PT_DATA));
+        list_set(part, PT_DATA, 0);
+        held = held - size;
+    }
+    if list_get(part, PT_FILE) != 0 {
+        raw { file_write_at(list_get(part, PT_FILE), size, a, n); }
+        if failed() { return -2; }
+    } else {
+        held = held + n;
+        if held > most { return -1; }
+        if up_add(list_get(part, PT_DATA), a, n) == 0 { return -1; }
+    }
+    raw { poke(p + UP_HELD, held); }
+    list_set(part, PT_SIZE, size + n);
+    return 1;
+}
+
+fn up_close_part(p: i64) -> i64 {
+    raw {
+        var part: i64 = peek(p + UP_NOW);
+        if part != 0 {
+            if list_get(part, PT_FILE) != 0 { file_close(list_get(part, PT_FILE)); }
+            list_set(part, PT_FILE, 0);
+        }
+        poke(p + UP_NOW, 0);
+    }
+    return 1;
+}
+
+// a part starts, with these headers; 0 when it has no name
+fn up_open_part(p: i64, head: i64) -> i64 {
+    var says: text = http_find_header(head, "content-disposition");
+    if text_starts(text_lower(says), "form-data") == 0 { return 0; }
+    var part: i64 = list_new();
+    var t: i64 = up_plain(up_param(says, "name"));
+    var named: i64 = text_len(t) > 0;
+    list_add(part, t);
+    t = up_plain(up_param(says, "filename"));
+    list_add(part, t);
+    t = text(http_find_header(head, "content-type"));
+    list_add(part, t);
+    t = text_new();
+    list_add(part, t);
+    list_add(part, 0);
+    list_add(part, 0);
+    list_add(part, text_contains(text_lower(says), "filename="));
+    list_add(part, 0);
+    raw {
+        list_add(peek(p + UP_LIST), part);
+        poke(p + UP_NOW, part);
+        if list_len(peek(p + UP_LIST)) > UP_PARTS { return 0; }
+    }
+    return named;
+}
+
+// what waits, understood as far as it goes: as up_feed
+fn up_work(p: i64) -> i64 {
+    var buf: i64 = p + UP_BUF;
+    var at: i64 = 0;                         // done with, of what waits
+    var r: i64 = 1;
+    raw {
+        var n: i64 = peek(p + UP_N);
+        var m: i64 = text_len(peek(p + UP_MARK));
+        var mark: i64 = text_view(peek(p + UP_MARK));
+        var going: i64 = 1;
+        while going && r == 1 {
+            var state: i64 = peek(p + UP_STATE);
+            var i: i64 = 0;
+            if state == US_DATA || state == US_BEFORE {
+                i = up_find(buf + at, n - at, mark, m, p + UP_SKIP);
+                var upto: i64 = i;
+                if i < 0 {
+                    // the end of what waits may be the start of a mark
+                    upto = n - at - (m - 1);
+                    if upto < 0 { upto = 0; }
+                    going = 0;
+                }
+                if state == US_DATA { r = up_take(p, buf + at, upto); }
+                at = at + upto;
+                if i >= 0 && r == 1 {
+                    at = at + m;
+                    up_close_part(p);
+                    poke(p + UP_STATE, US_AFTER);
+                }
+            } else if state == US_AFTER {
+                if n - at < 2 { break; }
+                var two: i64 = peek16(buf + at) & 65535;
+                if two == 0x2D2D {
+                    poke(p + UP_STATE, US_DONE);
+                } else if two == 0x0A0D {
+                    at = at + 2;
+                    poke(p + UP_STATE, US_HEAD);
+                } else if (two & 255) == 32 || (two & 255) == 9 {
+                    at = at + 1;
+                } else {
+                    r = 0;
+                }
+            } else if state == US_HEAD {
+                i = at;
+                while i + 4 <= n && (peek32(buf + i) & 0xFFFFFFFF) != 0x0A0D0A0D { i = i + 1; }
+                if i + 4 > n {
+                    if n - at > UP_HEAD { r = 0; }
+                    break;
+                }
+                var head: i64 = text_from_bytes(buf + at, i - at);
+                if up_open_part(p, head) == 0 { r = 0; }
+                text_free(head);
+                at = i + 4;
+                poke(p + UP_STATE, US_DATA);
+            } else {
+                at = n;                      // what follows the end is nothing
+                going = 0;
+            }
+        }
+        if at > 0 {
+            hp_copy(buf, buf + at, n - at);
+            poke(p + UP_N, n - at);
+        }
+    }
+    return r;
+}
+
+fn up_feed(p: i64, a: i64, n: i64) -> i64 {
+    var at: i64 = 0;
+    var r: i64 = 1;
+    raw {
+        while at < n && r == 1 {
+            var have: i64 = peek(p + UP_N);
+            var k: i64 = n - at;
+            if k > UP_CAP - have { k = UP_CAP - have; }
+            if k == 0 { return 0; }
+            hp_copy(p + UP_BUF + have, a + at, k);
+            poke(p + UP_N, have + k);
+            at = at + k;
+            r = up_work(p);
+        }
+    }
+    return r;
+}
+
+fn up_end(p: i64) -> i64 {
+    var l: i64 = 0;
+    var whole: i64 = 0;
+    up_close_part(p);
+    raw {
+        l = peek(p + UP_LIST);
+        whole = peek(p + UP_STATE) == US_DONE;
+        text_free(peek(p + UP_MARK));
+        if peek(p + UP_DIR) != 0 { text_free(peek(p + UP_DIR)); }
+    }
+    df_drop(p);
+    if whole { return l; }
+    up_free(l);
+    return 0;
+}
+
+fn up_free(parts: i64) -> i64 {
+    var i: i64 = 0;
+    while i < list_len(parts) {
+        var part: i64 = list_get(parts, i);
+        text_free(list_get(part, PT_FIELD));
+        text_free(list_get(part, PT_NAME));
+        text_free(list_get(part, PT_TYPE));
+        if list_get(part, PT_DATA) != 0 { text_free(list_get(part, PT_DATA)); }
+        if list_get(part, PT_PATH) != 0 {
+            file_delete(list_get(part, PT_PATH));
+            if failed() { }                  // somebody took it away
+            text_free(list_get(part, PT_PATH));
+        }
+        list_free(part);
+        i = i + 1;
+    }
+    list_free(parts);
+    return 1;
+}
+
+// the whole of a body in memory: its parts, 0 when it is malformed
+fn up_all(boundary: i64, body: i64) -> i64 {
+    var p: i64 = up_new(boundary, 0, text_len(body) + 1);
+    if p == 0 { return 0; }
+    var copy: i64 = text(body);              // read by address
+    raw { up_feed(p, text_view(copy), text_len(copy)); }
+    text_free(copy);
+    return up_end(p);
+}
+
+// ---------------------------------------------- a file that was sent ---
+
+fn upload_field(u: i64) -> text { return text(list_get(u, PT_FIELD)); }
+fn upload_type(u: i64) -> text { return text(list_get(u, PT_TYPE)); }
+fn upload_size(u: i64) -> i64 { return list_get(u, PT_SIZE); }
+
+// names Windows keeps for itself, whatever comes after a dot
+fn up_reserved(name: i64) -> i64 {
+    var dot: i64 = text_find(name, ".");
+    if dot < 0 { dot = text_len(name); }
+    var base: text = text_lower(text_trim(text_part(name, 0, dot)));
+    if text_same(base, "con") || text_same(base, "prn") || text_same(base, "aux") || text_same(base, "nul") { return 1; }
+    if text_len(base) == 4 && (text_starts(base, "com") || text_starts(base, "lpt")) {
+        return text_at(base, 3) >= 48 && text_at(base, 3) <= 57;
+    }
+    return 0;
+}
+
+fn up_is_utf8(x: i64) -> i64 {
+    var copy: i64 = text(x);
+    var good: i64 = 0;
+    raw { good = ht_utf8(text_view(copy), text_len(copy)); }
+    text_free(copy);
+    return good;
+}
+
+fn upload_name(u: i64) -> text {
+    var x: text = text(list_get(u, PT_NAME));
+    var n: i64 = text_len(x);
+    var i: i64 = 0;
+    var start: i64 = 0;
+    while i < n {
+        if text_at(x, i) == 47 || text_at(x, i) == 92 { start = i + 1; }
+        i = i + 1;
+    }
+    var good: i64 = up_is_utf8(x);
+    var t: text = text_new();
+    i = start;
+    while i < n {
+        var c: i64 = text_at(x, i);
+        if c < 32 || c == 127 || c == 34 || c == 42 || c == 58 || c == 60 || c == 62 || c == 63 || c == 124 || (c > 127 && good == 0) { c = 95; }
+        if c == 46 && text_len(t) == 0 { c = 95; }       // a hidden one
+        ht_byte(t, c);
+        i = i + 1;
+    }
+    // neither a dot nor a space at the end: Windows drops them
+    n = text_len(t);
+    while n > 0 && (text_at(t, n - 1) == 46 || text_at(t, n - 1) == 32) { n = n - 1; }
+    t = text_trim(text_part(t, 0, n));
+    n = text_len(t);
+    if n > 150 {
+        // cut in its middle, before a whole character: the end says its kind
+        var dot: i64 = n - 1;
+        while dot > n - 20 && text_at(t, dot) != 46 { dot = dot - 1; }
+        var tail: text = "";
+        if text_at(t, dot) == 46 { tail = text_part(t, dot, n - dot); }
+        i = 120;
+        while i > 0 && (text_at(t, i) & 192) == 128 { i = i - 1; }
+        t = text_part(t, 0, i) + tail;
+    }
+    if text_len(t) == 0 { return "file"; }
+    if up_reserved(t) { return "_" + t; }
+    return t;
+}
+
+fn upload_data(u: i64) -> text {
+    if list_get(u, PT_DATA) != 0 { return text(list_get(u, PT_DATA)); }
+    if list_get(u, PT_PATH) == 0 {
+        fail "that file was saved already" hint "read it from where upload_save put it";
+    }
+    var t: text = file_read_all(list_get(u, PT_PATH));
+    if failed() {
+        fail "the file could not be read back" hint "somebody emptied the folder of server_max_upload";
+    }
+    return t;
+}
+
+// from one place to another, for when they are on different disks
+fn up_copy(from_path: i64, to: i64) -> i64 {
+    var room: [u8; 65536];
+    var at: i64 = 0;
+    var ok: i64 = 0;
+    var a: i64 = file_open(from_path, "r");
+    if failed() { return 0; }
+    var b: i64 = file_open(to, "w");
+    if failed() {
+        file_close(a);
+        return 0;
+    }
+    raw {
+        while 1 {
+            var n: i64 = file_read_at(a, at, &room[0], 65536);
+            if failed() { break; }
+            if n == 0 {
+                ok = 1;
+                break;
+            }
+            file_write_at(b, at, &room[0], n);
+            if failed() { break; }
+            at = at + n;
+        }
+    }
+    file_close(a);
+    file_close(b);
+    return ok;
+}
+
+fn upload_save(u: i64, path: i64) -> i64 {
+    if list_get(u, PT_DATA) != 0 {
+        file_write_all(path, list_get(u, PT_DATA));
+        if failed() {
+            fail "the file could not be saved" hint "does the folder exist, and may this program write there?";
+        }
+        return 1;
+    }
+    var here: i64 = list_get(u, PT_PATH);
+    if here == 0 {
+        fail "that file was saved already" hint "copy it from where upload_save put it";
+    }
+    file_rename(here, path);
+    if failed() {
+        if up_copy(here, path) == 0 {
+            fail "the file could not be saved" hint "does the folder exist, and may this program write there?";
+        }
+        file_delete(here);
+        if failed() { }
+    }
+    text_free(here);
+    list_set(u, PT_PATH, 0);
+    return 1;
+}
+
+// folder/cat.png, or with a k from 2 on folder/cat (k).png; the name's
+// ending starts at dot
+fn up_path(folder: i64, name: i64, dot: i64, k: i64) -> text {
+    var t: text = text(folder) + "/" + text_part(name, 0, dot);
+    if k > 1 { text_add(t, " (" + text_from_int(k) + ")"); }
+    text_add(t, text_part(name, dot, text_len(name) - dot));
+    return t;
+}
+
+fn upload_save_in(u: i64, folder: i64) -> text {
+    var name: text = upload_name(u);
+    var dot: i64 = text_len(name) - 1;
+    while dot > 0 && text_at(name, dot) != 46 { dot = dot - 1; }
+    if dot <= 0 { dot = text_len(name); }
+    var path: text = up_path(folder, name, dot, 1);
+    var k: i64 = 2;
+    // two requests with one name do not get the same path
+    lock_take(UP_LOCK);
+    while file_exists(path) {
+        path = up_path(folder, name, dot, k);
+        k = k + 1;
+    }
+    upload_save(u, path);
+    var bad: i64 = failed();
+    lock_give(UP_LOCK);
+    if bad {
+        fail "the file could not be saved" hint "does the folder exist, and may this program write there?";
+    }
+    return path;
+}

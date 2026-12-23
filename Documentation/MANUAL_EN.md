@@ -508,9 +508,9 @@ fn main() {
   its kin, or passes to functions that only read, owns the texts it is
   given (a `"..."`, a joined text, a new text): each one is freed when the
   local is written again -- a `var` in a loop each round -- and the last
-  when the function returns. Written once with a `"..."` and never
+  when the function returns, unless `return t;` gives it to the caller. Written once with a `"..."` and never
   changed, it is the `"..."` itself and no text is made. A local whose
-  text goes into a global, a field, a list, another name or the result
+  text goes into a global, a field, a list or another name
   keeps it, and the program frees it with `text_free`.
 - A function of the program that changes a text it is given
   (`fn row(t: text, n: i64)` with `text_add(t, ...)` inside) and does not
@@ -522,7 +522,7 @@ fn main() {
   program declared `-> text` gives when every one of its returns is a new
   text: a join, a call of such a function, or a local every write of
   which is one (or a `"..."`) and that is never kept or given to another
-  name. A function that returns a global, an element of a list, or a text
+  name; a `return "";` among them gives a copy, a new text too. A function that returns a global, an element of a list, or a text
   it also kept gives no new text, and nothing it gives is freed. A new
   text passed straight to a function that only reads it
   (`ui_text(x, y, text_from_real(v, 3))`) is freed when the call returns,
@@ -787,7 +787,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_chan.kr` | channels between threads |
 | `std_net.kr` | TCP: `net_listen` `net_accept` `net_connect` `net_send` `net_recv` `net_close`; UDP: `net_udp_open` `net_udp_open_shared` (a port other sockets use too) `net_udp_send` `net_udp_recv` `net_udp_try_recv` (never waits: -1 when nothing is there) `net_udp_broadcast`; `net_wait`, `net_nonblocking`; on Windows and Linux |
 | `std_http.kr` | HTTP and HTTPS requests: `http_get` `http_post` `http_request` `http_download` `http_status` `http_ok` `http_body` `http_header` `http_headers` `http_url` `http_free` `http_encode` `http_set_timeout` `http_set_max_body`; below |
-| `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_redirect` `server_file` `server_stop`; below |
+| `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_upload` `server_uploads` `server_max_upload` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_redirect` `server_file` `server_stop`; below |
 | `std_tls.kr` | `server_tls(cert, key)`: https and HTTP/2 for that server |
 | `std_http2.kr` | `server_http2()`: HTTP/2 without TLS too, for a proxy; `server_tls` brings it |
 | `std_websocket.kr` | WebSocket, as a client: `ws_open` `ws_open_with` `ws_wait` `ws_data` `ws_send` `ws_send_bytes` `ws_close` `ws_code`; below |
@@ -795,6 +795,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_deflate.kr` | `deflate(x)` `inflate(x, max)`: raw DEFLATE |
 | `std_dns.kr` | `net_connect_to("example.com", 80)` `net_connect_within(host, port, ms)` `net_lookup(host)` `net_lookup_all(host)`: TCP by name, IPv4 and IPv6 |
 | `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
+| `std_multipart.kr` | files sent by a page's form: `upload_name` `upload_type` `upload_size` `upload_data` `upload_save` `upload_save_in`; std_server brings it; below |
 | `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
 | `std_stats.kr` | mean, variance, median, percentiles, correlation, linear regression |
@@ -878,6 +879,50 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+### Files sent from a page
+
+```
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/") {
+        return server_html(q, 200, "<form method=post action=/send enctype=multipart/form-data><input name=title><input type=file name=photo><button>Send</button></form>");
+    }
+    if server_is(q, "POST", "/send") {
+        var u: i64 = server_upload(q, "photo");       // 0: none was chosen
+        if u == 0 { return server_text(q, 400, "choose a file"); }
+        var where: text = upload_save_in(u, "photos");
+        if failed() { return server_text(q, 500, "it could not be kept"); }
+        return server_text(q, 200, server_form(q, "title") + " is in " + where);
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    server_max_upload(1073741824, "incoming");        // forms of up to 1 GB
+    server_run(8080, app);
+    return 0;
+}
+```
+
+The other fields come by `server_form`, as in any form. Of a file u:
+`upload_name` `upload_type` `upload_size` `upload_field`, `upload_data` (all of
+it, a text), `upload_save(u, path)` (over what was there) and
+`upload_save_in(u, folder)` (never over: "cat.png", then "cat (2).png").
+`server_uploads(q)` is a list of all of them, for `<input type=file multiple>`.
+
+Without `server_max_upload` a form is held in memory and is at most
+`server_max_body` long, 10 MB. With it a longer one is read as it comes, and
+its large files are written to that folder, not kept in memory; saving one only
+renames it when both folders are on one disk. What was not saved is deleted
+when `app` has answered. A body that is no form with files keeps the limit of
+`server_max_body`.
+
+`upload_name` is safe to use in a path: no folders, no characters or names that
+Windows refuses, no dot at the start. `upload_type` is what the browser says: a
+file called photo.png may be anything. Do not save into the folder that
+`server_file` serves unless everybody may see what others send. A form is
+received before `app` is asked, whoever sends it: keep `server_max_upload` as
+small as the largest file you want.
 
 ### IPv6
 

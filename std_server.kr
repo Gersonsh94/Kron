@@ -5,6 +5,8 @@ acquire_domain "std_net.kr";
 acquire_domain "std_ip.kr";
 acquire_domain "std_file.kr";
 acquire_domain "std_http_text.kr";
+acquire_domain "std_multipart.kr";
+acquire_domain "std_time.kr";
 kron_definitions
 
 // =========================================================================
@@ -35,6 +37,10 @@ kron_definitions
 //                                  hand are finished
 //   server_workers(n)              answer n at a time (32), before it runs
 //   server_max_body(bytes)         refuse a longer body (10 MB)
+//   server_max_upload(bytes, folder)       but take a form with files up to
+//                                  this long, written to the folder as they
+//                                  come and not kept in memory. Not a folder
+//                                  that server_file serves
 //   HTTPS: server_tls(cert, key), in std_tls.kr, and HTTP/2 with it
 //   WebSockets: ws_accept(q, handler), in std_server_ws.kr
 // What was asked (texts q owns: copy with text(x) what outlives app)
@@ -43,7 +49,12 @@ kron_definitions
 //   server_body(q)  server_headers(q)
 // and as new texts, "" when it is not there
 //   server_query(q, name)          a field after the ?
-//   server_form(q, name)           a field of a form that was posted
+//   server_form(q, name)           a field of a form that was posted, of
+//                                  either kind (with files or without)
+//   server_upload(q, name)         the file sent in that field, 0 for none:
+//                                  upload_save(u, path) and what else
+//                                  std_multipart.kr has for it
+//   server_uploads(q)              a list of all of them; list_free frees it
 //   server_header(q, name)  server_cookie(q, name)
 //   server_ip(q)                   who asks: "203.0.113.7", "2001:db8::1";
 //                                  behind a proxy, the proxy
@@ -88,6 +99,7 @@ const SQ_EXTRA: i64 = 6;                 // headers of the answer
 const SQ_SENT: i64 = 7;                  // 1 once answered
 const SQ_KEEP: i64 = 8;                  // the connection goes on after it
 const SQ_STREAM: i64 = 9;                // which of HTTP/2's, 0 for HTTP/1.1
+const SQ_PARTS: i64 = 10;                // a form with files, read: its parts
 
 // a connection: where its bytes come from and go
 const SC_SOCK: i64 = 0;
@@ -103,6 +115,8 @@ shared var sv_port: i64;
 shared var sv_on: i64;
 shared var sv_n: i64 = 32;
 shared var sv_body_max: i64 = 10485760;
+shared var sv_upload_max: i64;
+shared var sv_upload_dir: i64;           // a text, 0 for none
 
 // what std_tls puts here; sv_secure 1 when it did
 shared var sv_secure: i64;
@@ -140,6 +154,22 @@ fn server_max_body(bytes: i64) -> i64 {
         fail "the largest body has to be 0 or more" hint "server_max_body(10485760) is what it starts with";
     }
     sv_body_max = bytes;
+    return bytes;
+}
+
+fn server_max_upload(bytes: i64, folder: i64) -> i64 {
+    if bytes < 0 {
+        fail "the longest form has to be 0 or more" hint "server_max_upload(1073741824, \"incoming\") takes files up to 1 GB";
+    }
+    if dir_exists(folder) == 0 {
+        dir_make(folder);
+        if failed() {
+            fail "the folder for what comes could not be made" hint "one inside a folder that exists, where this program may write";
+        }
+    }
+    var copy: i64 = text(folder);
+    sv_upload_dir = copy;
+    sv_upload_max = bytes;
     return bytes;
 }
 
@@ -374,6 +404,20 @@ fn sv_refuse(cn: i64, status: i64) -> i64 {
     text_add(t, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     sv_write_text(cn, t);
     text_free(t);
+    if status == 413 || status == 507 {
+        // it is still sending: what comes is let go for a while, or it would
+        // see its connection broken instead of the answer
+        var rest: i64 = text_new();
+        var until: i64 = time_ms() + 3000;
+        var s: i64 = 0;
+        raw { s = peek(cn + SC_SOCK * 8); }
+        net_finish(s);
+        while time_ms() < until && net_sys_poll(s, 500) > 0 {
+            if sv_more(cn, rest) == 0 { break; }
+            text_clear(rest);
+        }
+        text_free(rest);
+    }
     return 0;
 }
 
@@ -434,11 +478,21 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
         var given: text = http_find_header(head, "content-length");
         if lens > 1 || sv_digits(given) == 0 { return sv_refuse(cn, 400); }
         need = text_to_int(given);
-        if need > sv_body_max { return sv_refuse(cn, 413); }
+        if need > sv_body_max && sv_big(head, need) == 0 { return sv_refuse(cn, 413); }
     }
     var end: i64 = e + 4 + need;
     if text_len(buf) < end && text_same(text_lower(http_find_header(head, "expect")), "100-continue") {
         sv_write_text(cn, "HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    var parts: i64 = 0;
+    if need > sv_body_max {
+        // read as it comes; nothing of it stays in buf
+        sv_drop(buf, e + 4);
+        parts = sv_take_form(cn, buf, head, need);
+        if parts == 0 { return 0; }
+        e = -4;
+        end = 0;
+        need = 0;
     }
     while text_len(buf) < end {
         if sv_more(cn, buf) == 0 { return 0; }
@@ -457,12 +511,58 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
         text_clear(buf);
         text_add(buf, rest);
     }
-    return sv_ask(cn, verb, target, head, body, keep, 0);
+    return sv_ask(cn, verb, target, head, body, keep, 0, parts);
+}
+
+// the first n bytes of buf are done with
+fn sv_drop(buf: i64, n: i64) -> i64 {
+    var rest: text = text_part(buf, n, text_len(buf) - n);
+    text_clear(buf);
+    text_add(buf, rest);
+    return 1;
+}
+
+// 1 when a body too long for memory may come all the same
+fn sv_big(head: i64, need: i64) -> i64 {
+    if need > sv_upload_max || sv_upload_dir == 0 { return 0; }
+    return text_len(up_boundary(http_find_header(head, "content-type"))) > 0;
+}
+
+// a form of need bytes, of which buf has the first: its parts, 0 when the
+// connection is over
+fn sv_take_form(cn: i64, buf: i64, head: i64, need: i64) -> i64 {
+    var p: i64 = up_new(up_boundary(http_find_header(head, "content-type")), sv_upload_dir, sv_body_max);
+    var left: i64 = need;
+    var r: i64 = 1;
+    if p == 0 { return sv_refuse(cn, 503); }
+    while left > 0 && r == 1 {
+        var n: i64 = text_len(buf);
+        if n == 0 {
+            if sv_more(cn, buf) == 0 { break; }
+            continue;
+        }
+        if n > left { n = left; }
+        raw { r = up_feed(p, text_view(buf), n); }
+        left = left - n;
+        if n == text_len(buf) { text_clear(buf); } else { sv_drop(buf, n); }
+    }
+    var parts: i64 = up_end(p);
+    if left == 0 && r == 1 && parts != 0 { return parts; }
+    if parts != 0 { up_free(parts); }
+    if left > 0 && r == 1 { return 0; }      // it went away
+    return sv_refuse(cn, sv_form_status(r));
+}
+
+// what up_feed says, as a status
+fn sv_form_status(r: i64) -> i64 {
+    if r == -1 { return 413; }
+    if r == -2 { return 507; }
+    return 400;
 }
 
 // gives a request to app and sees that it is answered; 1 when the connection
 // goes on
-fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, stream: i64) -> i64 {
+fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, stream: i64, parts: i64) -> i64 {
     var keep: i64 = keep_it;
     var m: i64 = text_find(target, "?");
     if m < 0 { m = text_len(target); }
@@ -487,6 +587,7 @@ fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, s
     list_add(q, 0);
     list_add(q, keep);
     list_add(q, stream);
+    list_add(q, parts);
     if text_find(list_get(q, SQ_PATH), text_nul()) >= 0 {
         server_text(q, 400, "bad path\n");
     } else {
@@ -503,6 +604,7 @@ fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, s
         server_text(q, 404, "not found\n");
     }
     keep = list_get(q, SQ_KEEP);
+    if list_get(q, SQ_PARTS) != 0 { up_free(list_get(q, SQ_PARTS)); }
     var i: i64 = SQ_METHOD;
     while i <= SQ_EXTRA {
         text_free(list_get(q, i));
@@ -537,7 +639,57 @@ fn server_query(q: i64, name: i64) -> text {
     return http_find_field(list_get(q, SQ_QUERY), name);
 }
 
+// the parts of a form with files, 0 when the request is none
+fn sv_parts(q: i64) -> i64 {
+    if list_get(q, SQ_PARTS) != 0 { return list_get(q, SQ_PARTS); }
+    var b: text = up_boundary(http_find_header(list_get(q, SQ_HEAD), "content-type"));
+    if text_len(b) == 0 { return 0; }
+    var l: i64 = up_all(b, list_get(q, SQ_BODY));
+    if l == 0 { l = list_new(); }            // malformed: it has nothing
+    list_set(q, SQ_PARTS, l);
+    return l;
+}
+
+fn server_upload(q: i64, name: i64) -> i64 {
+    var l: i64 = sv_parts(q);
+    var i: i64 = 0;
+    if l == 0 { return 0; }
+    while i < list_len(l) {
+        var u: i64 = list_get(l, i);
+        if sv_sent(u) && text_same(list_get(u, PT_FIELD), name) { return u; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// a field for a file in which none was chosen comes too, with no name
+fn sv_sent(u: i64) -> i64 {
+    return list_get(u, PT_IS_FILE) && (text_len(list_get(u, PT_NAME)) > 0 || list_get(u, PT_SIZE) > 0);
+}
+
+fn server_uploads(q: i64) -> i64 {
+    var l: i64 = sv_parts(q);
+    var all: i64 = list_new();
+    var i: i64 = 0;
+    if l == 0 { return all; }
+    while i < list_len(l) {
+        if sv_sent(list_get(l, i)) { list_add(all, list_get(l, i)); }
+        i = i + 1;
+    }
+    return all;
+}
+
 fn server_form(q: i64, name: i64) -> text {
+    var l: i64 = sv_parts(q);
+    var i: i64 = 0;
+    if l != 0 {
+        while i < list_len(l) {
+            var u: i64 = list_get(l, i);
+            if list_get(u, PT_IS_FILE) == 0 && text_same(list_get(u, PT_FIELD), name) { return text(list_get(u, PT_DATA)); }
+            i = i + 1;
+        }
+        return "";
+    }
     return http_find_field(list_get(q, SQ_BODY), name);
 }
 
@@ -602,6 +754,7 @@ fn sv_reason(status: i64) -> text {
         case 431: { text_add(t, " Request Header Fields Too Large"); }
         case 500: { text_add(t, " Internal Server Error"); }
         case 503: { text_add(t, " Service Unavailable"); }
+        case 507: { text_add(t, " Insufficient Storage"); }
         default: { text_add(t, " Status"); }
     }
     return t;

@@ -118,6 +118,37 @@ fn row_kept(t: i64) -> i64 {
     return 0;
 }
 
+// "" or a new text: a new one either way
+fn some(n: i64) -> text {
+    if n % 3 == 0 { return ""; }
+    if n % 3 == 1 { return "one"; }
+    return text_from_int(n) + "!";
+}
+
+// only "..."s: none is made
+fn kind(n: i64) -> text {
+    if n == 0 { return "zero"; }
+    return "more";
+}
+
+// written again and again, then handed over
+fn grown(n: i64) -> text {
+    var t: text = "";
+    var k: i64 = 0;
+    while k < n {
+        t = t + text_from_int(k);
+        k += 1;
+    }
+    if n == 3 { return t; }
+    t = text_upper(t + "x");
+    return t;
+}
+
+fn as_it_is() -> text {
+    var t: text = "as it is";
+    return t;
+}
+
 fn main() -> i64 {
     file_write_all("tests/tmp/textfree.txt", "some words in a file\n");
     g_name = "global";
@@ -215,6 +246,22 @@ fn main() -> i64 {
     print(list_len(kept));                         // 201
     say(list_get(kept, 200));                      // 199
     print("[" + make(7) + "]");                    // [n7]
+    base = ob_count;
+    i = 0;
+    total = 0;
+    while i < 1500 {
+        var s1: text = some(i);
+        var s2: text = grown(i % 5);
+        var s3: text = as_it_is();
+        text_add(s3, kind(i));
+        var where: text = "tests/tmp/" + s1;
+        if file_exists(where) { total = total + 1; }
+        total = total + text_len(s1) + text_len(s2) + text_len(s3) + text_len(some(i));
+        i += 1;
+    }
+    print(total);
+    print(ob_count - base < 8);                    // 1: "" or a new one, written again and returned
+    say(some(0) + some(1) + some(2) + kind(0) + grown(3) + grown(4) + as_it_is());
     file_delete("tests/tmp/textfree.txt");
     return 0;
 }

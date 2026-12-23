@@ -233,7 +233,8 @@ it:
     `window_dropped_path(i)`.
 17. **Texts are freed by the compiler when a local owns them**: a text
     local given a new text (std_text's makers, `file_read_all`, a join, or
-    a function `-> text` of the program whose every return is a new text)
+    a function `-> text` of the program whose every return is a new text
+    or a `"..."` among them)
     frees it when written again and at the return; a new text passed
     straight to a function that only reads it is freed after the call. Do
     not `text_free` such a local yourself. A list of texts is freed with
@@ -251,7 +252,7 @@ used. Read that comment for the module the task needs, not the whole file.
 | files, time, the system | `std_file.kr` `std_time.kr` `std_os.kr` |
 | threads | `std_task.kr` `std_chan.kr` |
 | memory | `std_arena.kr` (checked slices: `slice<i64>`, `slice<f64>`, `slice<f32>` with `arena_slice_f32`; an arena up to 32 GB) |
-| network | `std_net.kr` (TCP, UDP); HTTP and HTTPS requests: `std_http.kr` (`http_get(url)` gives a response: `http_status(r)`, `http_body(r)`, `http_free(r)`; `http_post`, `http_request`, `http_download`); a web server: `std_server.kr` (`server_run(8080, app)`, `fn app(q: i64) -> i64` answers with `server_text`, `server_json`, `server_file`...; it runs in threads); its https and HTTP/2: `std_tls.kr` (`server_tls(cert, key)`); TCP by name: `std_dns.kr`; IPv4 and IPv6 addresses as texts: `std_ip.kr` (`net_connect_ip`, `net_peer`); WebSockets: `std_websocket.kr` (`w = ws_open("wss://...")`, `ws_send(w, x)`, `ws_wait(w, ms)` gives `WS_TEXT`, `WS_BINARY`, `WS_CLOSED` or `WS_NONE`, `ws_data(w)`, `ws_close(w)`), on a server `std_server_ws.kr` (`ws_accept(q, handler)`, `fn handler(w: i64, kind: i64, x: text) -> i64`, `ws_join`, `ws_send_room`); `std_deflate.kr` (`deflate`, `inflate`) |
+| network | `std_net.kr` (TCP, UDP); HTTP and HTTPS requests: `std_http.kr` (`http_get(url)` gives a response: `http_status(r)`, `http_body(r)`, `http_free(r)`; `http_post`, `http_request`, `http_download`); a web server: `std_server.kr` (`server_run(8080, app)`, `fn app(q: i64) -> i64` answers with `server_text`, `server_json`, `server_file`...; it runs in threads); its https and HTTP/2: `std_tls.kr` (`server_tls(cert, key)`); TCP by name: `std_dns.kr`; IPv4 and IPv6 addresses as texts: `std_ip.kr` (`net_connect_ip`, `net_peer`); WebSockets: `std_websocket.kr` (`w = ws_open("wss://...")`, `ws_send(w, x)`, `ws_wait(w, ms)` gives `WS_TEXT`, `WS_BINARY`, `WS_CLOSED` or `WS_NONE`, `ws_data(w)`, `ws_close(w)`), on a server `std_server_ws.kr` (`ws_accept(q, handler)`, `fn handler(w: i64, kind: i64, x: text) -> i64`, `ws_join`, `ws_send_room`); `std_deflate.kr` (`deflate`, `inflate`); files from a form: `server_max_upload(bytes, folder)`, `server_upload(q, field)`, `upload_save_in(u, folder)` |
 | pictures | `std_image.kr` (PNG, JPEG, BMP) |
 | a window, keys, mouse, touches | `std_window.kr`; controls: `std_ui.kr` |
 | 3D, shaders, compute | `std_gpu.kr` `std_shader.kr` (KSL); G-buffers, hdr, indirect draws: MANUAL_EN.md, "What a renderer is built from"; training on the card (`compute(16, 16)`, `workgroup var`, `barrier()`, `item`, `gpu_buffer`, `gpu_batch_begin`, `gpu_dispatch`, `gpu_open_compute`): MANUAL_EN.md, "Training on the card" |

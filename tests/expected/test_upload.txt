@@ -1,0 +1,72 @@
+who|file||3|Ana
+f|a.txt|text/plain|15|~--Xy~--Xy~^
+empty|file|text/plain|0|
+who|file||3|Ana
+f|a.txt|text/plain|15|~--Xy~--Xy~^
+empty|file|text/plain|0|
+who|file||3|Ana
+f|a.txt|text/plain|15|~--Xy~--Xy~^
+empty|file|text/plain|0|
+who|file||3|Ana
+f|a.txt|text/plain|15|~--Xy~--Xy~^
+empty|file|text/plain|0|
+no form
+no form
+no form
+passwd
+photo.png
+_htaccess
+_con.txt
+a_b__c_.txt
+_
+a_b.txt
+200 Ana: tests/zz_got/a.txt=15
+200 big: tests/zz_got/a (2).txt=2000000 tests/zz_got/b.txt=5
+2000000
+1
+413 
+400 
+200 x: no f
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+400 
+1
+0
+3

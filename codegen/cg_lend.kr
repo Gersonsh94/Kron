@@ -203,6 +203,36 @@ fn ld_map_mask(t: ptr<Tok>) -> i64 {
     return 0;
 }
 
+// the names of files go to the system by address, which the walk takes as
+// kept; they are only read, and so is what is written
+fn ld_file_mask(t: ptr<Tok>) -> i64 {
+    if ld_is(t, "file_read_all") != 0 { return 1; }
+    if ld_is(t, "file_exists") != 0 { return 1; }
+    if ld_is(t, "file_length") != 0 { return 1; }
+    if ld_is(t, "file_modified") != 0 { return 1; }
+    if ld_is(t, "file_modified_ms") != 0 { return 1; }
+    if ld_is(t, "file_delete") != 0 { return 1; }
+    if ld_is(t, "dir_make") != 0 { return 1; }
+    if ld_is(t, "dir_remove") != 0 { return 1; }
+    if ld_is(t, "dir_list") != 0 { return 1; }
+    if ld_is(t, "dir_exists") != 0 { return 1; }
+    if ld_is(t, "file_write") != 0 { return 2; }
+    if ld_is(t, "file_write_all") != 0 { return 3; }
+    if ld_is(t, "file_append") != 0 { return 3; }
+    if ld_is(t, "file_open") != 0 { return 3; }
+    if ld_is(t, "file_rename") != 0 { return 3; }
+    return 0;
+}
+
+// the same for what std_http is asked: read before it returns
+fn ld_http_mask(t: ptr<Tok>) -> i64 {
+    if ld_is(t, "http_get") != 0 { return 1; }
+    if ld_is(t, "http_post") != 0 { return 7; }
+    if ld_is(t, "http_request") != 0 { return 15; }
+    if ld_is(t, "http_download") != 0 { return 3; }
+    return 0;
+}
+
 // 1 when function f belongs to the table, its answers then set
 fn ld_table(f: i64) -> i64 {
     var d: ptr<Ast> = cg_q(&fn_nodes, f);
@@ -237,6 +267,18 @@ fn ld_table(f: i64) -> i64 {
         return 1;
     }
     cg_qs(&ld_fresh, f, ld_lib_fresh(t, file) * 2);
+    if ld_file_is(file, "std_file.kr") != 0 {
+        if ld_file_mask(t) != 0 {
+            cg_qs(&ld_mask, f, ld_file_mask(t));
+            return 1;
+        }
+    }
+    if ld_file_is(file, "std_http.kr") != 0 {
+        if ld_http_mask(t) != 0 {
+            cg_qs(&ld_mask, f, ld_http_mask(t));
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -367,6 +409,9 @@ fn ld_edits() -> i64 {
 // and freed. The answers start as yes and are lowered, pass after pass,
 // until a pass changes nothing (functions that call each other).
 // ld_fresh: 1 the table of std_text, 2 ld_lib_fresh, 3 found here.
+// A return of a "..." among those is copied into a new text (cg_e_return):
+// `if bad { return ""; } return made;` gives one either way. A function
+// that only returns "..."s stays as it is, and makes none.
 
 fn lf_ensure() -> i64 {
     var f: i64 = 0;
@@ -418,7 +463,7 @@ fn lf_check(f: i64) -> i64 {
     lf_on = 1;
     lo_analyze(f);
     lf_on = 0;
-    if lo_ok == 0 || lf_ok == 0 {
+    if lo_ok == 0 || lf_ok == 0 || lf_news + lf_nret == 0 {
         return 0;
     }
     while i < lf_nret {
@@ -476,6 +521,23 @@ fn lf_call_new(r: ptr<Ast>) -> i64 {
     return 0;
 }
 
+// a return of what carries m: `return t;` alone hands over the text t owns
+fn lo_return(e: ptr<Ast>, m: i64) -> i64 {
+    var r: ptr<Ast> = e.right;
+    var j: i64 = -1;
+    ld_ret = ld_ret | m;
+    if e.left == 0 && r != 0 {
+        if r.node_type == AST_IDENTIFIER {
+            j = ld_local(r.data);
+        }
+    }
+    if j != -1 {
+        m = m & ~cg_q(&lo_bitof, j);
+    }
+    lo_out = lo_out | m;
+    return 0;
+}
+
 // a return, seen by the walk: what it gives
 fn lf_return(e: ptr<Ast>) -> i64 {
     var r: ptr<Ast> = e.right;
@@ -492,9 +554,13 @@ fn lf_return(e: ptr<Ast>) -> i64 {
         lf_nret += 1;
         return 0;
     }
+    if r.node_type == AST_STRING_LIT {
+        return 0;
+    }
     if lf_new(r, 0) == 0 {
         lf_ok = 0;
     }
+    lf_news += 1;
     return 0;
 }
 
@@ -1125,7 +1191,7 @@ fn ld_val(e: ptr<Ast>) -> i64 {
         if lf_on != 0 {
             lf_return(e);
         }
-        ld_ret = ld_ret | ld_val(e.right);
+        lo_return(e, ld_val(e.right));
         return ld_chain(e.left);
     }
     if k == AST_MULTI {
@@ -1402,6 +1468,7 @@ fn ld_free_top() -> i64 {
 //   - any other: a slot of the frame holds the text it owns, 0 at the
 //     start; each write frees the one it owned before, and the return
 //     frees the last. A declaration in a loop is a write each round.
+//     `return t;` hands the last one over: the slot is set to 0 first.
 // What the walk cannot see -- asm, a fn value, a name it did not read --
 // leaves the local as it was: its texts stay.
 // =========================================================================
@@ -1533,6 +1600,8 @@ fn lo_analyze(f: i64) -> i64 {
         ld_mut = 0;
         lf_ok = 1;
         lf_nret = 0;
+        lf_news = 0;
+        lo_out = 0;
         i = 0;
         while i < ld_np {
             cg_qs(&ld_nseen, i, 0);
@@ -1559,11 +1628,11 @@ fn lo_analyze(f: i64) -> i64 {
     while j < ld_nlv {
         b = cg_q(&lo_bitof, j);
         t = cg_q(&ld_lv, j);
-        if b != 0 && cg_q(&ld_lvtext, j) != 0 && ((ld_keep | ld_ret) & b) == 0 && lo_n < 62 {
+        if b != 0 && cg_q(&ld_lvtext, j) != 0 && ((ld_keep | lo_out) & b) == 0 && lo_n < 62 {
             if ld_param(t) == -1 && cg_find_global(t) == -1 && lo_all_read(t) != 0 {
                 cg_qs(&lo_name, lo_n, t);
                 cg_qs(&lo_lit, lo_n, 0);
-                if cg_q(&lo_nw, j) == 1 && cg_q(&lo_wlit, j) != 0 && (ld_mut & b) == 0 {
+                if cg_q(&lo_nw, j) == 1 && cg_q(&lo_wlit, j) != 0 && ((ld_mut | ld_ret) & b) == 0 {
                     cg_qs(&lo_lit, lo_n, 1);
                 }
                 lo_n += 1;
@@ -1679,6 +1748,23 @@ fn lo_fresh_call(r: ptr<Ast>) -> i64 {
                 return 1;
             }
         }
+    }
+    return 0;
+}
+
+// `return t;`: the text is the caller's now, not t's
+fn lo_handed(r: ptr<Ast>) -> i64 {
+    var k: i64 = -1;
+    if r.node_type == AST_IDENTIFIER {
+        k = lo_find(r.data);
+    }
+    if k == -1 {
+        return 0;
+    }
+    if cg_q(&lo_own, k) != 0 {
+        emit_cstr("    mov qword [rbp-");
+        emit_u32(cg_q(&lo_own, k));
+        emit_cstr("], 0\n");
     }
     return 0;
 }

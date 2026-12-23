@@ -564,8 +564,11 @@ fn cg_e_return(n: ptr<Ast>) -> i64 {
                 cg_real_int_error(r, 1);
                 emit_cstr("    cvttsd2si rax, xmm0\n");
             }
+        } else if r.node_type == AST_STRING_LIT && cg_lam_cur == -1 && cg_cur_fn != -1 && cg_q(&ld_fresh, cg_cur_fn) == 3 {
+            cg_emit_for(r, 1);               // its other returns are new texts
         } else {
             cg_emit(r);
+            lo_handed(r);
             // an integer returned from a real function reaches the caller
             // in xmm0
             if cur_ret_float != 0 {

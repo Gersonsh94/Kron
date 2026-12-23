@@ -1,0 +1,153 @@
+kron_program
+kron_domain test_upload;
+kron_imports
+acquire_domain "std_server.kr";
+acquire_domain "std_http.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: files sent by a page's form (std_multipart, std_server)
+//
+// The reader fed one byte at a time and all at once gives the same parts;
+// names that try to leave the folder or that a system refuses; forms that
+// are cut or malformed. Then a server: a form in memory, one longer than
+// server_max_body that goes by the disk, one that is too long, one that is
+// malformed; two files of one name; nothing left on the disk or in memory.
+//
+// Expected output: tests/expected/test_upload.txt
+// =========================================================================
+
+shared var held: i64;
+
+fn field(name: text, what: text) -> text {
+    return "--XyZ\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + what + "\r\n";
+}
+
+fn a_file(name: text, file: text, what: text) -> text {
+    return "--XyZ\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"" + file + "\"\r\nContent-Type: text/plain\r\n\r\n" + what + "\r\n";
+}
+
+fn parts_of(l: i64) -> i64 {
+    var i: i64 = 0;
+    while i < list_len(l) {
+        var u: i64 = list_get(l, i);
+        say(upload_field(u) + "|" + upload_name(u) + "|" + upload_type(u) + "|" + text_from_int(upload_size(u)) + "|" + text_replace(text_replace(upload_data(u), "\r\n", "~"), "\r", "^"));
+        i = i + 1;
+    }
+    return up_free(l);
+}
+
+fn by_bytes(body: i64, step: i64) -> i64 {
+    var copy: i64 = text(body);
+    var p: i64 = up_new("XyZ", 0, 100000);
+    var i: i64 = 0;
+    var r: i64 = 1;
+    while i < text_len(copy) && r == 1 {
+        var n: i64 = step;
+        if n > text_len(copy) - i { n = text_len(copy) - i; }
+        raw { r = up_feed(p, text_view(copy) + i, n); }
+        i = i + n;
+    }
+    text_free(copy);
+    var l: i64 = up_end(p);
+    if l == 0 {
+        say("no form");
+        return 0;
+    }
+    return parts_of(l);
+}
+
+fn name_of(sent: text) -> i64 {
+    var body: text = a_file("f", sent, "x") + "--XyZ--";
+    var l: i64 = up_all("XyZ", body);
+    say(upload_name(list_get(l, 0)));
+    return up_free(l);
+}
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "POST", "/up") == 0 { return 0; }
+    var t: text = server_form(q, "who") + ":";
+    var l: list<i64> = server_uploads(q);
+    for u in l {
+        text_add(t, " " + upload_save_in(u, "tests/zz_got") + "=" + text_from_int(upload_size(u)));
+    }
+    list_free(l);
+    if server_upload(q, "empty") != 0 { text_add(t, " a file nobody chose"); }
+    if server_upload(q, "f") == 0 { text_add(t, " no f"); }
+    if failed() { print_fail(); }
+    return server_text(q, 200, t);
+}
+
+fn run(port: i64) -> i64 { return server_run_local(port, app); }
+
+fn send(body: text) -> i64 {
+    var r: i64 = http_post("http://127.0.0.1:47148/up", "multipart/form-data; boundary=\"XyZ\"", body);
+    if failed() {
+        print_fail();
+        return 0;
+    }
+    say(text_from_int(http_status(r)) + " " + http_body(r));
+    http_free(r);
+    return 1;
+}
+
+fn empty_folder(path: text) -> i64 {
+    var l: list<text> = dir_list(path);
+    var n: i64 = list_len(l);
+    for x in l { file_delete(path + "/" + x); }
+    list_free_texts(l);
+    dir_remove(path);
+    return n;
+}
+
+fn main() -> i64 {
+    var one: text = field("who", "Ana") + a_file("f", "a.txt", "\r\n--Xy\r\n--Xy\r\n\r") + a_file("empty", "", "") + "--XyZ--\r\n";
+    by_bytes(one, 1);
+    by_bytes(one, 7);
+    by_bytes(one, 5000);
+    by_bytes("hello\r\n" + one, 5000);                  // what is before is nothing
+    by_bytes(text_part(one, 0, text_len(one) - 6), 9);  // cut: no form
+    by_bytes("--XyZ??" + one, 9);                       // no form
+    by_bytes("--XyZ\r\nA: b\r\n\r\nx\r\n--XyZ--", 9);   // no name: no form
+    name_of("../../etc/passwd");
+    name_of("C:\\dir\\photo.png");
+    name_of(".htaccess");
+    name_of("con.txt");
+    name_of("a<b>:c?.txt. . ");
+    name_of("..");
+    name_of("a%22b.txt");
+
+    server_max_body(20000);
+    server_max_upload(4000000, "tests/zz_up");
+    dir_make("tests/zz_got");
+    if failed() { print_fail(); }
+    var h: i64 = thread_start(run, 47148);
+    // until it listens
+    var up: i64 = 0;
+    while up == 0 {
+        var s: i64 = net_connect(127, 0, 0, 1, 47148);
+        if failed() { thread_yield(); } else { up = 1; net_close(s); }
+    }
+    var big: text = text_repeat("0123456789", 200000);
+    send(one);
+    send(field("who", "big") + a_file("f", "a.txt", big) + a_file("g", "b.txt", "small") + "--XyZ--");
+    say(text_from_int(file_length("tests/zz_got/a (2).txt")));
+    print(text_same(file_read_all("tests/zz_got/a (2).txt"), big));            // 1
+    send(field("who", big) + "--XyZ--");                                        // 413
+    send(a_file("f", "a", big));                                                // 400
+    send(field("who", "x") + "--XyZ--");                                        // no f
+    // the texts of the server's own thread too
+    var i: i64 = 0;
+    var base: i64 = ob_count;
+    while i < 40 {
+        send(a_file("f", "c.txt", big) + "--XyZ??" + text_repeat("x", 10));
+        i = i + 1;
+    }
+    print(ob_count - base < 8);                                                 // 1
+    server_stop();
+    thread_wait(h);
+    print(empty_folder("tests/zz_up"));                                         // 0
+    print(empty_folder("tests/zz_got"));                                        // 3
+    if failed() { print_fail(); }
+    return 0;
+}

@@ -2561,3 +2561,36 @@ Claude's machine has no IPv6, so by hand in a virtual one that has: servers
 and clients of http, https, ws and wss over ::1 and another address, a name
 whose IPv6 goes nowhere, the same under wine, std_http without libcurl, ARM64.
 3034 addresses read and written as Python's ipaddress does.
+
+# Files from forms; texts that stayed behind (23-12-2026)
+
+- **One reader, fed as bytes come** (std_multipart, up_feed), for a form in
+  memory, HTTP/1.1 and HTTP/2. The end of a part is searched for with
+  Horspool's skips; what may be the start of a mark waits for more.
+- **Two limits.** server_max_body is for memory, server_max_upload for what
+  goes by the disk, off until asked for: a server that expects no files must
+  not have its disk filled. A file goes to disk past 1 MB, or when the form's
+  files fill half of the memory allowed; the other half is for text fields.
+- **Names are made safe always**, for every system and not only the one it
+  runs on: folders are moved between them. The name as it was sent is not
+  offered. Browsers' %22, %0D and %0A are read back, no other %XX.
+- **A field with no file chosen** comes with an empty name: server_upload
+  gives 0 for it.
+- **A malformed long form is a 400; a short one just has no fields**: it is
+  read only when the program asks for a field, and server_body still has it.
+- **After a 413 the rest is read for 3 seconds at most** and thrown away:
+  closing at once made clients see a broken connection, not the answer.
+- **`return "";` beside `return made;`** kept the function from counting as
+  one that gives new texts, and its callers from freeing any. The "..." is
+  now copied there (cg_e_return); a function with only "..."s makes none.
+- **`return t;` hands t's text over**: its slot is set to 0 before the
+  return label frees the rest (lo_handed). Before, a local that was returned
+  owned nothing, and `t = t + x` in a loop left every text but the last.
+  Returned any other way (`return f(t);`, `return a, t;`, by another name)
+  it still owns nothing.
+- **ld_file_mask, ld_http_mask**: the walk sees a path given by address to
+  the system and calls it kept; these are known to be only read.
+
+Tests: `test_upload`, `test_textfree` (+3). By hand: curl and Chromium with
+files of 600 MB on Linux and wine, contents made of almost-marks cut at every
+length, clients that leave in the middle; nothing left on disk or in memory.

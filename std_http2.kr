@@ -64,6 +64,10 @@ const HS2_TO: i64 = 11;
 const HS2_DONE: i64 = 12;                // nothing more to do with it, 2 the
                                          // peer took it back
 
+const HS2_FORM: i64 = 13;                // up_new's reader of a long form,
+const HS2_GOT: i64 = 14;                 // and how much of it came; or once
+                                         // read, its parts
+
 const H2_BIG: i64 = 1048576;             // the room we give for bodies
 
 // ------------------------------------------------------------ the bytes ---
@@ -232,7 +236,7 @@ fn h2_new_stream(c: i64, id: i64) -> i64 {
     }
     list_add(s, -1);
     i = 0;
-    while i < 5 {
+    while i < 7 {
         list_add(s, 0);
         i = i + 1;
     }
@@ -246,6 +250,12 @@ fn h2_end_stream(c: i64, s: i64) -> i64 {
     while i <= HS2_BODY {
         text_free(list_get(s, i));
         i = i + 1;
+    }
+    if list_get(s, HS2_FORM) != 0 {
+        i = up_end(list_get(s, HS2_FORM));
+        if i != 0 { up_free(i); }
+    } else if list_get(s, HS2_ASKED) == 1 && list_get(s, HS2_GOT) != 0 {
+        up_free(list_get(s, HS2_GOT));       // nobody asked app for it
     }
     if list_get(s, HS2_OUT) != 0 { text_free(list_get(s, HS2_OUT)); }
     if list_get(s, HS2_FILE) != 0 { file_close(list_get(s, HS2_FILE)); }
@@ -369,8 +379,16 @@ fn h2_line(t: i64, name: i64, value: i64) -> i64 {
 // the body is whole; 0 when it is not as long as was said
 fn h2_whole(c: i64, s: i64) -> i64 {
     var need: i64 = list_get(s, HS2_NEED);
-    if need >= 0 && need != text_len(list_get(s, HS2_BODY)) {
+    var got: i64 = text_len(list_get(s, HS2_BODY));
+    if list_get(s, HS2_FORM) != 0 { got = list_get(s, HS2_GOT); }
+    if need >= 0 && need != got {
         return h2_reset(c, list_get(s, HS2_ID), 1);
+    }
+    if list_get(s, HS2_FORM) != 0 {
+        var parts: i64 = up_end(list_get(s, HS2_FORM));
+        list_set(s, HS2_FORM, 0);
+        if parts == 0 { return h2_refuse(c, s, 400); }
+        list_set(s, HS2_GOT, parts);
     }
     list_set(s, HS2_ASKED, 1);
     return 1;
@@ -407,7 +425,12 @@ fn h2_headers(c: i64) -> i64 {
             if h2_request(s, l, 0) == 0 {
                 h2_reset(c, id, 1);
             } else if list_get(s, HS2_NEED) > sv_body_max {
-                h2_too_long(c, s);
+                r = 0;
+                if sv_big(list_get(s, HS2_HEAD), list_get(s, HS2_NEED)) {
+                    r = up_new(up_boundary(http_find_header(list_get(s, HS2_HEAD), "content-type")), sv_upload_dir, sv_body_max);
+                    list_set(s, HS2_FORM, r);
+                }
+                if r == 0 { h2_refuse(c, s, 413); }
             } else if end {
                 h2_whole(c, s);
             }
@@ -417,10 +440,11 @@ fn h2_headers(c: i64) -> i64 {
     return 1;
 }
 
-fn h2_too_long(c: i64, s: i64) -> i64 {
+// an answer of a status alone to what is still coming
+fn h2_refuse(c: i64, s: i64, status: i64) -> i64 {
     var t: i64 = text_new();
     var b: i64 = text_new();
-    hk_status(b, 413);
+    hk_status(b, status);
     h2_nine(t, text_len(b), 1, 5, list_get(s, HS2_ID));
     text_add(t, b);
     h2_out(c, t);
@@ -490,11 +514,17 @@ fn h2_data(c: i64, id: i64, x: i64, at: i64, n: i64, room: i64, end: i64) -> i64
     // the room is made again at once: what it is for is counted by HELD
     if room > 0 { h2_say(c, 8, 0, room); }
     if gone { return 1; }
-    if n > 0 {
+    if list_get(s, HS2_FORM) != 0 {
+        var r: i64 = 1;
+        raw { r = up_feed(list_get(s, HS2_FORM), text_view(x) + at, n); }
+        list_set(s, HS2_GOT, list_get(s, HS2_GOT) + n);
+        if r != 1 { return h2_refuse(c, s, sv_form_status(r)); }
+        if list_get(s, HS2_GOT) > list_get(s, HS2_NEED) { return h2_reset(c, id, 1); }
+    } else if n > 0 {
         text_add(list_get(s, HS2_BODY), text_part(x, at, n));
         h2_set(c, H2_HELD, h2_get(c, H2_HELD) + n);
     }
-    if text_len(list_get(s, HS2_BODY)) > sv_body_max { return h2_too_long(c, s); }
+    if text_len(list_get(s, HS2_BODY)) > sv_body_max { return h2_refuse(c, s, 413); }
     if h2_get(c, H2_HELD) > sv_body_max + 16777216 { return h2_reset(c, id, 11); }
     if end { return h2_whole(c, s); }
     if room > 0 { h2_say(c, 8, id, room); }
@@ -767,7 +797,8 @@ fn h2_turn(c: i64) -> i64 {
         i = i + 1;
         if list_get(s, HS2_ASKED) == 1 {
             list_set(s, HS2_ASKED, 2);
-            sv_ask(h2_get(c, H2_CN), list_get(s, HS2_METHOD), list_get(s, HS2_TARGET), list_get(s, HS2_HEAD), list_get(s, HS2_BODY), 1, list_get(s, HS2_ID));
+            sv_ask(h2_get(c, H2_CN), list_get(s, HS2_METHOD), list_get(s, HS2_TARGET), list_get(s, HS2_HEAD), list_get(s, HS2_BODY), 1, list_get(s, HS2_ID), list_get(s, HS2_GOT));
+            list_set(s, HS2_GOT, 0);         // the parts went with it
             h2_push(c, s);
             did = 1;
             if h2_get(c, H2_OVER) == 2 || time_ms() - began > 5 { break; }

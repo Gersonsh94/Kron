@@ -330,7 +330,7 @@ fn wx_ask(p: i64, host: i64, path: i64, protocols: i64, lines: i64, until: i64) 
     var seed: [i64; 2];
     var key: i64 = 0;
     raw {
-        ws_random(&seed[0], 16);
+        ht_random(&seed[0], 16);
         key = ws_base64(&seed[0], 16);
     }
     var t: i64 = text("GET ");

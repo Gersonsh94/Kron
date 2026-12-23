@@ -36,6 +36,58 @@ fn ht_byte(t: i64, c: i64) -> i64 {
     return 0;
 }
 
+// 1 when the n bytes at p are UTF-8
+fn ht_utf8(p: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < n {
+            var c: i64 = peek8(p + i);
+            if c < 128 {
+                i = i + 1;
+                while i + 8 <= n && (peek(p + i) & 0x8080808080808080) == 0 { i = i + 8; }
+                continue;
+            }
+            var more: i64 = 1;
+            var least: i64 = 128;            // for the byte after it
+            var most: i64 = 191;
+            if c < 194 || c > 244 { return 0; }
+            if c >= 224 { more = 2; }
+            if c >= 240 { more = 3; }
+            if c == 224 { least = 160; }
+            if c == 237 { most = 159; }
+            if c == 240 { least = 144; }
+            if c == 244 { most = 143; }
+            if i + more >= n { return 0; }
+            var k: i64 = 1;
+            while k <= more {
+                c = peek8(p + i + k);
+                if c < least || c > most { return 0; }
+                least = 128;
+                most = 191;
+                k = k + 1;
+            }
+            i = i + more + 1;
+        }
+    }
+    return 1;
+}
+
+// n random bytes nobody can guess, at p
+shared var ht_rand: i64;                 // Windows: SystemFunction036
+
+fn ht_random(p: i64, n: i64) -> i64 {
+    var ok: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            if ht_rand == 0 { ht_rand = dll_proc(dll_load("advapi32.dll"), "SystemFunction036"); }
+            ok = call ht_rand(p, n);
+        } else {
+            ok = syscall(318, p, n, 0);
+        }
+    }
+    return ok;
+}
+
 fn http_encode(x: i64) -> text {
     var t: text = text_new();
     var n: i64 = text_len(x);

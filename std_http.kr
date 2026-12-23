@@ -909,9 +909,11 @@ fn http_get(url: i64) -> i64 {
 }
 
 fn http_post(url: i64, content_type: i64, body: i64) -> i64 {
-    var h: text = text("Content-Type: ");
+    var h: i64 = text("Content-Type: ");
     text_add(h, content_type);
-    return http_request("POST", url, h, body);
+    var r: i64 = http_request("POST", url, h, body);
+    text_free(h);
+    return r;
 }
 
 fn http_download(url: i64, path: i64) -> i64 {

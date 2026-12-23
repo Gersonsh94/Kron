@@ -16,8 +16,8 @@ echo.v1
 0
 fail: a text message has to be UTF-8
 hint: ws_send_bytes sends any bytes
-  at ws_put (std_ws.kr:929)
-  called from ws_send (std_ws.kr:910)
+  at ws_put (std_ws.kr:877)
+  called from ws_send (std_ws.kr:858)
   called from main (test_websocket.kr:117)
 0
 4001

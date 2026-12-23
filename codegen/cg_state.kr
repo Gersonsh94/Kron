@@ -408,9 +408,11 @@ var lo_name: [i64; 64];                  // their names,
 var lo_own: [i64; 64];                   // the slot holding the text each owns (0: none),
 var lo_lit: [i64; 64];                   // 1: a "..." kept as it is
 var lo_nown: i64;                        // how many own one
+var lo_out: i64;                         // locals returned some way that is not 'return t;'
 var lo_ok: i64;                          // lo_analyze walked the whole body
 var lo_wfr: [i64; 512];                  // per local: 1 while every write is a new text
 var lf_on: i64;                          // the walk checks what the function returns:
 var lf_ok: i64;                          // 0 once a return is not a new text,
 var lf_nret: i64;                        // and the locals returned
 var lf_rets: [i64; 64];
+var lf_news: i64;                        // and how many other new texts are

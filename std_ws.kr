@@ -110,7 +110,6 @@ shared var ws_live: i64;
 shared var ws_max: i64 = 16777216;
 shared var ws_ping_ms: i64 = 30000;
 shared var ws_least: i64 = 256;
-shared var ws_rand: i64;                 // Windows: SystemFunction036
 
 // TLS, put here by who has it: (its number, address, room, 1 to write) ->
 // bytes, 0 when it would have to wait, -1 when it is over
@@ -153,21 +152,6 @@ fn ws_add_bytes(t: i64, p: i64, n: i64) -> i64 {
     tx_add_bytes(t, p, n);
     hp_take_err();
     lock_give(16);
-    return n;
-}
-
-// n random bytes the peer cannot guess, at p
-fn ws_random(p: i64, n: i64) -> i64 {
-    raw {
-        if target_os() == 1 {
-            if ws_rand == 0 {
-                ws_rand = dll_proc(dll_load("advapi32.dll"), "SystemFunction036");
-            }
-            net_int(call ws_rand(p, n));
-        } else {
-            syscall(318, p, n, 0);
-        }
-    }
     return n;
 }
 
@@ -283,42 +267,6 @@ fn ws_accept_key(key: i64) -> text {
     }
     text_free(whole);
     return t;
-}
-
-// 1 when the n bytes at p are UTF-8
-fn ws_utf8(p: i64, n: i64) -> i64 {
-    var i: i64 = 0;
-    raw {
-        while i < n {
-            var c: i64 = peek8(p + i);
-            if c < 128 {
-                i = i + 1;
-                while i + 8 <= n && (peek(p + i) & 0x8080808080808080) == 0 { i = i + 8; }
-                continue;
-            }
-            var more: i64 = 1;
-            var least: i64 = 128;            // for the byte after it
-            var most: i64 = 191;
-            if c < 194 || c > 244 { return 0; }
-            if c >= 224 { more = 2; }
-            if c >= 240 { more = 3; }
-            if c == 224 { least = 160; }
-            if c == 237 { most = 159; }
-            if c == 240 { least = 144; }
-            if c == 244 { most = 143; }
-            if i + more >= n { return 0; }
-            var k: i64 = 1;
-            while k <= more {
-                c = peek8(p + i + k);
-                if c < least || c > most { return 0; }
-                least = 128;
-                most = 191;
-                k = k + 1;
-            }
-            i = i + more + 1;
-        }
-    }
-    return 1;
 }
 
 // 1 when item is one of those a header lists: "a, b, c" in any case
@@ -603,7 +551,7 @@ fn ws_frame(op: i64, x: i64, masked: i64) -> i64 {
     }
     if masked {
         var key: [i64; 1];
-        raw { ws_random(&key[0], 4); }
+        raw { ht_random(&key[0], 4); }
         i = 0;
         while i < 4 {
             ht_byte(t, (key[0] >> (i * 8)) & 255);
@@ -789,7 +737,7 @@ fn ws_whole(p: i64, kind: i64, x: i64) -> i64 {
             if m == DF_MEMORY { return ws_wrong(p, 1011); }
             if m == DF_BROKEN { return ws_wrong(p, 1007); }
         }
-        if (kind & 15) == WS_TEXT { ok = ws_utf8(text_view(m), text_len(m)); }
+        if (kind & 15) == WS_TEXT { ok = ht_utf8(text_view(m), text_len(m)); }
         if ok == 0 {
             text_free(m);
             return ws_wrong(p, 1007);
@@ -813,7 +761,7 @@ fn ws_closing(p: i64, a: i64, n: i64) -> i64 {
         if n >= 2 {
             code = (peek8(a) << 8) | peek8(a + 1);
             if ws_code_ok(code) == 0 { return ws_wrong(p, 1002); }
-            if ws_utf8(a + 2, n - 2) == 0 { return ws_wrong(p, 1007); }
+            if ht_utf8(a + 2, n - 2) == 0 { return ws_wrong(p, 1007); }
             ws_add_bytes(peek(p + WC_REASON), a + 2, n - 2);
         }
         if peek(p + WC_STATE) == 1 {
@@ -917,7 +865,7 @@ fn ws_send_bytes(w: i64, x: i64) -> i64 {
 fn ws_utf8_text(x: i64) -> i64 {
     var copy: i64 = text(x);
     var good: i64 = 0;
-    raw { good = ws_utf8(text_view(copy), text_len(copy)); }
+    raw { good = ht_utf8(text_view(copy), text_len(copy)); }
     text_free(copy);
     return good;
 }
