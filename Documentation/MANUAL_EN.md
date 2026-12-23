@@ -797,6 +797,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
 | `std_server_events.kr` | events to pages that are open: `server_events` `event_send` `event_send_id` `event_join` `event_leave` `event_send_room` `event_send_all` `event_close` `event_open` `event_count`; below |
 | `std_http_events.kr` | events from a server: `http_events` `http_events_follow`; below |
+| `std_secure.kr` | TLS for any protocol, client and server: `secure_connect` `secure_start` `secure_trust` `secure_certificate` `secure_accept` `secure_send` `secure_recv` `secure_send_text` `secure_recv_text` `secure_recv_line` `secure_wait` `secure_close`; below |
 | `std_gzip.kr` | `gzip` `gunzip` `gzip_is` `crc32`: .gz files and data |
 | `std_multipart.kr` | files sent by a page's form: `upload_name` `upload_type` `upload_size` `upload_data` `upload_save` `upload_save_in`; std_server brings it; below |
 | `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
@@ -882,6 +883,62 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+### TLS for any protocol
+
+std_secure is std_net with nobody able to read what goes by or change it: mail,
+databases, brokers, your own protocol.
+
+```
+var c: i64 = secure_connect("imap.example.com", 993);
+if failed() { print_fail(); return 1; }
+say(secure_recv_line(c));
+secure_send_text(c, "a1 LOGOUT\r\n");
+secure_close(c);
+```
+
+A server takes its certificate once, and each client in a thread of its own:
+
+```
+shared var id: i64;
+
+fn serve(sock: i64) -> i64 {
+    var c: i64 = secure_accept(sock, id);
+    if failed() { return 0; }                    // it spoke no TLS
+    secure_send_text(c, "you said " + secure_recv_line(c) + "\n");
+    return secure_close(c);
+}
+
+fn main() -> i64 {
+    id = secure_certificate("server.crt", "server.key");
+    if failed() { print_fail(); return 1; }
+    var server: i64 = net_listen(7000);
+    while 1 { thread_start(serve, net_accept(server)); }
+    return 0;
+}
+```
+
+`secure_start(sock, name)` begins TLS on a socket that is connected already:
+after a STARTTLS, or when the certificate has another name than the address.
+
+The certificate is always checked: its dates, its name, and that somebody the
+system trusts signed it. There is no switch to skip that. For a server of your
+own no authority is needed: make a certificate and tell the clients to trust
+it with `secure_trust("server.crt")`. With OpenSSL (Git for Windows has it, in
+`C:\Program Files\Git\usr\bin\openssl.exe`), all in one line:
+
+```
+openssl req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.crt -days 3650 -subj "/CN=my-server" -addext "subjectAltName=DNS:my-server,DNS:localhost"
+```
+
+The clients get server.crt; server.key stays on the server. A name in the
+certificate works better than an address: `secure_start(net_connect(10, 0, 0,
+5, 7000), "my-server")`.
+
+One thread may read while another writes. After the end, `secure_whole(c)`
+tells an end that the other side said from a connection that was cut. On phones
+only `secure_connect` works, with the system's certificates; a web page has no
+sockets.
 
 ### Compressed answers
 

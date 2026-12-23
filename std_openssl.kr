@@ -1,0 +1,48 @@
+kron_program
+kron_domain std_openssl;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- the functions of OpenSSL that std_tls and
+// std_secure call, on Linux (libssl.so.3 or 1.1) and macOS (Homebrew's
+// openssl@3, or else the system's own LibreSSL). Programs do not call this
+// module.
+// =========================================================================
+
+extern "libssl.so.3", "libssl.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib", "/usr/lib/libssl.48.dylib" {
+    fn TLS_server_method() -> i64;
+    fn TLS_client_method() -> i64;
+    fn SSL_CTX_new(method: i64) -> i64;
+    fn SSL_CTX_free(ctx: i64);
+    fn SSL_CTX_ctrl(ctx: i64, cmd: i32, n: i64, p: i64) -> i64;
+    fn SSL_CTX_use_certificate_chain_file(ctx: i64, file: i64) -> i32;
+    fn SSL_CTX_use_PrivateKey_file(ctx: i64, file: i64, kind: i32) -> i32;
+    fn SSL_CTX_check_private_key(ctx: i64) -> i32;
+    fn SSL_new(ctx: i64) -> i64;
+    fn SSL_set_fd(ssl: i64, fd: i32) -> i32;
+    fn SSL_accept(ssl: i64) -> i32;
+    fn SSL_connect(ssl: i64) -> i32;
+    fn SSL_read(ssl: i64, p: i64, n: i32) -> i32;
+    fn SSL_write(ssl: i64, p: i64, n: i32) -> i32;
+    fn SSL_get_error(ssl: i64, r: i32) -> i32;
+    fn SSL_shutdown(ssl: i64) -> i32;
+    fn SSL_free(ssl: i64);
+    fn SSL_CTX_set_default_verify_paths(ctx: i64) -> i32;
+    fn SSL_CTX_load_verify_locations(ctx: i64, file: i64, dir: i64) -> i32;
+    fn SSL_ctrl(ssl: i64, cmd: i32, n: i64, p: i64) -> i64;
+    fn SSL_set_verify(ssl: i64, how: i32, f: i64);
+    fn SSL_get_verify_result(ssl: i64) -> i64;
+    fn SSL_get0_param(ssl: i64) -> i64;
+    fn SSL_CTX_set_alpn_select_cb(ctx: i64, f: i64, arg: i64);
+    fn SSL_get0_alpn_selected(ssl: i64, p: i64, n: i64);
+}
+extern "libcrypto.so.3", "libcrypto.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/lib/libcrypto.46.dylib" {
+    fn ERR_clear_error();
+    fn X509_VERIFY_PARAM_set1_host(p: i64, name: i64, n: i64) -> i32;
+    fn X509_VERIFY_PARAM_set1_ip_asc(p: i64, ip: i64) -> i32;
+    fn X509_VERIFY_PARAM_set_flags(p: i64, flags: i64) -> i32;
+}
+extern "libc.so.6", "/usr/lib/libSystem.B.dylib" {
+    fn signal(n: i32, what: i64) -> i64;
+}

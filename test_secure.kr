@@ -1,0 +1,233 @@
+kron_program
+kron_domain test_secure;
+kron_imports
+acquire_domain "std_secure.kr";
+acquire_domain "std_list.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: TLS for any protocol (std_secure), both ends
+//
+// A server of our own whose certificate is signed by our own authority:
+// refused until secure_trust, then accepted by its name and refused by
+// another. Lines, bytes, a long text both ways at the same time; TLS begun
+// after some words in the clear; one that speaks no TLS, one that says
+// nothing; the end said and the end cut; time limits; a certificate that is
+// not there; and nothing left behind.
+//
+// Run from the repository's folder. Expected output:
+// tests/expected/test_secure.txt
+// =========================================================================
+
+const PORT: i64 = 47151;
+
+shared var id: i64;
+shared var listener: i64;
+shared var refused: i64;                 // clients that agreed on no TLS
+shared var echoed: i64;
+
+// lines: "ECHO n" gives back the n bytes that follow, "CUT" hangs up without
+// a word, "QUIET" says nothing, "BYE" ends
+fn serve(sock: i64) -> i64 {
+    var c: i64 = secure_accept(sock, id);
+    if failed() {
+        lock_take(1);
+        refused = refused + 1;
+        lock_give(1);
+        return 0;
+    }
+    talk(c);
+    if failed() { print_fail(); }
+    return secure_close(c);
+}
+
+fn talk(c: i64) -> i64 {
+    while 1 {
+        var x: text = secure_recv_line(c);
+        if text_starts(x, "ECHO ") {
+            var n: i64 = text_to_int(text_part(x, 5, text_len(x) - 5));
+            while n > 0 {
+                var part: text = secure_recv_text(c, n);
+                if text_len(part) == 0 { return 0; }
+                n = n - text_len(part);
+                secure_send_text(c, part);
+            }
+        } else if text_same(x, "CUT") {
+            net_close(secure_socket(c));
+            return 0;
+        } else if text_same(x, "QUIET") {
+            time_sleep(300);
+            secure_send_text(c, "at last\n");
+        } else if text_len(x) == 0 || text_same(x, "BYE") {
+            return 0;
+        } else {
+            secure_send_text(c, "you said " + x + "\r\n");
+        }
+    }
+    return 0;
+}
+
+// the first words in the clear, then TLS
+fn serve_later(sock: i64) -> i64 {
+    raw {
+        net_send(sock, "220 STARTTLS here\n", 18);
+        var b: [u8; 16];
+        net_recv(sock, &b[0], 16);
+        net_send(sock, "220 go\n", 7);
+    }
+    return serve(sock);
+}
+
+fn accept_all(first: i64) -> i64 {
+    var hs: i64 = list_new();
+    var i: i64 = 0;
+    while i < first {
+        var s: i64 = net_accept(listener);
+        // the last one but one starts in the clear
+        if i == first - 1 { list_add(hs, thread_start(serve_later, s)); } else { list_add(hs, thread_start(serve, s)); }
+        i = i + 1;
+    }
+    i = 0;
+    while i < first {
+        thread_wait(list_get(hs, i));
+        i = i + 1;
+    }
+    list_free(hs);
+    return first;
+}
+
+fn reads(c: i64) -> i64 {
+    var n: i64 = 0;
+    while n < 3000000 {
+        var x: text = secure_recv_text(c, 100000);
+        if text_len(x) == 0 || failed() { break; }
+        n = n + text_len(x);
+    }
+    echoed = n;
+    return n;
+}
+
+fn join(name: text) -> i64 {
+    var c: i64 = secure_start(net_connect(127, 0, 0, 1, PORT), name);
+    if failed() {
+        say("as " + name + ": refused");
+        return 0;
+    }
+    say("as " + name + ": yes");
+    return c;
+}
+
+fn main() -> i64 {
+    lock_init(1);
+    id = secure_certificate("tests/tls/own.crt", "tests/tls/own.key");
+    if failed() { print_fail(); return 1; }
+    listener = net_listen_on(127, 0, 0, 1, PORT);
+    var h: i64 = thread_start(accept_all, 11);
+
+    var c: i64 = join("db.kron.test");                             // refused
+    secure_trust("tests/tls/ca.crt");
+    if failed() { print_fail(); }
+    c = join("other.kron.test");                                   // refused
+    c = join("db.kron.test");                                      // yes
+    secure_send_text(c, "hello\r\nand ");
+    say(secure_recv_line(c));                                      // you said hello
+    print(secure_wait(c, 50));                                     // 0: half a line
+    secure_send_text(c, "more\n");
+    print(secure_wait(c, 5000));                                   // 1
+    print(secure_wait(c, 0));                                      // 1 still
+    say(secure_recv_line(c));                                      // you said and more
+
+    // 3 MB each way at once
+    secure_send_text(c, "ECHO 3000000\n");
+    var r: i64 = thread_start(reads, c);
+    var some: text = text_repeat("0123456789", 30000);
+    var i: i64 = 0;
+    while i < 10 {
+        secure_send_text(c, some);
+        i = i + 1;
+    }
+    thread_wait(r);
+    print(echoed);                                                 // 3000000
+
+    secure_set_timeout(c, 100);
+    secure_send_text(c, "QUIET\n");
+    secure_recv_line(c);
+    if failed() { print_fail(); }                                                  // in time
+    secure_set_timeout(c, 0);
+    say(secure_recv_line(c));                                      // at last
+    secure_send_text(c, "BYE\n");
+    say("[" + secure_recv_line(c) + "]");                          // []
+    print(secure_whole(c));                                        // 1
+    secure_close(c);
+
+    c = secure_connect("localhost", PORT);
+    if failed() { print_fail(); }
+    secure_send_text(c, "CUT\n");
+    say("[" + secure_recv_line(c) + "]");
+    print(secure_whole(c));                                        // 0
+    secure_send_text(c, "anybody?");
+    secure_send_text(c, "anybody?");
+    if failed() == 0 {
+        time_sleep(100);
+        secure_send_text(c, "anybody?");
+    }
+    if failed() { }
+    secure_close(c);
+
+    // our end first
+    c = join("localhost");
+    secure_send_text(c, "last\n");
+    secure_finish(c);
+    say(secure_recv_line(c));                                      // you said last
+    say("[" + secure_recv_line(c) + "]");
+    print(secure_whole(c));                                        // 1
+    secure_close(c);
+
+    // no TLS, and gone without a word
+    var s: i64 = net_connect(127, 0, 0, 1, PORT);
+    raw { net_send(s, "GET / HTTP/1.0\r\n\r\n", 18); }
+    net_wait(s, 5000);
+    net_close(s);
+    s = net_connect(127, 0, 0, 1, PORT);
+    net_close(s);
+
+    // the same again and again leaves nothing
+    i = 0;
+    var base: i64 = ob_count;
+    while i < 3 {
+        c = secure_connect("localhost", PORT);
+        secure_send_text(c, "x\n");
+        secure_recv_line(c);
+        secure_close(c);
+        i = i + 1;
+    }
+    print(ob_count - base < 8);                                    // 1
+
+    // STARTTLS
+    s = net_connect(127, 0, 0, 1, PORT);
+    raw {
+        var b: [u8; 64];
+        net_recv(s, &b[0], 64);
+        net_send(s, "STARTTLS\n", 9);
+        net_recv(s, &b[0], 64);
+    }
+    c = secure_start(s, "db.kron.test");
+    if failed() { print_fail(); }
+    secure_send_text(c, "now in private\n");
+    say(secure_recv_line(c));
+    secure_close(c);
+    thread_wait(h);
+    // the two without TLS; Windows only sees that the certificate is not
+    // wanted when TLS is agreed on already
+    print(refused >= 2);                                           // 1
+
+    secure_certificate("tests/tls/none.crt", "tests/tls/own.key");
+    print(failed());
+    secure_certificate("tests/tls/rsa.crt", "tests/tls/own.key");
+    print(failed());                                               // no pair
+    secure_trust("tests/tls/own.key");
+    print(failed());
+    secure_connect("localhost", 1);
+    print(failed());
+    return 0;
+}

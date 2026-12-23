@@ -4,6 +4,7 @@ kron_imports
 acquire_domain "std_server.kr";
 acquire_domain "std_http2.kr";
 acquire_domain "std_tls_win.kr";
+acquire_domain "std_openssl.kr";
 kron_definitions
 
 // =========================================================================
@@ -28,32 +29,6 @@ kron_definitions
 //
 // This is the server's side. Asking an https address is std_http's.
 // =========================================================================
-
-extern "libssl.so.3", "libssl.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib", "/usr/lib/libssl.48.dylib" {
-    fn TLS_server_method() -> i64;
-    fn SSL_CTX_new(method: i64) -> i64;
-    fn SSL_CTX_free(ctx: i64);
-    fn SSL_CTX_ctrl(ctx: i64, cmd: i32, n: i64, p: i64) -> i64;
-    fn SSL_CTX_use_certificate_chain_file(ctx: i64, file: i64) -> i32;
-    fn SSL_CTX_use_PrivateKey_file(ctx: i64, file: i64, kind: i32) -> i32;
-    fn SSL_CTX_check_private_key(ctx: i64) -> i32;
-    fn SSL_new(ctx: i64) -> i64;
-    fn SSL_set_fd(ssl: i64, fd: i32) -> i32;
-    fn SSL_accept(ssl: i64) -> i32;
-    fn SSL_read(ssl: i64, p: i64, n: i32) -> i32;
-    fn SSL_write(ssl: i64, p: i64, n: i32) -> i32;
-    fn SSL_get_error(ssl: i64, r: i32) -> i32;
-    fn SSL_shutdown(ssl: i64) -> i32;
-    fn SSL_free(ssl: i64);
-    fn SSL_CTX_set_alpn_select_cb(ctx: i64, f: i64, arg: i64);
-    fn SSL_get0_alpn_selected(ssl: i64, p: i64, n: i64);
-}
-extern "libcrypto.so.3", "libcrypto.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/lib/libcrypto.46.dylib" {
-    fn ERR_clear_error();
-}
-extern "libc.so.6", "/usr/lib/libSystem.B.dylib" {
-    fn signal(n: i32, what: i64) -> i64;
-}
 
 shared var tl_ctx: i64;
 

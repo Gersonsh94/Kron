@@ -1,0 +1,30 @@
+as db.kron.test: refused
+as other.kron.test: refused
+as db.kron.test: yes
+you said hello
+0
+1
+1
+you said and more
+3000000
+fail: nothing came or went in time
+hint: secure_set_timeout(c, ms) waits longer, 0 for ever
+  at xs_fail (std_secure.kr:116)
+  called from secure_recv_line (std_secure.kr:629)
+  called from main (test_secure.kr:154)
+at last
+[]
+1
+[]
+0
+as localhost: yes
+you said last
+[]
+1
+1
+you said now in private
+1
+1
+1
+1
+1

@@ -20,6 +20,7 @@ kron_definitions
 //   By name instead of by address: net_connect_to("example.com", 80), in
 //   std_dns.kr. A web server: std_server.kr. HTTPS requests: std_http.kr.
 //   WebSockets: std_websocket.kr, and on a server std_server_ws.kr.
+//   TLS for any protocol: std_secure.kr.
 //   Addresses as texts, IPv6 among them, and who is at the other end:
 //   std_ip.kr.
 //

@@ -1,0 +1,710 @@
+kron_program
+kron_domain std_secure;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_dns.kr";
+acquire_domain "std_openssl.kr";
+acquire_domain "std_schannel.kr";
+acquire_domain "std_tls_win.kr";
+acquire_domain "std_phone_net.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- TLS for any protocol: what std_net does, with
+// nobody able to read it or change it on the way. Mail, databases, brokers,
+// your own protocol.
+//
+//     var c: i64 = secure_connect("imap.example.com", 993);
+//     if failed() { ... }
+//     secure_send_text(c, "a1 LOGOUT\r\n");
+//     say(secure_recv_line(c));
+//     secure_close(c);
+//
+// and a server:
+//
+//     var id: i64 = secure_certificate("server.crt", "server.key");
+//     var server: i64 = net_listen(7000);
+//     while 1 { thread_start(serve, net_accept(server)); }
+//     ...
+//     fn serve(sock: i64) -> i64 {
+//         var c: i64 = secure_accept(sock, id);
+//         if failed() { return 0; }              // it spoke no TLS
+//         ...
+//
+// Connecting: each gives a connection's number
+//   secure_connect(host, port)     by name or address, IPv4 or IPv6; 10
+//                                  seconds at most
+//   secure_connect_within(host, port, ms)
+//   secure_start(sock, name)       TLS from here on over a socket that is
+//                                  connected already: after STARTTLS, or when
+//                                  the certificate has another name than the
+//                                  address. The socket is the connection's
+//                                  now, and closed when it fails
+//   secure_trust(file)             trust also what the certificates in this
+//                                  PEM file sign, or are: a server of your
+//                                  own needs no authority. Before connecting
+// A server
+//   secure_certificate(cert, key)  its certificate and key, PEM files as for
+//                                  server_tls: a number for secure_accept
+//   secure_accept(sock, id)        the handshake, 10 seconds at most: in the
+//                                  thread of that client, not in the one that
+//                                  accepts, or one that is silent stops all
+// Talking
+//   secure_send(c, address, n)     all n bytes; returns n
+//   secure_recv(c, address, room)  the bytes that came, 0 at the end
+//   secure_send_text(c, x)
+//   secure_recv_text(c, most)      what came, up to most bytes, a new text;
+//                                  "" at the end
+//   secure_recv_line(c)            up to the next line end, which is left
+//                                  out, as is a CR before it; at the end what
+//                                  there was. 1 MB at most
+//   secure_wait(c, ms)             1 when there is something to read (or its
+//                                  end) within ms, else 0
+//   secure_set_timeout(c, ms)      recv and send fail when nothing moves for
+//                                  this long; 0, as at the start, never
+//   secure_finish(c)               nothing more will be sent
+//   secure_whole(c)                after the end: 1 when the other side said
+//                                  that it ended, 0 when it was cut
+//   secure_close(c)
+//   secure_socket(c)               its socket, for std_ip's net_peer
+//
+// The certificate has to be valid, signed by somebody the system trusts (or
+// secure_trust), and of that name; there is no switch for less. TLS 1.2 or
+// newer: OpenSSL on Linux and macOS, Schannel on Windows. On phones
+// secure_connect works, with the system's certificates only; not the rest.
+// Web pages have no sockets: std_websocket there.
+//
+// One thread may read while another writes. Close when both are done;
+// secure_finish makes the other side end.
+// Lock 24 is this module's.
+// =========================================================================
+
+const XS_LOCK: i64 = 24;
+
+// a connection's block
+const XS_KIND: i64 = 0;                  // XK_
+const XS_H: i64 = 8;                     // the library's number
+const XS_SOCK: i64 = 16;
+const XS_MS: i64 = 24;
+const XS_BUSY: i64 = 32;                 // a thread is in the library
+const XS_SENDS: i64 = 40;                // one is in secure_send
+const XS_AT: i64 = 48;                   // read and not given yet, in BUF
+const XS_N: i64 = 56;
+const XS_OVER: i64 = 64;                 // 1 it ended, 2 it was cut
+const XS_BUF: i64 = 72;
+const XS_ROOM: i64 = 16384;
+
+const XK_OPENSSL: i64 = 1;
+const XK_SCHANNEL: i64 = 2;
+const XK_PLAIN: i64 = 3;                 // phones: the system's thread does it
+
+// what xs_try says when it would have to wait
+const XW_READ: i64 = -2;
+const XW_WRITE: i64 = -3;
+
+shared var xs_client: i64;               // OpenSSL's settings for clients
+shared var xs_store: i64;                // Windows: secure_trust's
+shared var xs_ready: i64;
+
+// ------------------------------------------------------------ failures ---
+
+fn xs_fail(e: i64) -> i64 {
+    switch e {
+        case 1: { fail "TLS is not available here" hint "Linux: install OpenSSL (Debian, Ubuntu: apt install libssl3); macOS: brew install openssl@3"; }
+        case 2: { fail "the other side's certificate is not accepted" hint "it may be expired, of another name, or signed by nobody known: for one of your own, secure_trust(\"its.crt\"); check the computer's date too"; }
+        case 4: { fail "the other side took too long to agree on TLS" hint "does that port speak TLS from the start? if not, secure_start after its STARTTLS"; }
+        case 5: { fail "nothing came or went in time" hint "secure_set_timeout(c, ms) waits longer, 0 for ever"; }
+        case 6: { fail "a web page has no sockets" hint "std_websocket and std_http are for pages"; }
+        case 7: { fail "that is not possible on a phone" hint "secure_connect is, with the system's certificates"; }
+        case 9: { fail "there is no connection" hint "secure_connect or secure_accept gave none: look at failed() after it"; }
+        case 8: { fail "the connection is over" hint "the other side closed it or the network failed"; }
+    }
+    fail "no TLS was agreed on" hint "the other side may speak none at that port, or only versions before 1.2";
+}
+
+// 0 where this module can work, else why not (xs_fail's)
+fn xs_where() -> i64 {
+    if target_os() == 1 { return 0; }
+    if pn_can() { return 7; }
+    var under: i64 = 0;
+    raw { under = syscall(1100); }           // 1 macOS, 2 the web
+    if under == 2 { return 6; }
+    if xs_ready == 0 {
+        xs_ready = 1;
+        raw { signal(13, 1); }               // a peer that leaves is an error
+        if failed() { return 1; }            // to SSL_write, not SIGPIPE
+    }
+    return 0;
+}
+
+// ------------------------------------------------------ certificates ---
+
+// OpenSSL's settings for clients, made once; 0 when there is no OpenSSL
+fn xs_settings() -> i64 {
+    var ctx: i64 = 0;
+    lock_take(XS_LOCK);
+    ctx = xs_client;
+    if ctx == 0 {
+        raw { ctx = SSL_CTX_new(TLS_client_method()); }
+        if failed() { ctx = 0; }
+        if ctx != 0 {
+            raw {
+                SSL_CTX_ctrl(ctx, 123, 0x0303, 0);       // the least: TLS 1.2
+                SSL_CTX_ctrl(ctx, 33, 3, 0);             // parts, from any place
+                SSL_CTX_set_default_verify_paths(ctx);
+                // LibreSSL's list, when OpenSSL's own has nothing
+                SSL_CTX_load_verify_locations(ctx, "/etc/ssl/cert.pem", 0);
+                ERR_clear_error();
+            }
+            xs_client = ctx;
+        }
+    }
+    lock_give(XS_LOCK);
+    return ctx;
+}
+
+fn secure_trust(file: i64) -> i64 {
+    var e: i64 = xs_where();
+    var n: i64 = 0;
+    if e != 0 { return xs_fail(e); }
+    var all: i64 = file_read_all(file);
+    if failed() {
+        fail "the certificate could not be read" hint "a PEM file that this user may read";
+    }
+    if target_os() == 1 {
+        var going: i64 = 1;
+        while going {
+            var der: i64 = tw_pem(all, "CERTIFICATE", n);
+            going = text_len(der) > 0;
+            if going {
+                lock_take(XS_LOCK);
+                var store: i64 = sc_store_add(xs_store, der);
+                if store != 0 { xs_store = store; } else { going = 0; }
+                lock_give(XS_LOCK);
+                if going { n = n + 1; }
+            }
+            text_free(der);
+        }
+    } else {
+        var ctx: i64 = xs_settings();
+        if ctx == 0 {
+            text_free(all);
+            return xs_fail(1);
+        }
+        var path: i64 = text(file);
+        raw {
+            ERR_clear_error();
+            n = SSL_CTX_load_verify_locations(ctx, text_view(path), 0) == 1;
+        }
+        text_free(path);
+    }
+    text_free(all);
+    if n == 0 {
+        fail "there is no certificate in that file" hint "a PEM file: -----BEGIN CERTIFICATE----- and what follows";
+    }
+    return 1;
+}
+
+fn secure_certificate(cert: i64, key: i64) -> i64 {
+    var e: i64 = xs_where();
+    var ctx: i64 = 0;
+    if e != 0 { return xs_fail(e); }
+    if target_os() == 1 {
+        lock_take(XS_LOCK);
+        var cred: i64 = tw_open(cert, key);
+        e = tw_why;
+        if cred != 0 {
+            // a copy: tw_open has one place for all
+            ctx = df_mem(16);
+            raw {
+                poke(ctx, peek(cred));
+                poke(ctx + 8, peek(cred + 8));
+            }
+        }
+        lock_give(XS_LOCK);
+        if ctx != 0 { return ctx; }
+        if e == 1 { fail "the certificate could not be read" hint "a PEM file, the server's certificate first"; }
+        if e == 2 { fail "the key could not be read" hint "a PEM file without a password, that this user may read, and of this certificate"; }
+        fail "Windows did not take the certificate" hint "are the certificate and the key the two files made together?";
+    }
+    raw { ctx = SSL_CTX_new(TLS_server_method()); }
+    if failed() || ctx == 0 { return xs_fail(1); }
+    var c: i64 = text(cert);
+    var k: i64 = text(key);
+    raw {
+        SSL_CTX_ctrl(ctx, 123, 0x0303, 0);
+        SSL_CTX_ctrl(ctx, 33, 3, 0);
+        if SSL_CTX_use_certificate_chain_file(ctx, text_view(c)) != 1 { e = 1; }
+        if e == 0 {
+            if SSL_CTX_use_PrivateKey_file(ctx, text_view(k), 1) != 1 { e = 2; }
+        }
+        if e == 0 {
+            if SSL_CTX_check_private_key(ctx) != 1 { e = 3; }
+        }
+        ERR_clear_error();
+        if e != 0 { SSL_CTX_free(ctx); }
+    }
+    text_free(c);
+    text_free(k);
+    if e == 1 { fail "the certificate could not be read" hint "a PEM file, the server's certificate first"; }
+    if e == 2 { fail "the key could not be read" hint "a PEM file without a password, that this user may read, and of this certificate"; }
+    if e == 3 { fail "the key is not this certificate's" hint "use the two files made together"; }
+    return ctx;
+}
+
+// -------------------------------------------------- one try, no waiting ---
+
+// what 0 reads, 1 writes: the bytes, XW_ what it waits for, 0 the end, -1 it
+// is over. The library is one thread's at a time, and only for this.
+fn xs_try(c: i64, a: i64, n: i64, what: i64) -> i64 {
+    var r: i64 = 0;
+    var e: i64 = 0;
+    xs_enter(c, XS_BUSY);
+    raw {
+        var h: i64 = peek(c + XS_H);
+        var s: i64 = peek(c + XS_SOCK);
+        var kind: i64 = peek(c + XS_KIND);
+        switch kind {
+            case 1: {
+                if n > 1048576 { n = 1048576; }
+                ERR_clear_error();
+                if what { r = SSL_write(h, a, n); } else { r = SSL_read(h, a, n); }
+                if r <= 0 {
+                    e = SSL_get_error(h, r);
+                    r = -1;
+                    if e == 2 { r = XW_READ; }
+                    if e == 3 { r = XW_WRITE; }
+                    if e == 6 { r = 0; }     // close_notify
+                }
+            }
+            case 2: {
+                r = sc_try(h, a, n, what);
+                if r == 0 {
+                    r = XW_READ - what;
+                } else if r < 0 && what == 0 && peek(h + SH_BYE) {
+                    r = 0;
+                }
+            }
+            default: {
+                r = xs_plain(s, a, n, what);
+            }
+        }
+    }
+    xs_leave(c, XS_BUSY);
+    return r;
+}
+
+fn xs_plain(s: i64, a: i64, n: i64, what: i64) -> i64 {
+    var f: [i64; 2];
+    var r: i64 = 0;
+    raw {
+        net_poll_set(&f[0], 0, s, 0);
+        if what { f[0] = (s & 0xFFFFFFFF) | (4 << 32); }
+        if net_poll_all(&f[0], 1, 0) <= 0 { return XW_READ - what; }
+        if what { r = net_sys_send(s, a, n); } else { r = net_sys_recv(s, a, n); }
+    }
+    if r < 0 || (r == 0 && what) { return -1; }
+    return r;
+}
+
+// a word of c's block that one thread at a time may hold
+fn xs_enter(c: i64, word: i64) -> i64 {
+    var mine: i64 = 0;
+    var tries: i64 = 0;
+    while mine == 0 {
+        lock_take(XS_LOCK);
+        raw {
+            if peek(c + word) == 0 {
+                poke(c + word, 1);
+                mine = 1;
+            }
+        }
+        lock_give(XS_LOCK);
+        if mine == 0 {
+            tries = tries + 1;
+            if tries < 50 { thread_yield(); } else { time_sleep(1); }
+        }
+    }
+    return 1;
+}
+
+fn xs_leave(c: i64, word: i64) -> i64 {
+    lock_take(XS_LOCK);
+    raw { poke(c + word, 0); }
+    lock_give(XS_LOCK);
+    return 1;
+}
+
+// until the socket can do what r (XW_) says, or until (0: no limit): 1, 0
+// when the time is over
+fn xs_poll(s: i64, r: i64, until: i64) -> i64 {
+    var f: [i64; 2];
+    while 1 {
+        var ms: i64 = 1000;
+        if until != 0 {
+            var left: i64 = until - time_ms();
+            if left <= 0 { return 0; }
+            if left < ms { ms = left; }
+        }
+        raw {
+            net_poll_set(&f[0], 0, s, 0);
+            if r == XW_WRITE {
+                if target_os() == 1 { f[1] = 16; } else { f[0] = (s & 0xFFFFFFFF) | (4 << 32); }
+            }
+            if net_poll_all(&f[0], 1, ms) != 0 { return 1; }
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------- opening ---
+
+fn xs_new(kind: i64, h: i64, sock: i64) -> i64 {
+    var c: i64 = df_mem(XS_BUF + XS_ROOM);
+    raw {
+        poke(c + XS_KIND, kind);
+        poke(c + XS_H, h);
+        poke(c + XS_SOCK, sock);
+    }
+    return c;
+}
+
+fn secure_connect(host: i64, port: i64) -> i64 {
+    return secure_connect_within(host, port, 10000);
+}
+
+fn secure_connect_within(host: i64, port: i64, ms: i64) -> i64 {
+    var e: i64 = xs_where();
+    var why: [i64; 1];
+    var s: i64 = 0;
+    var until: i64 = time_ms() + ms;
+    why[0] = 0;
+    if e == 7 {
+        raw { s = pn_connect(host, port, ms, &why[0]); }
+        if s >= 0 { return xs_new(XK_PLAIN, 0, s); }
+        e = why[0];
+        switch e {
+            case 2: { fail "the name was not found" hint "check it, and that the phone is on the network"; }
+            case 3: { fail "cannot connect" hint "check the port, and that the server is listening"; }
+            case 4: { return xs_fail(2); }
+            case 5: { return xs_fail(4); }
+        }
+        return xs_fail(3);
+    }
+    if e != 0 { return xs_fail(e); }
+    s = dns_open(host, port, ms);
+    if s == -1 { fail "the name was not found" hint "check it, and that the computer is on the network"; }
+    if s == -3 { fail "nobody answered in time" hint "check the address and the port; a firewall may be dropping what is sent"; }
+    if s < 0 { fail "cannot connect" hint "check the port, and that the server is listening"; }
+    var left: i64 = until - time_ms();
+    if left < 100 { left = 100; }
+    return xs_begin(s, host, left);
+}
+
+fn secure_start(sock: i64, name: i64) -> i64 {
+    var e: i64 = xs_where();
+    if e != 0 {
+        if e != 6 { net_sys_close(sock); }
+        return xs_fail(e);
+    }
+    return xs_begin(sock, name, 10000);
+}
+
+fn xs_begin(sock: i64, name: i64, ms: i64) -> i64 {
+    var why: [i64; 1];
+    var h: i64 = 0;
+    var e: i64 = 0;
+    why[0] = 3;
+    net_nonblocking(sock, 1);
+    if failed() {
+        net_sys_close(sock);
+        return xs_fail(8);
+    }
+    var host: i64 = text(name);
+    if target_os() == 1 {
+        raw { h = sc_open_with(sock, host, ms, xs_store, &why[0]); }
+        text_free(host);
+        if failed() { h = 0; }
+        if h == 0 {
+            net_sys_close(sock);
+            return xs_fail(why[0]);
+        }
+        return xs_new(XK_SCHANNEL, h, sock);
+    }
+    var ctx: i64 = xs_settings();
+    if ctx == 0 {
+        e = 1;
+    } else {
+        raw {
+            h = SSL_new(ctx);
+            var p: i64 = SSL_get0_param(h);
+            // an address is looked for among the certificate's addresses, a
+            // name among its names
+            if X509_VERIFY_PARAM_set1_ip_asc(p, text_view(host)) != 1 {
+                if text_len(host) == 0 || X509_VERIFY_PARAM_set1_host(p, text_view(host), text_len(host)) != 1 { e = 2; }
+                SSL_ctrl(h, 55, 0, text_view(host));     // SNI
+            }
+            X509_VERIFY_PARAM_set_flags(p, 0x80000);     // one trusted is enough
+            SSL_set_verify(h, 1, 0);
+            if failed() { e = 1; }
+        }
+    }
+    text_free(host);
+    if e == 0 { e = xs_shake(h, sock, ms, 0); }
+    if e != 0 {
+        if h != 0 { raw { SSL_free(h); } }
+        net_sys_close(sock);
+        return xs_fail(e);
+    }
+    return xs_new(XK_OPENSSL, h, sock);
+}
+
+// OpenSSL's handshake: 0, or why not
+fn xs_shake(h: i64, sock: i64, ms: i64, server: i64) -> i64 {
+    var until: i64 = time_ms() + ms;
+    raw {
+        if SSL_set_fd(h, sock) != 1 { return 3; }
+        while 1 {
+            var r: i64 = 0;
+            ERR_clear_error();
+            if server { r = SSL_accept(h); } else { r = SSL_connect(h); }
+            if r == 1 { return 0; }
+            var e: i64 = SSL_get_error(h, r);
+            if e != 2 && e != 3 {
+                if server == 0 && SSL_get_verify_result(h) != 0 { return 2; }
+                return 3;
+            }
+            if xs_poll(sock, 0 - e, until) == 0 { return 4; }
+        }
+    }
+    return 3;
+}
+
+fn secure_accept(sock: i64, id: i64) -> i64 {
+    var why: [i64; 1];
+    var h: i64 = 0;
+    var e: i64 = 0;
+    why[0] = 3;
+    if id == 0 {
+        fail "the server has no certificate" hint "secure_certificate(\"server.crt\", \"server.key\") gives its number";
+    }
+    net_nonblocking(sock, 1);
+    if failed() {
+        net_sys_close(sock);
+        return xs_fail(8);
+    }
+    if target_os() == 1 {
+        raw { h = sc_accept(sock, id, 10000, &why[0]); }
+        if failed() { h = 0; }
+        if h == 0 {
+            net_sys_close(sock);
+            if why[0] == 2 { why[0] = 3; }   // it is not its certificate here
+            return xs_fail(why[0]);
+        }
+        return xs_new(XK_SCHANNEL, h, sock);
+    }
+    raw { h = SSL_new(id); }
+    e = xs_shake(h, sock, 10000, 1);
+    if e != 0 {
+        raw { SSL_free(h); }
+        net_sys_close(sock);
+        return xs_fail(e);
+    }
+    return xs_new(XK_OPENSSL, h, sock);
+}
+
+// ---------------------------------------------------------- talking ---
+
+fn secure_set_timeout(c: i64, ms: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    if ms < 0 { ms = 0; }
+    raw { poke(c + XS_MS, ms); }
+    return ms;
+}
+
+fn secure_socket(c: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    var s: i64 = 0;
+    raw { s = peek(c + XS_SOCK); }
+    return s;
+}
+
+fn xs_until(c: i64) -> i64 {
+    var ms: i64 = 0;
+    raw { ms = peek(c + XS_MS); }
+    if ms == 0 { return 0; }
+    return time_ms() + ms;
+}
+
+fn secure_send(c: i64, address: i64, n: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    var at: i64 = 0;
+    var e: i64 = 0;
+    var s: i64 = 0;
+    raw { s = peek(c + XS_SOCK); }
+    xs_enter(c, XS_SENDS);
+    var until: i64 = xs_until(c);
+    while at < n && e == 0 {
+        var r: i64 = xs_try(c, address + at, n - at, 1);
+        if r > 0 {
+            at = at + r;
+            until = xs_until(c);
+        } else if r == XW_READ || r == XW_WRITE {
+            if xs_poll(s, r, until) == 0 { e = 5; }
+        } else {
+            e = 8;
+        }
+    }
+    xs_leave(c, XS_SENDS);
+    if e != 0 { return xs_fail(e); }
+    return n;
+}
+
+// more into c's own room, when it is empty: 1 there is something (or the
+// end), 0 not until then
+fn xs_fill(c: i64, until: i64) -> i64 {
+    raw {
+        while peek(c + XS_AT) == peek(c + XS_N) && peek(c + XS_OVER) == 0 {
+            var r: i64 = xs_try(c, c + XS_BUF, XS_ROOM, 0);
+            if r > 0 {
+                poke(c + XS_AT, 0);
+                poke(c + XS_N, r);
+            } else if r == XW_READ || r == XW_WRITE {
+                if xs_poll(peek(c + XS_SOCK), r, until) == 0 { return 0; }
+            } else {
+                poke(c + XS_OVER, 1 - r);    // 0 the end, -1 cut
+            }
+        }
+    }
+    return 1;
+}
+
+fn secure_recv(c: i64, address: i64, room: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    var n: i64 = 0;
+    if xs_fill(c, xs_until(c)) == 0 { return xs_fail(5); }
+    raw {
+        n = peek(c + XS_N) - peek(c + XS_AT);
+        if n > room { n = room; }
+        hp_copy(address, c + XS_BUF + peek(c + XS_AT), n);
+        poke(c + XS_AT, peek(c + XS_AT) + n);
+    }
+    return n;
+}
+
+fn secure_wait(c: i64, ms: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    return xs_fill(c, time_ms() + ms + (ms <= 0));
+}
+
+fn secure_send_text(c: i64, x: i64) -> i64 {
+    var copy: i64 = text(x);                 // read by address
+    var n: i64 = 0;
+    raw { n = secure_send(c, text_view(copy), text_len(copy)); }
+    text_free(copy);
+    return n;
+}
+
+fn secure_recv_text(c: i64, most: i64) -> text {
+    var room: [u8; 16384];
+    var n: i64 = most;
+    if n > 16384 { n = 16384; }
+    raw {
+        n = secure_recv(c, &room[0], n);
+        return text_from_bytes(&room[0], n);
+    }
+    return "";
+}
+
+fn secure_recv_line(c: i64) -> text {
+    var all: i64 = text_new();
+    var went: i64 = xs_line(c, all);
+    var k: i64 = text_len(all);
+    if k > 0 {
+        if text_at(all, k - 1) == 13 { k = k - 1; }
+    }
+    var line: text = text_part(all, 0, k);
+    text_free(all);
+    if went != 0 {
+        xs_fail(went);
+        return "";
+    }
+    return line;
+}
+
+// what comes up to a line end, or the end, into t: 0, or why not
+fn xs_line(c: i64, t: i64) -> i64 {
+    var end: i64 = 0;
+    if c == 0 { return 9; }
+    while end == 0 && text_len(t) < 1048576 {
+        if xs_fill(c, xs_until(c)) == 0 { return 5; }
+        raw {
+            var at: i64 = peek(c + XS_AT);
+            var n: i64 = peek(c + XS_N);
+            var i: i64 = at;
+            while i < n && peek8(c + XS_BUF + i) != 10 { i = i + 1; }
+            var part: i64 = text_from_bytes(c + XS_BUF + at, i - at);
+            text_add(t, part);
+            text_free(part);
+            end = at == n;                   // no more comes
+            if i < n {
+                i = i + 1;
+                end = 1;
+            }
+            poke(c + XS_AT, i);
+        }
+    }
+    return 0;
+}
+
+fn secure_finish(c: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    raw {
+        var h: i64 = peek(c + XS_H);
+        xs_enter(c, XS_SENDS);
+        xs_enter(c, XS_BUSY);
+        if peek(c + XS_KIND) == XK_OPENSSL {
+            ERR_clear_error();
+            SSL_shutdown(h);
+        }
+        if peek(c + XS_KIND) == XK_SCHANNEL { sc_try(h, 0, 0, 3); }
+        net_finish(peek(c + XS_SOCK));
+        xs_leave(c, XS_BUSY);
+        xs_leave(c, XS_SENDS);
+    }
+    return 1;
+}
+
+fn secure_whole(c: i64) -> i64 {
+    if c == 0 { return xs_fail(9); }
+    var over: i64 = 0;
+    raw { over = peek(c + XS_OVER); }
+    return over == 1;
+}
+
+fn secure_close(c: i64) -> i64 {
+    if c == 0 { return 0; }
+    raw {
+        var h: i64 = peek(c + XS_H);
+        var s: i64 = peek(c + XS_SOCK);
+        var kind: i64 = peek(c + XS_KIND);
+        switch kind {
+            case 1: {
+                ERR_clear_error();
+                // after an error OpenSSL wants no goodbye
+                if peek(c + XS_OVER) != 2 { SSL_shutdown(h); }
+                SSL_free(h);
+                net_sys_close(s);
+            }
+            case 2: {
+                var server: i64 = peek(h + SH_SERVER);
+                if server { sc_try(h, 0, 0, 3); }
+                sc_try(h, 0, 0, 2);          // a client's socket too
+                if server { net_sys_close(s); }
+            }
+            default: { net_sys_close(s); }
+        }
+    }
+    df_drop(c);
+    return 1;
+}

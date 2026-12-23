@@ -2654,3 +2654,31 @@ read, h2spec again (147 of 147 over TLS), std_http on node and in Chromium.
 Tests: `test_gzip`. By hand: files both ways with the system's gzip, 400 broken
 ones, curl over HTTP/1.1 and HTTP/2, Chromium, std_http on wine, node and
 without libcurl.
+
+# TLS for any protocol (23-12-2026)
+
+- **A module of its own, std_secure**, not std_net: std_net needs no library
+  and stays so. OpenSSL's functions are in std_openssl now, for std_tls too.
+- **The certificate is always checked, with no way around.** What people want
+  the switch for is a server of their own, and secure_trust is for that: one
+  certificate more, for std_secure alone, the dates and the name still looked
+  at. A single certificate is enough, not only an authority's.
+- **On Windows with secure_trust Schannel does not decide** (manual
+  validation): sc_trusted does, first with the system's list, then with a
+  chain that has one of the program's certificates byte by byte and no other
+  fault than its root. It now reads the chain's own faults as well: wine's
+  policy let a chain without a root by. The version agreed on is looked at
+  too: wine took TLS 1.1.
+- **The socket never waits; we do**, outside the library: so one thread may
+  read while another writes, though OpenSSL allows one at a time.
+- **An end that was not said** is not a failure, since many servers never say
+  it, but secure_whole tells.
+- **secure_accept waits 10 seconds at most**, in the client's thread.
+- Not here: certificates of clients, and choosing a protocol (ALPN).
+- **thread_start made the compiler give up** on freeing the texts of the
+  function that calls it. What it is given counts as kept, the rest as ever.
+  deflate, inflate, gzip and gunzip are known to give new texts.
+
+Tests: `test_secure`. By hand: certificates that are expired, of another name,
+signed by nobody, and TLS 1.1, on Linux and wine with the same answers; a
+server on one and a client on the other. macOS is only compiled.

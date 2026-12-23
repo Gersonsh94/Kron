@@ -21,6 +21,9 @@ kron_definitions
 //                                  number at why: 1 no TLS here, 2 the
 //                                  certificate or the protocol, 3 it broke,
 //                                  4 it took longer than ms
+//   sc_open_with(sock, host, ms, store, why)       the same, trusting also
+//                                  what is signed by the certificates of
+//                                  that store (sc_store_add)
 //   sc_accept(sock, cred, ms, why) the same for a server: cred is the address
 //                                  of its credentials (std_tls_win's)
 //   sc_is_h2(c)                    1 when both sides agreed on HTTP/2
@@ -49,6 +52,9 @@ extern "crypt32.dll" {
     fn CertVerifyCertificateChainPolicy(policy: i64, chain: i64, para: i64, status: i64) -> i32;
     fn CertFreeCertificateChain(chain: i64);
     fn CertFreeCertificateContext(cert: i64) -> i32;
+    fn CertOpenStore(kind: i64, enc: u32, prov: i64, flags: u32, para: i64) -> i64;
+    fn CertAddEncodedCertificateToStore(store: i64, enc: u32, p: i64, n: u32, how: u32, out: i64) -> i32;
+    fn CertEnumCertificatesInStore(store: i64, before: i64) -> i64;
 }
 
 // a connection's block
@@ -70,7 +76,10 @@ const SH_IN: i64 = 1136;
 const SH_IN_CAP: i64 = 65536;
 const SH_PL: i64 = 66672;
 const SH_OUT: i64 = 132208;
-const SH_SIZE: i64 = 197744;
+const SH_STORE: i64 = 197744;            // certificates trusted besides the
+                                         // system's, a store; 0 none
+const SH_BYE: i64 = 197752;              // 1: the peer said that it ends
+const SH_SIZE: i64 = 197760;
 
 const SC_FLAGS: i64 = 0x819C;            // sequence, replay, secret, stream,
                                          // the system's memory, no own certificate
@@ -236,7 +245,10 @@ fn sc_credentials(c: i64) -> i64 {
         hp_to_utf16("Microsoft Unified Security Protocol Provider", 44, &name[0], 60);
         // SCH_CREDENTIALS: Windows 10 1809 on, all but TLS 1.2 and 1.3 off
         data[0] = 5;
-        data[6] = 0x400010 << 32;            // strong ciphers, no own certificate
+        // with certificates of the program's own Schannel must not decide
+        var self: i64 = 0;
+        if peek(c + SH_STORE) != 0 { self = 8; }
+        data[6] = (0x400010 | self) << 32;   // strong ciphers, no own certificate
         data[7] = 1;
         data[8] = &tls[0];
         tls[2] = 0xFFFFD7FF;
@@ -248,11 +260,42 @@ fn sc_credentials(c: i64) -> i64 {
             while i < 10 { data[i] = 0; i = i + 1; }
             data[0] = 4;
             data[7] = 0x800;
-            data[9] = 0x400010;
+            data[9] = 0x400010 | self;
             r = AcquireCredentialsHandleW(0, &name[0], 2, 0, &data[0], 0, 0, c + SH_CRED, &life[0]);
         }
     }
     return r == 0;
+}
+
+// 1 when a certificate of the chain is one of the store's, and nothing is
+// wrong with the chain but its root: signatures, dates, what each is for
+fn sc_in_store(chain: i64, store: i64) -> i64 {
+    var found: i64 = 0;
+    raw {
+        // CERT_CHAIN_CONTEXT: its faults at 4; its first simple chain
+        var faults: i64 = peek32(chain + 4) & 0xFFFFFFFF;
+        // an unknown root, no root, and that nobody could be asked if it was
+        // taken back
+        if (faults & ~(0x20 | 0x10000 | 0x40 | 0x1000000)) != 0 || peek32(chain + 12) < 1 { return 0; }
+        var one: i64 = peek(peek(chain + 16));
+        var n: i64 = peek32(one + 12);
+        var i: i64 = 0;
+        while i < n && found == 0 {
+            var cert: i64 = peek(peek(peek(one + 16) + i * 8) + 8);
+            var size: i64 = peek32(cert + 16);
+            var own: i64 = CertEnumCertificatesInStore(store, 0);
+            while own != 0 {
+                if peek32(own + 16) == size {
+                    var k: i64 = 0;
+                    while k < size && peek8(peek(own + 8) + k) == peek8(peek(cert + 8) + k) { k = k + 1; }
+                    if k == size { found = 1; }
+                }
+                own = CertEnumCertificatesInStore(store, own);
+            }
+            i = i + 1;
+        }
+    }
+    return found;
 }
 
 // 1 when the peer's certificate is good for a server of that name, signed by
@@ -283,9 +326,29 @@ fn sc_trusted(c: i64) -> i64 {
             status[0] = 24;
             // CERT_CHAIN_POLICY_SSL
             if CertVerifyCertificateChainPolicy(4, chain[0], &policy[0], &status[0]) != 0 {
-                ok = ((status[0] >> 32) & 0xFFFFFFFF) == 0;
+                // and by the chain's own word: wine's policy lets one without
+                // a root by. That nobody could be asked if it was taken back
+                // is no fault
+                ok = ((status[0] >> 32) & 0xFFFFFFFF) == 0 && (peek32(chain[0] + 4) & 0xFFFFFFFF & ~(0x40 | 0x1000000)) == 0;
             }
             CertFreeCertificateChain(chain[0]);
+        }
+        if ok == 0 && peek(c + SH_STORE) != 0 {
+            // or by one of the program's own: a chain that has it, whose only
+            // fault is that Windows does not know who signs
+            chain[0] = 0;
+            if CertGetCertificateChain(0, cert[0], 0, peek(c + SH_STORE), &para[0], 0, 0, &chain[0]) != 0 && chain[0] != 0 {
+                extra[0] = 24 | (2 << 32);
+                extra[1] = 0x100;            // an unknown CA is no fault
+                extra[2] = c + SH_NAME;
+                policy[0] = 16 | (0x10 << 32);
+                policy[1] = &extra[0];
+                status[0] = 24;
+                if CertVerifyCertificateChainPolicy(4, chain[0], &policy[0], &status[0]) != 0 {
+                    ok = ((status[0] >> 32) & 0xFFFFFFFF) == 0 && sc_in_store(chain[0], peek(c + SH_STORE));
+                }
+                CertFreeCertificateChain(chain[0]);
+            }
         }
         CertFreeCertificateContext(cert[0]);
     }
@@ -294,12 +357,28 @@ fn sc_trusted(c: i64) -> i64 {
 }
 
 fn sc_open(sock: i64, host: i64, ms: i64, why: i64) -> i64 {
+    return sc_open_with(sock, host, ms, 0, why);
+}
+
+// a certificate (its bytes, a text) into a store, made when store is 0: the
+// store, 0 when it is no certificate
+fn sc_store_add(store: i64, der: i64) -> i64 {
+    raw {
+        if store == 0 { store = CertOpenStore(2, 0, 0, 0, 0); }      // in memory
+        if failed() || store == 0 { return 0; }
+        if CertAddEncodedCertificateToStore(store, 1, text_view(der), text_len(der), 3, 0) == 0 { return 0; }
+    }
+    return store;
+}
+
+fn sc_open_with(sock: i64, host: i64, ms: i64, store: i64, why: i64) -> i64 {
     var c: i64 = df_mem(SH_SIZE);
     var e: i64 = 0;
     var until: i64 = time_ms() + ms;
     if c == 0 { return 0; }
     raw {
         poke(c + SH_SOCK, sock);
+        poke(c + SH_STORE, store);
         if hp_to_utf16(text_view(host), text_len(host), c + SH_NAME, 500) < 0 { e = 2; }
         if e == 0 && sc_credentials(c) == 0 { e = 1; }
         if e != 0 {
@@ -323,6 +402,11 @@ fn sc_ready(c: i64, how: i64, why: i64) -> i64 {
         if e == 0 {
             // SECPKG_ATTR_STREAM_SIZES
             if QueryContextAttributesW(c + SH_CTX, 4, &sizes[0]) != 0 { e = 2; }
+            // SECPKG_ATTR_CONNECTION_INFO: TLS 1.2 or 1.3, whatever was asked
+            // for: wine takes older ones all the same
+            var agreed: [i64; 5];
+            agreed[0] = 0;
+            if QueryContextAttributesW(c + SH_CTX, 0x5A, &agreed[0]) != 0 || (agreed[0] & 0x3C00) == 0 { e = 3; }
             poke(c + SH_HEAD, sizes[0] & 0xFFFFFFFF);
             poke(c + SH_TAIL, (sizes[0] >> 32) & 0xFFFFFFFF);
             poke(c + SH_MOST, sizes[1] & 0xFFFFFFFF);
@@ -392,13 +476,17 @@ fn sc_read(c: i64, a: i64, n: i64) -> i64 {
                 sc_buffer(&b[0], 3, 0, 0, 0);
                 desc[0] = 4 << 32;
                 desc[1] = &b[0];
+                // wine opens the peer's goodbye (an alert, 21) like any record
+                var alert: i64 = peek8(c + SH_IN) == 21;
                 r = DecryptMessage(c + SH_CTX, &desc[0], 0, 0);
+                if r == 0 && alert { r = 0x90317; }          // CONTEXT_EXPIRED
             }
             if r == 0x80090318 {
                 r = sc_recv(c);
                 if r <= 0 { return r; }
                 continue;
             }
+            if r == 0x90317 { poke(c + SH_BYE, 1); }
             if r != 0 && r != 0x90321 { return -1; }     // the peer said goodbye, or worse
             var i: i64 = 1;
             var extra: i64 = 0;

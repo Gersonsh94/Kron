@@ -167,8 +167,8 @@ fn ld_text_fresh(t: ptr<Tok>) -> i64 {
     return 0;
 }
 
-// 1 for a function of std_file, std_os or std_time whose result is a new
-// text: they make it with the handles of std_heap, which the walk of
+// 1 for a function of std_file, std_os, std_time, std_deflate or std_gzip
+// whose result is a new text: they make it with the handles of std_heap, which the walk of
 // returns cannot follow (text_end(h))
 fn ld_lib_fresh(t: ptr<Tok>, file: i64) -> i64 {
     if ld_file_is(file, "std_file.kr") != 0 {
@@ -181,6 +181,16 @@ fn ld_lib_fresh(t: ptr<Tok>, file: i64) -> i64 {
         if ld_is(t, "env_get") != 0 { return 1; }
         if ld_is(t, "os_run_output") != 0 { return 1; }
         if ld_is(t, "os_cwd") != 0 { return 1; }
+        return 0;
+    }
+    if ld_file_is(file, "std_deflate.kr") != 0 {
+        if ld_is(t, "deflate") != 0 { return 1; }
+        if ld_is(t, "inflate") != 0 { return 1; }
+        return 0;
+    }
+    if ld_file_is(file, "std_gzip.kr") != 0 {
+        if ld_is(t, "gzip") != 0 { return 1; }
+        if ld_is(t, "gunzip") != 0 { return 1; }
         return 0;
     }
     if ld_file_is(file, "std_time.kr") != 0 {
@@ -1293,7 +1303,12 @@ fn ld_val(e: ptr<Ast>) -> i64 {
         ld_sink(ld_val(e.right));
         return ld_sink(ld_val(e.data));
     }
-    // a lambda, asm, a thread, and whatever else: nothing is lent here
+    // the thread may keep what it is given
+    if k == AST_THREAD_START {
+        ld_sink(ld_val(e.left));
+        return ld_sink(ld_val(e.right));
+    }
+    // a lambda, asm, and whatever else: nothing is lent here
     ld_abort = 1;
     return 0;
 }
