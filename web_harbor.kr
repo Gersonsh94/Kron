@@ -87,7 +87,7 @@ fn home(q: i64) -> i64 {
                 web_submit(p, "Send notice");
             web_end(p);
         web_end(p);
-        web_html(p, "<div id=\"notices\">");
+        web_anchor(p, "notices");
         web_panel(p, "Notices");
             web_text(p, "The newest, as it comes:");
             web_html(p, "<p><b>");
@@ -113,7 +113,6 @@ fn home(q: i64) -> i64 {
                 web_soft(p, "Wind over 20 knots is expected within three hours.");
             web_end(p);
         web_end(p);
-        web_html(p, "</div>");
     web_end(p);
 
     web_dialog(p, "berth", "Book a berth");

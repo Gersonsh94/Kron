@@ -1,0 +1,268 @@
+kron_program
+kron_domain web_styles;
+kron_imports
+acquire_domain "std_web.kr";
+acquire_domain "std_server.kr";
+acquire_domain "std_os.kr";
+kron_definitions
+
+// =========================================================================
+// EXAMPLE: one record shop in the thirteen styles of std_web, to choose one.
+//
+//     kronc web_styles.kr
+//     web_styles.exe                  then http://localhost:8080
+//
+// The style is chosen at the top; everything on the page is the same calls.
+// /?style=5&tone=2 is the sixth in its dark colors. /tool is a page for work,
+// with places down the side and little air.
+// =========================================================================
+
+fn one_of(q: i64, name: text, most: i64) -> i64 {
+    var n: i64 = text_to_int_or(server_query(q, name), 0);
+    if n < 0 || n > most { return 0; }
+    return n;
+}
+
+fn row(p: i64, x: text) -> i64 {
+    var l: list<text> = text_split(x, "|");
+    web_record(p, l);
+    return list_free_texts(l);
+}
+
+fn styles(p: i64, now: i64, path: text) -> i64 {
+    var l: list<text> = text_split("Glass|Paper|Brutal|Soft|Terminal|Swiss|Desk|Neon|Clay|Blueprint|Deco|Sketch|Blocks", "|");
+    var i: i64 = 0;
+    var name: text = list_get(l, now);
+    web_menu(p, "Style: " + name);
+    while i < list_len(l) {
+        web_bar_link(p, list_get(l, i), path + "?style=" + text_from_int(i), i == now);
+        i = i + 1;
+    }
+    web_end(p);
+    return list_free_texts(l);
+}
+
+fn shop(q: i64) -> i64 {
+    var style: i64 = one_of(q, "style", 12);
+    var p: i64 = web_page("Low Tide Records");
+    web_style(p, style);
+    web_tone(p, one_of(q, "tone", 2));
+
+    web_bar(p, "Low Tide", "/");
+        web_bar_link(p, "Shop", "/?style=" + text_from_int(style), 1);
+        web_bar_link(p, "Desk", "/tool?style=" + text_from_int(style), 0);
+        styles(p, style, "/");
+    web_end(p);
+
+    web_split(p, 0);
+        web_cover(p, "Records that were never on the radio", "Small pressings from eleven harbors, bought from the people who played on them.");
+            web_row(p);
+                web_button(p, "Hear this week's five", "#week");
+                web_opens(p, "Ask for a record", "ask");
+            web_end(p);
+        web_end(p);
+        web_panel(p, "Open today until nine");
+            web_number(p, "On the shelves", "3,418", "26 came in on Friday");
+            web_meter(p, "Booth 1, taken until six", 7, 10);
+            web_row(p);
+                web_tag(p, "Booths free", WEB_GOOD);
+                web_tag(p, "Cash only", WEB_WARN);
+                web_tag(p, "No repairs", WEB_BAD);
+            web_end(p);
+        web_end(p);
+    web_end(p);
+
+    web_anchor(p, "week");
+    web_grid(p, 250);
+        web_card(p, "/cover?n=1", "Salt and Wire", "Trío Marea, 1974. Upright bass, two guitars and a loose shutter.", "#");
+        web_card(p, "/cover?n=2", "Night Ferry", "Ondine Bay, 1981. Recorded between two crossings.", "#");
+        web_card(p, "/cover?n=3", "Seven Bells", "The Pilots, 1969. Their only one; 300 were made.", "#");
+    web_end(p);
+
+    web_grid(p, 320);
+        web_panel(p, "Sold");
+            web_curve(p, "Records each week");
+                web_point(p, "Oct 5", 41);
+                web_point(p, "Oct 12", 38);
+                web_point(p, "Oct 19", 52);
+                web_point(p, "Oct 26", 47);
+                web_point(p, "Nov 2", 66);
+                web_point(p, "Nov 9", 61);
+                web_point(p, "Nov 16", 74);
+                web_point(p, "Nov 23", 93);
+            web_end(p);
+            web_ring(p, "of the winter's order paid", 7, 11);
+        web_end(p);
+        web_panel(p, "Where they come from");
+            web_bars(p, "Records on the shelves");
+                web_point(p, "Lisbon", 812);
+                web_point(p, "Veracruz", 640);
+                web_point(p, "Oran", 355);
+                web_point(p, "Bergen", 298);
+                web_point(p, "Cochin", 120);
+            web_end(p);
+            web_table(p, "Coming in|From|Day");
+                row(p, "40 records|Oran|Tuesday");
+                row(p, "12 records|Bergen|Friday");
+            web_end(p);
+        web_end(p);
+    web_end(p);
+
+    web_grid(p, 280);
+        web_panel(p, "How a trade works");
+            web_steps(p);
+                web_step(p, "Bring it in", "Sleeve and all. We listen to both sides with you.");
+                web_step(p, "Hear the price", "Good for a week.");
+                web_step(p, "Take money or records", "Records are worth a fifth more.");
+            web_end(p);
+        web_end(p);
+        web_plan(p, "Listener", "9 USD", "a month", 0);
+            var l: list<text> = text_split("One record of your choice|A booth, one hour a week", "|");
+            web_items(p, l);
+            list_free_texts(l);
+            web_button_quiet(p, "Start as a listener", "#");
+        web_end(p);
+        web_plan(p, "Collector", "24 USD", "a month", 1);
+            l = text_split("Three records, one of them rare|A booth whenever it is free|First word on new boxes", "|");
+            web_items(p, l);
+            list_free_texts(l);
+            web_button(p, "Start as a collector", "#");
+        web_end(p);
+    web_end(p);
+
+    web_grid(p, 320);
+        web_panel(p, "Ask the counter");
+            web_said(p, "Inés, at the counter", "The Pilots? One left. Side two has a scratch, you hear it twice.", 0);
+            web_said(p, "", "Keep it for me until six.", 1);
+            web_form(p, "/ask");
+                web_input(p, "what", "Your question", "");
+                web_submit(p, "Send question");
+            web_end(p);
+        web_end(p);
+        web_panel(p, "");
+            web_quote(p, "I came in for a needle and left with the whole of Oran.", "");
+            web_person(p, "Marta Olsen", "Listener since 2019", "");
+            web_stars(p, 4, 5);
+            web_line(p);
+            web_moments(p);
+                web_moment(p, "1998", "A table at the fish market", "Forty records and an umbrella.");
+                web_moment(p, "2011", "This room", "The booths are old telephone boxes.");
+            web_end(p);
+        web_end(p);
+    web_end(p);
+
+    web_dialog(p, "ask", "Ask for a record");
+        web_form(p, "/ask");
+            web_input(p, "who", "Who plays on it", "");
+            web_choose(p, "how", "Pressing", "Any|First only|New only", 0);
+            web_switch(p, "tell", "Tell me when it comes in", 1);
+            web_submit(p, "Ask for it");
+        web_end(p);
+    web_end(p);
+
+    web_foot(p, "Low Tide Records, pier 4, next to the ice house");
+        web_link(p, "How to get here", "#");
+        web_link(p, "Shipping", "#");
+    web_end(p);
+    return server_html(q, 200, web_done(p));
+}
+
+fn tool(q: i64) -> i64 {
+    var style: i64 = one_of(q, "style", 12);
+    var p: i64 = web_page("Low Tide, the desk");
+    var i: i64 = 0;
+    web_style(p, style);
+    web_tone(p, one_of(q, "tone", 2));
+    web_dense(p, 1);
+    web_wide(p, 1300);
+
+    web_rail(p, "Low Tide", "/?style=" + text_from_int(style));
+        web_bar_link(p, "Shelves", "#", 1);
+        web_bar_link(p, "Trades", "#", 0);
+        web_bar_link(p, "Orders", "#", 0);
+        web_bar_link(p, "People", "#", 0);
+        styles(p, style, "/tool");
+    web_end(p);
+
+    web_path(p);
+        web_link(p, "Shelves", "#");
+        web_link(p, "Portugal", "#");
+        web_text(p, "Lisbon");
+    web_end(p);
+    web_heading(p, "Lisbon, 812 records");
+    web_search(p, "/tool", "find", "Name, player or year", "Find");
+    web_split(p, 0);
+        web_panel(p, "On the shelf");
+            web_table(p, "Record|Year|State|Price");
+                row(p, "Salt and Wire|1974|Near new|38 USD");
+                row(p, "Harbor Fado|1966|Played|22 USD");
+                row(p, "Night Ferry|1981|Sealed|61 USD");
+                row(p, "Boats at Rest|1979|Scratched|6 USD");
+                row(p, "Sete Mares|1971|Played|19 USD");
+            web_end(p);
+            web_pages(p, "/tool?page=", 4, 28);
+        web_end(p);
+        web_panel(p, "Add a record");
+            web_form_files(p, "/ask");
+                web_input(p, "name", "Name", "");
+                web_choose(p, "state", "State", "Sealed|Near new|Played|Scratched", 2);
+                web_slider(p, "price", "Price in USD", 20, 1, 120);
+                web_file(p, "sleeve", "Picture of the sleeve", "image/*");
+                web_check(p, "rare", "Keep it behind the counter", 0);
+                web_submit(p, "Add record");
+            web_end(p);
+        web_end(p);
+    web_end(p);
+    web_grid(p, 300);
+        web_panel(p, "Notes");
+            web_tabs(p, "Prices|Cleaning");
+            web_tab(p);
+                web_text(p, "A sealed one is worth twice a near new one, never more.");
+                web_fold(p, "And without its sleeve?");
+                    web_soft(p, "Half, whatever its state.");
+                web_end(p);
+            web_end(p);
+            web_tab(p);
+                web_text(p, "Water and a drop of soap. No cloths.");
+            web_end(p);
+            web_notice(p, "Six records have no price.", WEB_WARN);
+            web_html(p, "<p>Find anything with ");
+            web_keys(p, "Ctrl+K");
+            web_html(p, "</p>");
+        web_end(p);
+        web_empty(p, "No trades today", "When somebody brings records in, they wait here for a price.");
+            web_row(p);
+                web_button(p, "Write a trade down", "#");
+            web_end(p);
+        web_end(p);
+    web_end(p);
+    return server_html(q, 200, web_done(p));
+}
+
+// a sleeve: circles and bands, another for each number
+fn cover(q: i64) -> i64 {
+    var n: i64 = one_of(q, "n", 3);
+    var t: text = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 300 200\">";
+    if n == 1 { t = t + "<rect width=\"300\" height=\"200\" fill=\"#e9c46a\"/><path d=\"M0 60h300v14H0zM0 92h300v8H0zM0 118h300v4H0z\" fill=\"#264653\"/><circle cx=\"210\" cy=\"100\" r=\"58\" fill=\"#d1495b\"/>"; }
+    if n == 2 { t = t + "<rect width=\"300\" height=\"200\" fill=\"#17324d\"/><circle cx=\"80\" cy=\"70\" r=\"30\" fill=\"#f4e3b2\"/><path d=\"M0 140q38-24 75 0t75 0 75 0 75 0v60H0z\" fill=\"#3c8dad\"/><path d=\"M150 128h110l-18 24h-78z\" fill=\"#f26b4e\"/>"; }
+    if n == 3 { t = t + "<rect width=\"300\" height=\"200\" fill=\"#d8e2dc\"/><path d=\"M30 200V60a30 30 0 0 1 60 0v140zM120 200V90a30 30 0 0 1 60 0v110zM210 200V40a30 30 0 0 1 60 0v160z\" fill=\"#6d597a\"/><circle cx=\"150\" cy=\"40\" r=\"16\" fill=\"#e56b6f\"/>"; }
+    t = t + "</svg>";
+    return server_reply(q, 200, "image/svg+xml", t);
+}
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/") { return shop(q); }
+    if server_is(q, "GET", "/tool") { return tool(q); }
+    if server_is(q, "GET", "/cover") { return cover(q); }
+    if server_is(q, "POST", "/ask") { return server_redirect(q, "/"); }
+    return 0;
+}
+
+fn main() -> i64 {
+    var port: i64 = 8080;
+    if arg_count() > 1 { port = text_to_int_or(arg_get(1), 8080); }
+    say("http://localhost:" + text_from_int(port));
+    server_run_local(port, app);
+    if failed() { print_fail(); }
+    return 0;
+}

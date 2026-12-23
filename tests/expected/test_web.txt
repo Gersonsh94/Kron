@@ -8,16 +8,16 @@ a &lt; b &amp;&amp; &quot;c&quot; &gt; &#39;d&#39; ñ
 <a href="#">here</a>
 <a href="#">here</a>
 <a href="#">here</a>
-#ffd08a #000;
-#14406b #fff;
-#777 #000;
-#ff7a45 #000;
+#ffd08a --accent:#ffd08a;--on:#000;
+#14406b --accent:#14406b;--on:#fff;
+#777 --accent:#777;--on:#000;
+#ff7a45 --accent:#ff7a45;--on:#000;
 fail: that is not a color
 hint: "#ff7a45", or "#f74"
-  at web_accent (std_web.kr:468)
-  called from letters (test_web.kr:42)
-  called from main (test_web.kr:97)
-red;} #fff;
+  at web_accent (std_web.kr:864)
+  called from letters (test_web.kr:43)
+  called from main (test_web.kr:204)
+red;} (none)
 Página 1
 "a &quot;page&quot;"
 <input class="well" type="text" name="who" value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;">
@@ -37,16 +37,65 @@ Página 1
 0
 fail: nothing is open
 hint: one web_end for each web_panel, web_grid, web_form...
-  at web_end (std_web.kr:502)
-  called from main (test_web.kr:116)
+  at web_end (std_web.kr:906)
+  called from main (test_web.kr:223)
 fail: there is no such scene
 hint: WEB_HARBOR, WEB_ORCHARD, WEB_CITY, WEB_REEF or WEB_POSTER
-  at web_scene (std_web.kr:454)
-  called from main (test_web.kr:118)
+  at web_scene (std_web.kr:795)
+  called from main (test_web.kr:225)
 fail: those are not names of fonts
 hint: "Georgia, serif"
-  at web_font (std_web.kr:475)
-  called from main (test_web.kr:120)
+  at web_font (std_web.kr:871)
+  called from main (test_web.kr:227)
 1
+13
+13
+fail: there is no such style
+hint: WEB_GLASS, WEB_PAPER, WEB_BRUTAL... the first lines of std_web.kr have them all
+  at web_style (std_web.kr:802)
+  called from main (test_web.kr:253)
+fail: there is nothing to put that point in
+hint: web_bars(p, "Sales") or web_curve(p, "Sales") first
+  at web_point (std_web.kr:1542)
+  called from main (test_web.kr:255)
+fail: those are not names of fonts
+hint: "Georgia, serif"
+  at web_font_titles (std_web.kr:850)
+  called from main (test_web.kr:257)
+--s1:#f4efe6;--solid:#ffffff;--ink:#1c1a17;--soft:color-mix(in srgb,var(--ink) 82%,var(--solid));--well:color-mix(in srgb,var(--ink) 7%,var(--solid));--hi:color-mix(in srgb,var(--solid) 72%,transparent);--lo:color-mix(in srgb,var(--solid) 58%,transparent);--welledge:color-mix(in srgb,var(--ink) 48%,var(--solid));--line:color-mix(in srgb,var(--ink) 20%,transparent);--edge:var(--ink);--gold:var(--ink);--tube:var(--ink);--tube2:var(--ink);--up:color-mix(in srgb,var(--solid),#fff 45%);--down:color-mix(in srgb,var(--solid),#000 24%);--k1:var(--solid);--k2:var(--solid);--k3:var(--solid);--k4:var(--solid);--k5:var(--solid);--k6:var(--solid);color-scheme:light;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--accent:var(--ink);--on:var(--solid);
+--s1:#101418;--solid:#1d242c;--ink:#e8edf2;--soft:color-mix(in srgb,var(--ink) 82%,var(--solid));--well:color-mix(in srgb,var(--ink) 7%,var(--solid));--hi:color-mix(in srgb,var(--solid) 72%,transparent);--lo:color-mix(in srgb,var(--solid) 58%,transparent);--welledge:color-mix(in srgb,var(--ink) 48%,var(--solid));--line:color-mix(in srgb,var(--ink) 20%,transparent);--edge:var(--ink);--gold:var(--ink);--tube:var(--ink);--tube2:var(--ink);--up:color-mix(in srgb,var(--solid),#fff 45%);--down:color-mix(in srgb,var(--solid),#000 24%);--k1:var(--solid);--k2:var(--solid);--k3:var(--solid);--k4:var(--solid);--k5:var(--solid);--k6:var(--solid);color-scheme:dark;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--accent:var(--ink);--on:var(--solid);
+--s1:#ffffff;--solid:#ffffff;--ink:#767676;--soft:var(--ink);--well:var(--solid);--hi:var(--solid);--lo:var(--solid);--welledge:color-mix(in srgb,var(--ink) 48%,var(--solid));--line:color-mix(in srgb,var(--ink) 20%,transparent);--edge:var(--ink);--gold:var(--ink);--tube:var(--ink);--tube2:var(--ink);--up:color-mix(in srgb,var(--solid),#fff 45%);--down:color-mix(in srgb,var(--solid),#000 24%);--k1:var(--solid);--k2:var(--solid);--k3:var(--solid);--k4:var(--solid);--k5:var(--solid);--k6:var(--solid);color-scheme:light;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--accent:var(--ink);--on:var(--solid);
+--s1:#8d8d8d;--solid:#8d8d8d;--ink:#000000;--soft:var(--ink);--well:var(--solid);--hi:var(--solid);--lo:var(--solid);--welledge:color-mix(in srgb,var(--ink) 48%,var(--solid));--line:color-mix(in srgb,var(--ink) 20%,transparent);--edge:var(--ink);--gold:var(--ink);--tube:var(--ink);--tube2:var(--ink);--up:color-mix(in srgb,var(--solid),#fff 45%);--down:color-mix(in srgb,var(--solid),#000 24%);--k1:var(--solid);--k2:var(--solid);--k3:var(--solid);--k4:var(--solid);--k5:var(--solid);--k6:var(--solid);color-scheme:light;--good:var(--ink);--warn:var(--ink);--bad:var(--ink);--accent:var(--ink);--on:var(--solid);
+fail: letters of that color are not read on the others
+hint: a darker or a lighter ink: 4.5 to 1 at the least
+  at web_colors (std_web.kr:815)
+  called from colors (test_web.kr:150)
+  called from main (test_web.kr:264)
+(none)
+fail: that is not a color
+hint: three of them: "#f4efe6", "#ffffff", "#1c1a17"
+  at web_colors (std_web.kr:812)
+  called from colors (test_web.kr:150)
+  called from main (test_web.kr:265)
+(none)
+<figure class="plot"><figcaption>Sold</figcaption><div class="bars"><span>n0</span><i style="--of:0.217">5</i><span>n1</span><i style="--of:0">0</i><span>n2</span><i style="--of:0">-3</i><span>n3</span><i style="--of:0.869">20</i></div></figure>
+
+<figure class="plot"><figcaption>Sold</figcaption><div class="curve"><svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><path class="under" d="M0 652L333 869L666 1000L1000 0V1000H0Z"/><path d="M0 652L333 869L666 1000L1000 0"/></svg><span tabindex="0" style="--x:0.000%;--each:33.333%;--y:65.217%"><b>5</b><em>n0</em></span><span tabindex="0" style="--x:33.333%;--each:33.333%;--y:86.956%"><b>0</b><em>n1</em></span><span tabindex="0" style="--x:66.666%;--each:33.333%;--y:100.000%"><b>-3</b><em>n2</em></span><span tabindex="0" class="end" style="--x:100.000%;--each:33.333%;--y:0.000%"><b>20</b><em>n3</em></span></div></figure>
+
+<figure class="plot"><figcaption>Sold</figcaption><div class="curve"><svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><path class="under" d="M0 0H1000V1000H0Z"/><path d="M0 0H1000"/></svg><span tabindex="0" class="end only" style="--x:50.000%;--each:1.000%;--y:0.000%"><b>4</b><em>n0</em></span></div></figure>
+
+<figure class="plot"><figcaption>Sold</figcaption><div class="bars"></div></figure>
+
+<nav class="pages" aria-label="Pages"><b aria-current="page">1</b></nav>
+<nav class="pages" aria-label="Pages"><b aria-current="page">1</b><a href="/l?p=2">2</a><a href="/l?p=3">3</a></nav>
+<nav class="pages" aria-label="Pages"><a href="/l?p=1">1</a><span style="align-self:center">&#8230;</span><a href="/l?p=13">13</a><b aria-current="page">14</b><a href="/l?p=15">15</a><span style="align-self:center">&#8230;</span><a href="/l?p=28">28</a></nav>
+<span class="stars" role="img" aria-label="9/5">&#9733;&#9733;&#9733;&#9733;&#9733;</span>
+<div class="ring"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><circle cx="50" cy="50" r="44" pathLength="100" transform="rotate(-90 50 50)" stroke-dasharray="33 100"/></svg><div><b>33%</b><span>Full</span></div></div>
+<div class="ring"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/></svg><div><b>0%</b><span>Full</span></div></div>
+MO
+Íd
+c
+
 300
+430
 1

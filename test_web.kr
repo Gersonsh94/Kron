@@ -5,12 +5,13 @@ acquire_domain "std_web.kr";
 kron_definitions
 
 // =========================================================================
-// TEST: pages of glass (std_web)
+// TEST: web pages (std_web)
 //
 // What a visitor may have written is shown and never obeyed, in words, in
 // attributes and in addresses; what is left open is closed; a button's
 // letters are black or white as its color needs; tabs and their sheets have
-// each other's names; mistakes are told; a page saved is the page; and
+// each other's names; every style is a page of its own; colors that would not
+// be read are refused; charts have their points; mistakes are told; a page saved is the page; and
 // nothing stays in memory. How it looks was seen in a browser.
 //
 // Expected output: tests/expected/test_web.txt
@@ -41,7 +42,7 @@ fn letters(color: text) -> i64 {
     var p: i64 = web_page("x");
     web_accent(p, color);
     if failed() { print_fail(); }
-    say(color + " " + between(web_done(p), "--on:", "}"));
+    say(color + " " + between(web_done(p), ":is(html,[lang]){", "}"));
     return 1;
 }
 
@@ -77,6 +78,112 @@ fn page(n: i64) -> text {
     list_free_texts(l);
     // the table and the panel are left open
     return web_done(p);
+}
+
+// every block there is, with what a visitor may have written in all of them
+fn shop(style: i64, tone: i64) -> text {
+    var bad: text = "\"><img src=x onerror=alert(1)>'&";
+    var p: i64 = web_page(bad);
+    web_style(p, style);
+    web_tone(p, tone);
+    web_corners(p, 8);
+    web_wide(p, 900);
+    web_dense(p, 1);
+    web_font_titles(p, "Georgia, serif");
+    web_rail(p, bad, bad);
+    web_menu(p, bad);
+    web_bar_link(p, bad, bad, 1);
+    web_end(p);
+    web_end(p);
+    web_cover(p, bad, bad);
+    web_anchor(p, bad);
+    web_end(p);
+    web_path(p);
+    web_link(p, bad, bad);
+    web_end(p);
+    web_split(p, 1);
+    web_plan(p, bad, bad, bad, 1);
+    web_end(p);
+    web_empty(p, bad, bad);
+    web_end(p);
+    web_end(p);
+    web_slides(p);
+    web_card(p, bad, bad, bad, bad);
+    web_card(p, "", bad, bad, bad);
+    web_end(p);
+    web_gallery(p, 90);
+    web_image(p, bad, bad);
+    web_end(p);
+    web_steps(p);
+    web_step(p, bad, bad);
+    web_end(p);
+    web_moments(p);
+    web_moment(p, bad, bad, bad);
+    web_end(p);
+    web_quote(p, bad, bad);
+    web_keys(p, bad);
+    web_video(p, bad, bad);
+    web_audio(p, bad, bad);
+    web_person(p, bad, bad, "");
+    web_person(p, bad, bad, bad);
+    web_said(p, bad, bad, 1);
+    web_stars(p, 3, 5);
+    web_pages(p, bad, 4, 28);
+    web_search(p, bad, bad, bad, bad);
+    web_toast(p, bad);
+    web_ring(p, bad, 1, 3);
+    web_bars(p, bad);
+    web_point(p, bad, 5);
+    web_end(p);
+    web_curve(p, bad);
+    web_point(p, bad, 5);
+    web_point(p, bad, 0 - 5);
+    // the chart is left open
+    web_foot(p, bad);
+    web_link(p, bad, bad);
+    web_end(p);
+    return web_done(p);
+}
+
+fn colors(back: text, sheet: text, ink: text) -> i64 {
+    var p: i64 = web_page("x");
+    web_colors(p, back, sheet, ink);
+    if failed() { print_fail(); }
+    say(between(web_done(p), ":is(html,[lang]){", "}"));
+    return 1;
+}
+
+fn chart(kind: i64, values: text) -> i64 {
+    var p: i64 = web_page("x");
+    if kind == 0 { web_bars(p, "Sold"); } else { web_curve(p, "Sold"); }
+    if text_len(values) > 0 {
+        var l: list<text> = text_split(values, " ");
+        var i: i64 = 0;
+        while i < list_len(l) {
+            web_point(p, "n" + text_from_int(i), text_to_int(list_get(l, i)));
+            i = i + 1;
+        }
+        list_free_texts(l);
+    }
+    web_end(p);
+    say(between(web_done(p), "<main>\n", "</main>"));
+    return 1;
+}
+
+fn body(which: i64, a: i64, b: i64) -> i64 {
+    var p: i64 = web_page("x");
+    if which == 0 { web_pages(p, "/l?p=", a, b); }
+    if which == 1 { web_stars(p, a, b); }
+    if which == 2 { web_ring(p, "Full", a, b); }
+    say(between(web_done(p), "<main>\n", "</main>"));
+    return 1;
+}
+
+fn initials(name: text) -> i64 {
+    var p: i64 = web_page("x");
+    web_person(p, name, "note", "");
+    say(between(web_done(p), "person\"><i aria-hidden=\"true\">", "</i>"));
+    return 1;
 }
 
 fn main() -> i64 {
@@ -124,7 +231,54 @@ fn main() -> i64 {
     print(text_same(file_read_all("tests/zz_web.html"), web_done(p)));             // 1
     file_delete("tests/zz_web.html");
 
+    // the styles: each one its own, both tones, and nothing let through
     var i: i64 = 0;
+    var last: text = "";
+    var differ: i64 = 0;
+    var clean: i64 = 0;
+    while i < 13 {
+        x = shop(i, i % 3);
+        differ = differ + (text_same(x, last) == 0);
+        clean = clean + (text_count(x, "<img src=x") == 0
+                         && text_count(x, "https:") == 0
+                         && text_count(x, "<section") == text_count(x, "</section>")
+                         && text_count(x, "<figure") == text_count(x, "</figure>")
+                         && text_count(x, "<div") == text_count(x, "</div>"));
+        last = x;
+        i = i + 1;
+    }
+    print(differ);                                                 // 13
+    print(clean);                                                  // 13
+    p = web_page("x");
+    web_style(p, 13);
+    if failed() { print_fail(); }
+    web_point(p, "a", 1);
+    if failed() { print_fail(); }
+    web_font_titles(p, "a;b");
+    if failed() { print_fail(); }
+    text_free(web_done(p));
+    colors("#f4efe6", "#ffffff", "#1c1a17");
+    colors("#101418", "#1d242c", "#e8edf2");
+    colors("#ffffff", "#ffffff", "#767676");
+    colors("#8d8d8d", "#8d8d8d", "#000000");
+    colors("#ffffff", "#ffffff", "#999999");
+    colors("red", "#ffffff", "#000000");
+    chart(0, "5 0 -3 20");
+    chart(1, "5 0 -3 20");
+    chart(1, "4");
+    chart(0, "");
+    body(0, 1, 1);
+    body(0, 1, 3);
+    body(0, 14, 28);
+    body(1, 9, 5);
+    body(2, 1, 3);
+    body(2, 1, 0);
+    initials("Marta Olsen");
+    initials("Íñigo de la Ñusta");
+    initials("cher");
+    initials("");
+
+    i = 0;
     var base: i64 = ob_count;
     var n: i64 = 0;
     while i < 300 {
@@ -132,6 +286,12 @@ fn main() -> i64 {
         i = i + 1;
     }
     print(n);                                                      // 300
+    i = 0;
+    while i < 130 {
+        n = n + (text_len(shop(i % 13, 0)) > 9000);
+        i = i + 1;
+    }
+    print(n);                                                      // 430
     print(ob_count - base < 8);                                    // 1
     return 0;
 }

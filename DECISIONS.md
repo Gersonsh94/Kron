@@ -2709,3 +2709,29 @@ server on one and a client on the other. macOS is only compiled.
 
 Tests: `test_web`. By hand: tabs, dialog, slider, form and live texts of
 web_harbor.kr in Chromium; 1800 pages a second, memory flat.
+
+# Web pages in many styles (23-12-2026)
+
+- **A style is a table of colors and a few rules, never another set of calls.**
+  The blocks have one HTML; what each style adds is 1 to 9 KB of CSS, and only
+  the chosen one goes in the page (19 to 27 KB, 9 compressed).
+- **Thirteen that are far apart** instead of many that differ in their colors:
+  for that there are web_colors, web_accent, web_corners and web_font over any.
+- **web_colors refuses what is not read** (less than 4.5 to 1), and an ink that
+  is only just read (less than 7) is not thinned for the secondary texts.
+  Letters on the accent are white where white has 4.5, else black.
+- **Paper and Swiss have no boxes**, so their words touch the edge of the sheet;
+  with a scene, a photo or colors of one's own the sheet is seen, and they get
+  air inside.
+- **Charts are of one series**, in the accent color, with the value of a point
+  when it is pointed at or focused; bars say theirs always. The curve starts at
+  zero or below.
+- No fonts are sent: each style names those the systems have, so its letters
+  are not the same everywhere (Sketch wants a hand-written one; Windows and
+  macOS have it, this Linux did not).
+- Measured in Chromium: every style in both tones, at 1280 and 390 pixels, also
+  with colors of one's own and over the scenes: no text under 4.5, nothing
+  wider than the screen. Safari and Firefox are to be tried.
+
+Tests: `test_web` (every block with hostile texts in the 13 styles; colors;
+charts; memory).

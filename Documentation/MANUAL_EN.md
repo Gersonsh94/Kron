@@ -797,7 +797,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
 | `std_server_events.kr` | events to pages that are open: `server_events` `event_send` `event_send_id` `event_join` `event_leave` `event_send_room` `event_send_all` `event_close` `event_open` `event_count`; below |
 | `std_http_events.kr` | events from a server: `http_events` `http_events_follow`; below |
-| `std_web.kr` | web pages of glass: `web_page` `web_panel` `web_grid` `web_title` `web_button` `web_form` `web_input` `web_table` `web_tabs` `web_dialog` `web_live_text` `web_end` `web_done` `web_save`, and more; below |
+| `std_web.kr` | web pages in thirteen styles: `web_page` `web_style` `web_colors` `web_panel` `web_grid` `web_title` `web_button` `web_form` `web_input` `web_table` `web_tabs` `web_dialog` `web_live_text` `web_bars` `web_curve` `web_point` `web_card` `web_end` `web_done` `web_save`, and more; below |
 | `std_secure.kr` | TLS for any protocol, client and server: `secure_connect` `secure_start` `secure_trust` `secure_certificate` `secure_accept` `secure_send` `secure_recv` `secure_send_text` `secure_recv_text` `secure_recv_line` `secure_wait` `secure_close`; below |
 | `std_gzip.kr` | `gzip` `gunzip` `gzip_is` `crc32`: .gz files and data |
 | `std_multipart.kr` | files sent by a page's form: `upload_name` `upload_type` `upload_size` `upload_data` `upload_save` `upload_save_in`; std_server brings it; below |
@@ -885,15 +885,15 @@ key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
 
-### Pages of glass
+### Web pages
 
-std_web writes web pages from Kron, with no HTML or CSS to know: panels of
-frosted glass over a scene, light or dark as the visitor's system is.
+std_web writes web pages from Kron, with no HTML or CSS to know, in thirteen
+styles, light or dark as the visitor's system is.
 
 ```
 fn home(q: i64) -> i64 {
     var p: i64 = web_page("My shop");
-    web_scene(p, WEB_ORCHARD);
+    web_style(p, WEB_PAPER);
     web_bar(p, "My shop", "/");
         web_bar_link(p, "Today", "/", 1);
         web_bar_link(p, "Orders", "/orders", 0);
@@ -920,8 +920,58 @@ What holds others (`web_bar` `web_panel` `web_grid` `web_row` `web_form`
 `web_done` gives the page and frees it; `web_save(p, "page.html")` writes it to
 a file, which opens by itself: a page asks nothing from anywhere else.
 
+The same calls in every style; without `web_style` it is glass:
+
+| Style | |
+|---|---|
+| `WEB_GLASS` | frosted glass over a scene |
+| `WEB_PAPER` | a newspaper: serifs, rules and columns |
+| `WEB_BRUTAL` | flat color, thick black lines, hard shadows |
+| `WEB_SOFT` | forms pressed out of one soft sheet |
+| `WEB_TERMINAL` | a computer that answers in one kind of letter |
+| `WEB_SWISS` | one grid, one letter, one red |
+| `WEB_DESK` | windows of an office computer of the nineties |
+| `WEB_NEON` | tubes of light in the dark |
+| `WEB_CLAY` | soft toys of colored clay |
+| `WEB_BLUEPRINT` | a technical drawing |
+| `WEB_DECO` | a theater of the twenties: gold lines and fans |
+| `WEB_SKETCH` | drawn by hand in a notebook, or on a blackboard |
+| `WEB_BLOCKS` | blocks of strong color, edge to edge |
+
+web_styles.kr is one shop in all of them, to choose. A design of your own
+starts from the nearest one:
+
+```
+web_style(p, WEB_SOFT);
+web_colors(p, "#f3d9c6", "#fff6ee", "#3a1420");  // behind, the sheets, the letters
+web_accent(p, "#a3123f");                         // buttons
+web_corners(p, 4);
+web_font(p, "Verdana, sans-serif");
+web_font_titles(p, "Georgia, serif");
+```
+
+`web_colors` fails when those letters would not be read on those colors.
+`web_wide(p, 1400)` and `web_dense(p, 1)` are for tools with much to show, and
+`web_css` for whatever is missing.
+
+Besides panels, forms and tables: `web_cover` `web_split` `web_slides`
+`web_gallery` `web_card` `web_plan` `web_steps` `web_moments` `web_quote`
+`web_person` `web_said` `web_stars` `web_pages` `web_search` `web_empty`
+`web_toast` `web_menu` `web_foot`, and `web_rail` in place of the bar, down the
+side. The first lines of std_web.kr have them all. Charts take their points
+until `web_end`:
+
+```
+web_curve(p, "Records each week");       // or web_bars
+    web_point(p, "Oct 12", 41);
+    web_point(p, "Oct 19", 38);
+web_end(p);
+web_ring(p, "of the order is paid", 64, 100);
+```
+
 Five scenes: `WEB_HARBOR` `WEB_ORCHARD` `WEB_CITY` `WEB_REEF` `WEB_POSTER`, or a
-picture of yours with `web_photo(p, url)`; three glasses: `WEB_FROSTED`
+picture of yours with `web_photo(p, url)`, behind any style (keep the words in
+panels there); three glasses: `WEB_FROSTED`
 `WEB_CLEAR` `WEB_HAMMERED`; and `web_accent(p, "#ff7a45")` for the color of the
 buttons, whose letters turn black or white as is read best.
 

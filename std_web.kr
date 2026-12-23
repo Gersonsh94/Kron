@@ -7,10 +7,11 @@ acquire_domain "std_file.kr";
 kron_definitions
 
 // =========================================================================
-// Kron standard library -- web pages of glass, written in Kron.
+// Kron standard library -- web pages, written in Kron, in thirteen styles.
 //
 //     fn home(q: i64) -> i64 {
 //         var p: i64 = web_page("My shop");
+//         web_style(p, WEB_PAPER);
 //         web_bar(p, "My shop", "/");
 //             web_bar_link(p, "Orders", "/orders", 0);
 //         web_end(p);
@@ -23,33 +24,70 @@ kron_definitions
 //         return server_html(q, 200, web_done(p));
 //     }
 //
-// Panels are glass: what is behind shows through them, blurred, with light
-// on their edges. So that there is something behind, a page has a scene. A
-// page is one text, with nothing to fetch from anywhere: it goes out with
-// std_server, or into a file with web_save.
+// The same calls make a page in any of the styles: each has its own letters,
+// shapes, background and colors, light and dark. A page is one text, with
+// nothing to fetch from anywhere: it goes out with std_server, or into a file
+// with web_save.
+//
+// Styles: web_style(p, style)
+//   WEB_GLASS      frosted glass over a scene; the one at the start
+//   WEB_PAPER      a newspaper: serifs, rules and columns, no boxes
+//   WEB_BRUTAL     flat color, thick black lines, hard shadows
+//   WEB_SOFT       forms pressed out of one soft sheet
+//   WEB_TERMINAL   a computer that answers in one kind of letter
+//   WEB_SWISS      one grid, one letter, one red
+//   WEB_DESK       windows of an office computer of the nineties
+//   WEB_NEON       tubes of light in the dark
+//   WEB_CLAY       soft toys of colored clay
+//   WEB_BLUEPRINT  a technical drawing
+//   WEB_DECO       a theater of the twenties: gold lines and fans
+//   WEB_SKETCH     drawn by hand in a notebook, or on a blackboard
+//   WEB_BLOCKS     blocks of strong color, edge to edge
+// Your own, over any of them
+//   web_colors(p, back, sheet, ink)        "#rrggbb" each, for both tones;
+//                                  fails when the ink is not read on them
+//   web_accent(p, "#ff7a45")       the color of what is pressed; its letters
+//                                  turn black or white, whichever is read
+//   web_font(p, "Georgia, serif")  names as in CSS
+//   web_font_titles(p, names)      another for titles
+//   web_corners(p, pixels)         0 square
+//   web_wide(p, pixels)            how wide the page gets (1120)
+//   web_dense(p, on)               less air, for tools
 //
 // A page
 //   web_page(title)                p, a page being written
 //   web_done(p)                    its HTML, a new text; p is no more
 //   web_save(p, path)              the same into a file
-//   web_scene(p, scene)            WEB_HARBOR (at the start) WEB_ORCHARD
-//                                  WEB_CITY WEB_REEF WEB_POSTER
+//   web_scene(p, scene)            behind: WEB_HARBOR (glass has it at the
+//                                  start) WEB_ORCHARD WEB_CITY WEB_REEF
+//                                  WEB_POSTER
 //   web_photo(p, url)              a picture of yours behind, instead
 //   web_tone(p, tone)              WEB_AUTO: light or dark as the visitor's
 //                                  system is; WEB_LIGHT, WEB_DARK
-//   web_accent(p, "#ff7a45")       the color of what is pressed; its letters
-//                                  turn black or white, whichever is read
 //   web_glass(p, kind)             WEB_FROSTED (at the start), WEB_CLEAR,
 //                                  WEB_HAMMERED: uneven, in Chrome and Edge;
 //                                  frosted in the others
-//   web_font(p, "Georgia, serif")  names as in CSS
 //   web_language(p, "es")          for readers aloud; "en" at the start
 //   web_describe(p, x)             what search engines show
 //   web_icon(p, url)
 // Holding others, each until its web_end(p)
 //   web_bar(p, name, url)          the bar at the top, with these inside:
 //   web_bar_link(p, x, url, here)  here 1: the page that is open
-//   web_panel(p, title)            a sheet of glass; "" without a title
+//   web_menu(p, x)                 in it, or anywhere: opens a list of
+//                                  web_bar_link
+//   web_rail(p, name, url)         instead of the bar, down the side: for
+//                                  tools with many places
+//   web_foot(p, x)                 the page's end, with web_link in it
+//   web_cover(p, title, x)         what the page opens with
+//   web_panel(p, title)            a sheet; "" without a title
+//   web_split(p, turned)           two side by side, 3 to 2, or 2 to 3
+//   web_slides(p)                  one after another, moved with the finger
+//   web_gallery(p, least)          for web_image, all of them square
+//   web_plan(p, name, price, each, best)   a price: "9 USD", "a month"
+//   web_empty(p, title, x)         when there is nothing to show yet
+//   web_steps(p)  web_step(p, title, x)            in order, with numbers
+//   web_moments(p)  web_moment(p, when, title, x)  along time
+//   web_path(p)                    where one is: web_link in it
 //   web_grid(p, least)             side by side, each least pixels wide or
 //                                  more, as many as fit
 //   web_row(p)                     side by side, as wide as each is
@@ -58,12 +96,23 @@ kron_definitions
 //   web_dialog(p, id, title)       hidden until web_opens(p, x, id), a button
 // Words
 //   web_title(p, x)  web_heading(p, x)  web_text(p, x)  web_soft(p, x)
+//   web_anchor(p, id)              where "#id" leads
 //   web_link(p, x, url)  web_code(p, x)  web_line(p)
 //   web_items(p, list)             a list of texts
 //   web_image(p, url, says)        says: for who does not see it
+//   web_video(p, url, says)  web_audio(p, url, says)
+//   web_card(p, image, title, x, url)      all of it is a link; "" no image
+//   web_quote(p, x, who)  web_keys(p, "Ctrl+C")
+//   web_person(p, name, note, image)       "" image: its first letters
+//   web_said(p, who, x, mine)      a message of a conversation
 // To look at
 //   web_number(p, label, value, note)
 //   web_meter(p, label, value, total)      a bar that fills
+//   web_ring(p, label, value, total)       a ring that fills
+//   web_bars(p, says)  web_curve(p, says)  a chart, until web_end:
+//   web_point(p, name, value)              each of its points
+//   web_stars(p, many, most)
+//   web_toast(p, x)                over the page, until it is closed
 //   web_tag(p, x, mood)  web_notice(p, x, mood)
 //                                  WEB_PLAIN WEB_GOOD WEB_WARN WEB_BAD
 //   web_table(p, "Name|Age")       until web_end, and for each row
@@ -83,6 +132,9 @@ kron_definitions
 //   web_slider(p, name, label, value, low, high)
 //   web_file(p, name, label, kinds)        "image/*", "" any
 //   web_hidden(p, name, value)
+//   web_search(p, url, name, says, button)         asked with GET:
+//                                  server_query(q, name)
+//   web_pages(p, "/list?page=", now, last)
 //   web_submit(p, x)
 // Alive, with std_server_events
 //   web_live(p, url)               the page listens to the events of url
@@ -96,10 +148,12 @@ kron_definitions
 // Every other text is shown as it is written, whatever is in it: "<b>" is
 // those three letters, and an address that would run a script goes nowhere.
 //
-// The glass gives way by itself: solid where the browser cannot blur, and for
-// who asks the system for less transparency or more contrast; nothing moves
-// for who asks for less motion. The letters are read on every scene, in both
-// tones (at least 4.5 to 1); over web_photo that is yours to look at.
+// The letters are read in every style and scene, in both tones (at least 4.5
+// to 1) while they are in a sheet: over a scene, put them in one. Over
+// web_photo that is yours to look at. Glass is solid where the browser cannot
+// blur, and for who asks the system for less transparency.
+// The fonts are those of each system: the same style may have other letters
+// on a phone than on Windows.
 // =========================================================================
 
 const WEB_HARBOR: i64 = 0;
@@ -107,6 +161,19 @@ const WEB_ORCHARD: i64 = 1;
 const WEB_CITY: i64 = 2;
 const WEB_REEF: i64 = 3;
 const WEB_POSTER: i64 = 4;
+const WEB_GLASS: i64 = 0;
+const WEB_PAPER: i64 = 1;
+const WEB_BRUTAL: i64 = 2;
+const WEB_SOFT: i64 = 3;
+const WEB_TERMINAL: i64 = 4;
+const WEB_SWISS: i64 = 5;
+const WEB_DESK: i64 = 6;
+const WEB_NEON: i64 = 7;
+const WEB_CLAY: i64 = 8;
+const WEB_BLUEPRINT: i64 = 9;
+const WEB_DECO: i64 = 10;
+const WEB_SKETCH: i64 = 11;
+const WEB_BLOCKS: i64 = 12;
 const WEB_AUTO: i64 = 0;
 const WEB_LIGHT: i64 = 1;
 const WEB_DARK: i64 = 2;
@@ -134,11 +201,22 @@ const WP_ENDS: i64 = 11;                 // what each open one ends with, a list
 const WP_SCENE: i64 = 12;                // numbers:
 const WP_TONE: i64 = 13;
 const WP_GLASS: i64 = 14;
-const WP_IN_TOP: i64 = 15;               // 1 while the bar is open
+const WP_IN_TOP: i64 = 15;               // 1 while the bar is open, 2 the foot
 const WP_IDS: i64 = 16;                  // given so far
 const WP_TABS: i64 = 17;                 // the first id of the tabs that are
 const WP_TAB: i64 = 18;                  // open, and which comes next
 const WP_LIVE: i64 = 19;                 // a text, or 0
+const WP_STYLE: i64 = 20;
+const WP_COLORS: i64 = 21;               // texts: web_colors' and titles' font
+const WP_HEAD: i64 = 22;
+const WP_FOOT: i64 = 23;                 // the page's end, after main
+const WP_CORNER: i64 = 24;               // numbers
+const WP_WIDE: i64 = 25;
+const WP_DENSE: i64 = 26;
+const WP_RAIL: i64 = 27;
+const WP_NAMES: i64 = 28;                // of a chart's points, lists or 0
+const WP_VALUES: i64 = 29;
+const WP_LAST: i64 = 29;
 
 // ------------------------------------------------------------- scenes ---
 
@@ -176,28 +254,242 @@ fn wb_scene(t: i64, kind: i64, what: i64) -> i64 {
 
 // --------------------------------------------------------------- looks ---
 
-fn wb_colors(t: i64, dark: i64) -> i64 {
-    if dark {
-        text_add(t, "--ink:#f3f6fb;--soft:#e2e8f1;--hi:rgba(18,26,44,.5);--lo:rgba(10,16,30,.6);--well:rgba(4,8,18,.42);--welledge:rgba(255,255,255,.42);--rim:rgba(255,255,255,.62);--rim2:rgba(255,255,255,.08);--shade:rgba(0,0,0,.6);--line:rgba(255,255,255,.16);--solid:#141c2e;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;color-scheme:dark;");
-    } else {
-        text_add(t, "--ink:#0f1b2b;--soft:#1d2c41;--hi:rgba(255,255,255,.66);--lo:rgba(255,255,255,.5);--well:rgba(255,255,255,.6);--welledge:rgba(15,27,43,.38);--rim:rgba(255,255,255,.95);--rim2:rgba(255,255,255,.25);--shade:rgba(16,32,56,.42);--line:rgba(15,27,43,.16);--solid:#eef2f7;--good:#07502e;--warn:#5e3800;--bad:#8a1512;color-scheme:light;");
+// a style's part of a page: 0 its light colors, 1 its dark ones, 2 its
+// letters, 3 its rules
+fn wb_style(t: i64, style: i64, what: i64) -> i64 {
+    switch style {
+        case 0: {                            // panels of frosted glass over a scene
+            if what == 0 { text_add(t, "--ink:#0f1b2b;--soft:#1d2c41;--s1:#a9cfe0;--solid:#eef2f7;--accent:#14406b;--on:#fff;--well:rgba(255,255,255,.6);--welledge:rgba(15,27,43,.38);--line:rgba(15,27,43,.16);--good:#07502e;--warn:#5e3800;--bad:#8a1512;--hi:rgba(255,255,255,.66);--lo:rgba(255,255,255,.5);--rim:rgba(255,255,255,.95);--rim2:rgba(255,255,255,.25);--shade:rgba(16,32,56,.42);"); }
+            if what == 1 { text_add(t, "--ink:#f3f6fb;--soft:#e2e8f1;--s1:#1a2750;--solid:#141c2e;--accent:#ffd08a;--on:#1b1206;--well:rgba(4,8,18,.42);--welledge:rgba(255,255,255,.42);--line:rgba(255,255,255,.16);--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--hi:rgba(18,26,44,.5);--lo:rgba(10,16,30,.6);--rim:rgba(255,255,255,.62);--rim2:rgba(255,255,255,.08);--shade:rgba(0,0,0,.6);"); }
+            if what == 2 { text_add(t, "'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif"); }
+            if what == 3 {
+                text_add(t, "h1{font-weight:300;letter-spacing:-.035em}\n");
+                text_add(t, ".number b{font-weight:350}\n");
+                text_add(t, ".sheet{background:linear-gradient(150deg,var(--hi),var(--lo));-webkit-backdrop-filter:blur(var(--blur)) saturate(1.7);backdrop-filter:blur(var(--blur)) saturate(1.7);box-shadow:0 1.6rem 2.6rem -1.4rem var(--shade)}\n");
+                text_add(t, ".sheet::before{content:'';position:absolute;inset:0;border-radius:inherit;padding:1.5px;pointer-events:none;background:linear-gradient(140deg,var(--rim),var(--rim2) 32%,transparent 58%,var(--rim));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}\n");
+                text_add(t, "body>footer{max-width:none;padding-inline:max(1.25rem,calc(50% - var(--wide)/2 + 2rem));border-top:1px solid var(--rim);background:linear-gradient(var(--hi),var(--hi));-webkit-backdrop-filter:blur(var(--blur)) saturate(1.7);backdrop-filter:blur(var(--blur)) saturate(1.7)}\n");
+                text_add(t, ".hammered .sheet{-webkit-backdrop-filter:url(#hammer) blur(5px) saturate(1.6);backdrop-filter:url(#hammer) blur(5px) saturate(1.6)}\n");
+                text_add(t, ".press{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 84%,#fff),var(--accent) 45%);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.18),0 .7rem 1.1rem -.7rem var(--shade)}\n");
+                text_add(t, ".quiet{background:var(--well);box-shadow:inset 0 0 0 1px var(--line),inset 0 1px 0 var(--rim2)}\n");
+                text_add(t, ".well{box-shadow:inset 0 2px 5px -2px var(--shade)}\n");
+                text_add(t, "@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.sheet{background:var(--solid)}}\n");
+                text_add(t, "@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.sheet,.hammered .sheet{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}.well,.quiet,.tabs{background:var(--solid);border-color:var(--ink)}}\n");
+            }
+        }
+        case 1: {                            // a newspaper: serifs, rules and columns, no boxes
+            if what == 0 { text_add(t, "--ink:#151617;--soft:#43464a;--s1:#e7e8e6;--solid:#e7e8e6;--accent:#123a8c;--on:#fff;--well:rgba(255,255,255,.55);--welledge:#6a6d70;--line:#a9acab;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--r:0;"); }
+            if what == 1 { text_add(t, "--ink:#eceae4;--soft:#bdbbb4;--s1:#1a1b1d;--solid:#1a1b1d;--accent:#a9c1ff;--on:#0c1430;--well:rgba(255,255,255,.06);--welledge:#8b8c8e;--line:#4b4d50;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--r:0;"); }
+            if what == 2 { text_add(t, "'Iowan Old Style','Palatino Linotype',Palatino,'Book Antiqua',P052,Georgia,serif"); }
+            if what == 3 {
+                text_add(t, "body{font-size:1.125rem;line-height:1.6}\n");
+                text_add(t, "h1{font-weight:700;letter-spacing:-.028em;font-size:clamp(2.7rem,8.6vw,6rem);line-height:.96}\n");
+                text_add(t, "h2{font-size:1.6rem;font-weight:700;line-height:1.12}\n");
+                text_add(t, ".sheet{border-top:3px solid var(--ink);box-shadow:inset 0 3px 0 var(--s1),inset 0 4px 0 var(--ink)}\n");
+                text_add(t, ".panel{padding:1.35rem 0 .4rem}\n");
+                text_add(t, ".grid{gap:2.4rem 3.2rem}\n");
+                text_add(t, ".grid>*+*{position:relative}.grid>*+*::after{content:'';position:absolute;left:-1.6rem;top:0;bottom:0;border-left:1px solid var(--line)}\n");
+                text_add(t, ".card div{padding:1rem 0}.best{outline:0;border-top-color:var(--accent);border-top-width:9px;box-shadow:none}.best h2,.best .cost{color:var(--accent)}\n");
+                text_add(t, ".bar{border-top:0;border-bottom:1px solid var(--ink);box-shadow:none;top:0;margin-top:0;padding-inline:0;justify-content:center;width:calc(100% - 2rem)}\n");
+                text_add(t, ".bar .name{font-size:1.7rem;letter-spacing:-.03em;font-weight:700}.bar .to[aria-current]{background:none;text-decoration:underline;text-underline-offset:.35em}\n");
+                text_add(t, ".press{border-radius:0}.well,.tabs,.tabs button,.tag,.notice,pre{border-radius:0}\n");
+                text_add(t, ".quiet{border:1px solid var(--ink)}\n");
+                text_add(t, "th{border-bottom:2px solid var(--ink)}\n");
+                text_add(t, "dialog.sheet{border:1px solid var(--ink);padding:1.6rem}\n");
+                text_add(t, ".rail.sheet{border-top:0;box-shadow:none;border-right:1px solid var(--ink)}\n");
+            }
+        }
+        case 2: {                            // flat color, thick black lines and hard shadows
+            if what == 0 { text_add(t, "--ink:#0a0a0a;--soft:#2b2b2b;--s1:#c3b4ff;--solid:#ffffff;--accent:#ff6a2b;--on:#000;--well:#fff7d1;--welledge:#0a0a0a;--line:#0a0a0a;--good:#045f35;--warn:#6b3f00;--bad:#a50f0b;--edge:#0a0a0a;--drop:#0a0a0a;--r:0;"); }
+            if what == 1 { text_add(t, "--ink:#fdfbf4;--soft:#dcd8cc;--s1:#241a4d;--solid:#0f0b22;--accent:#b6f23c;--on:#000;--well:#1f1840;--welledge:#fdfbf4;--line:#fdfbf4;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--edge:#fdfbf4;--drop:#7a5cff;--r:0;"); }
+            if what == 2 { text_add(t, "'Archivo','Space Grotesk','Arial Black','Segoe UI Black',Inter,'Helvetica Neue',Helvetica,'Nimbus Sans','Liberation Sans',Arial,sans-serif"); }
+            if what == 3 {
+                text_add(t, ".stars{color:var(--ink)}.number b{font-weight:800}\n");
+                text_add(t, "body{font-weight:500}\n");
+                text_add(t, "h1{font-weight:900;letter-spacing:-.045em;line-height:.92;font-size:clamp(2.7rem,9vw,6.4rem)}\n");
+                text_add(t, "h2{font-weight:900;font-size:1.5rem;letter-spacing:-.02em}\n");
+                text_add(t, ".sheet{border:3px solid var(--edge);box-shadow:8px 8px 0 var(--drop)}\n");
+                text_add(t, ".bar{box-shadow:5px 5px 0 var(--drop);max-width:calc(70rem - 2rem)}.bar .name{font-weight:900}\n");
+                text_add(t, ".bar .to[aria-current],.bar .to:hover{background:var(--accent);color:var(--on)}.bar .to{border-radius:0}\n");
+                text_add(t, ".press{border:3px solid var(--edge);border-radius:0;box-shadow:4px 4px 0 var(--drop);font-weight:800}\n");
+                text_add(t, ".press:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--drop)}\n");
+                text_add(t, ".quiet{background:var(--well);color:var(--ink)}\n");
+                text_add(t, ".well{border-width:3px;border-radius:0}.tabs{border-radius:0;border:3px solid var(--edge);padding:0;box-shadow:none}.tabs button{border-radius:0;font-weight:800}.tag{border:2px solid var(--edge);border-radius:0;box-shadow:none;font-weight:800}\n");
+                text_add(t, ".notice{border:3px solid var(--edge);border-left-width:14px;border-radius:0}pre,.meter i,.meter i::before{border-radius:0}.meter i{height:1.1rem;box-shadow:inset 0 0 0 3px var(--edge)}\n");
+                text_add(t, "th,td{border-bottom-width:2px}.person i,.said>div{border-radius:0;border:3px solid var(--edge)}\n");
+            }
+        }
+        case 3: {                            // forms pressed out of one soft sheet
+            if what == 0 { text_add(t, "--ink:#1e2733;--soft:#465262;--s1:#dde4ec;--solid:#dde4ec;--accent:#2f4fc4;--on:#fff;--well:#d3dbe5;--welledge:#8592a3;--line:rgba(30,39,51,.14);--good:#07502e;--warn:#5e3800;--bad:#8a1512;--up:#ffffff;--down:#aebccc;--r:1.9rem;"); }
+            if what == 1 { text_add(t, "--ink:#eef2f7;--soft:#b8c2cf;--s1:#262c35;--solid:#262c35;--accent:#8fb2ff;--on:#0a1530;--well:#1f242c;--welledge:#6b7686;--line:rgba(255,255,255,.12);--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--up:#343c48;--down:#14181e;--r:1.9rem;"); }
+            if what == 2 { text_add(t, "'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif"); }
+            if what == 3 {
+                text_add(t, "h1{font-weight:650;letter-spacing:-.03em}\n");
+                text_add(t, ".sheet{box-shadow:-9px -9px 20px var(--up),9px 9px 22px var(--down)}\n");
+                text_add(t, ".press{border-radius:1.4rem;box-shadow:-4px -4px 10px var(--up),5px 5px 12px var(--down)}\n");
+                text_add(t, ".press:active{box-shadow:inset 3px 3px 7px rgba(0,0,0,.35)}\n");
+                text_add(t, ".quiet{background:var(--solid);color:var(--ink)}.quiet:active{box-shadow:inset 4px 4px 9px var(--down),inset -4px -4px 9px var(--up)}\n");
+                text_add(t, ".well,.tabs,.meter i,.tag,pre,.notice{background:var(--well);box-shadow:inset 4px 4px 9px var(--down),inset -4px -4px 9px var(--up)}\n");
+                text_add(t, ".well{border-radius:1.2rem}.tag{padding:.3rem .8rem;border-radius:.9rem}.meter i{height:1rem;border-radius:.5rem}.meter i::before{margin:.18rem;height:.64rem;width:calc(var(--part) - .36rem)}\n");
+                text_add(t, ".bar .to[aria-current],.bar .to:hover{background:var(--well);box-shadow:inset 3px 3px 6px var(--down),inset -3px -3px 6px var(--up)}\n");
+            }
+        }
+        case 4: {                            // a computer that answers in one kind of letter
+            if what == 0 { text_add(t, "--ink:#0c2a17;--soft:#2c4a37;--s1:#eef4ea;--solid:#eef4ea;--accent:#0c5a2c;--on:#fff;--well:rgba(12,90,44,.07);--welledge:#3f6b50;--line:#7f9c89;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--r:0;--stripe:rgba(12,110,52,.09);"); }
+            if what == 1 { text_add(t, "--ink:#8dffb0;--soft:#62cf86;--s1:#07130c;--solid:#07130c;--accent:#8dffb0;--on:#04120a;--well:rgba(141,255,176,.07);--welledge:#3f9a5e;--line:#2f6b45;--good:#8dffb0;--warn:#ffd76a;--bad:#ff9d8f;--r:0;--stripe:rgba(141,255,176,.035);"); }
+            if what == 2 { text_add(t, "ui-monospace,'Cascadia Code','SF Mono',Consolas,Menlo,'DejaVu Sans Mono',monospace"); }
+            if what == 3 {
+                text_add(t, "body{font-size:1rem;background-image:repeating-linear-gradient(var(--stripe) 0 1.55rem,transparent 1.55rem 3.1rem);background-attachment:fixed}\n");
+                text_add(t, "h1{font-weight:700;font-size:clamp(1.6rem,4.6vw,2.6rem);line-height:1.2;letter-spacing:-.02em}\n");
+                text_add(t, "h1::before{content:'> '}h1::after{content:'';display:inline-block;width:.58em;height:1em;vertical-align:-.12em;margin-left:.18em;background:currentColor}\n");
+                text_add(t, "h2{font-size:1rem;font-weight:700}\n");
+                text_add(t, ".sheet{border:1px solid var(--welledge);background:var(--s1)}\n");
+                text_add(t, ".panel>h2:first-child{position:absolute;top:-.78em;left:1rem;padding:0 .6rem;background:var(--s1)}.panel:has(>h2:first-child){margin-top:.7rem;padding-top:1.7rem}\n");
+                text_add(t, ".press,.well,.tabs,.tabs button,.tag,.notice,pre,.meter i,.meter i::before,.bar .to{border-radius:0}\n");
+                text_add(t, ".press::before{content:'[ '}.press::after{content:' ]'}.press{gap:.5ch;padding-inline:.9rem}.quiet{background:none;border:1px dashed var(--welledge)}\n");
+                text_add(t, ".meter i{height:1rem;background:none;box-shadow:inset 0 0 0 1px var(--welledge)}.meter i::before{background:repeating-linear-gradient(90deg,var(--accent) 0 .5rem,transparent .5rem .62rem)}\n");
+                text_add(t, ".number b{font-weight:700}ul.list{list-style:'- ';padding-left:2ch}hr{border-top-style:dashed}\n");
+                text_add(t, ".person i{border-radius:0}\n");
+            }
+        }
+        case 5: {                            // one grid, one letter, one red
+            if what == 0 { text_add(t, "--ink:#000000;--soft:#4a4a4a;--s1:#ffffff;--solid:#ffffff;--accent:#d90416;--on:#fff;--well:#f0f0f0;--welledge:#6b6b6b;--line:#c4c4c4;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--r:0;"); }
+            if what == 1 { text_add(t, "--ink:#ffffff;--soft:#bdbdbd;--s1:#000000;--solid:#000000;--accent:#ff4b3e;--on:#000;--well:#1c1c1c;--welledge:#8f8f8f;--line:#4a4a4a;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--r:0;"); }
+            if what == 2 { text_add(t, "'Helvetica Neue',Helvetica,'Nimbus Sans','Liberation Sans',Arial,sans-serif"); }
+            if what == 3 {
+                text_add(t, "h1{font-weight:700;letter-spacing:-.055em;line-height:.88;font-size:clamp(3rem,12vw,8.6rem);max-width:9em;margin-left:-.05em}\n");
+                text_add(t, "h2{font-size:1.15rem;font-weight:700;letter-spacing:-.01em}\n");
+                text_add(t, ".sheet{border-top:6px solid var(--ink)}.panel{padding:.9rem 0 1.4rem}\n");
+                text_add(t, ".cover{background:var(--accent);color:var(--on);border:0;padding:clamp(1.2rem,4vw,3rem)}.cover .soft{color:inherit}.cover .press{background:var(--on);color:var(--accent)}.cover .quiet{background:none;color:var(--on);border:2px solid var(--on)}\n");
+                text_add(t, ".bar{border-top:0;top:0;margin-top:0;padding-inline:0;width:calc(100% - 2rem)}.bar .name{font-weight:700;font-size:1.2rem}.bar .to[aria-current]{background:none;color:var(--accent)}.bar .to:hover{background:none;text-decoration:underline}\n");
+                text_add(t, ".press,.well,.tabs,.tabs button,.tag,.notice,pre,.meter i,.meter i::before{border-radius:0}.quiet{background:var(--well);color:var(--ink)}\n");
+                text_add(t, ".well{border:0;border-bottom:2px solid var(--ink)}.number b{font-weight:700;font-size:clamp(3rem,7vw,5rem);line-height:1.08;letter-spacing:-.06em}\n");
+                text_add(t, ".card div{padding:.9rem 0}.best{outline:0;border-top-color:var(--accent)}.best h2,.best .cost b{color:var(--accent)}.split h1{font-size:clamp(2.8rem,8vw,5.6rem);line-height:.92}\n");
+                text_add(t, ".grid{gap:2.5rem 1.5rem}.person i{border-radius:0}dialog.sheet{padding:1.5rem;border:2px solid var(--ink);border-top-width:6px}\n");
+            }
+        }
+        case 6: {                            // windows of an office computer of the nineties
+            if what == 0 { text_add(t, "--ink:#000000;--soft:#2f2f2f;--s1:#3a8c8f;--solid:#c9c6bf;--accent:#0a246a;--on:#fff;--well:#ffffff;--welledge:#4d4d4d;--line:#8a877f;--good:#045225;--warn:#5e3a00;--bad:#8c0d0a;--r:0;--up:#ffffff;--down:#5c5a55;"); }
+            if what == 1 { text_add(t, "--ink:#f2f2f2;--soft:#cfcfcf;--s1:#1b2836;--solid:#3d4148;--accent:#5aa0ff;--on:#00122e;--well:#22252a;--welledge:#8b9099;--line:#5c616a;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--r:0;--up:#6d737d;--down:#17191d;"); }
+            if what == 2 { text_add(t, "Tahoma,'MS Sans Serif','DejaVu Sans',Verdana,Geneva,sans-serif"); }
+            if what == 3 {
+                text_add(t, ".none>h2:first-child{justify-self:stretch}.rail .to{border-radius:0}\n");
+                text_add(t, ".stars{color:var(--ink)}\n");
+                text_add(t, "body{font-size:1rem;line-height:1.45}\n");
+                text_add(t, "h1{font-size:clamp(1.7rem,4.4vw,2.7rem);font-weight:700;letter-spacing:-.02em;line-height:1.1}\n");
+                text_add(t, ".sheet{border:0;box-shadow:inset 1px 1px 0 var(--up),inset -1px -1px 0 #000,inset -2px -2px 0 var(--down),inset 2px 2px 0 color-mix(in srgb,var(--up) 50%,var(--solid))}\n");
+                text_add(t, ".panel{padding:1rem}\n");
+                text_add(t, ".panel>h2:first-child,dialog .top{margin:-.8rem -.8rem .3rem;padding:.3rem .55rem;font-size:1rem;color:#fff;background:linear-gradient(90deg,#0a246a,#2f69b5);min-width:0}dialog .top{align-items:center}dialog .top h2{font-size:1rem}dialog .top .press{min-height:1.8rem;padding:0 .5rem;color:var(--ink)}\n");
+                text_add(t, ".press,.quiet{background:var(--solid);color:var(--ink);border-radius:0;font-weight:400;min-height:2.5rem;box-shadow:inset 1px 1px 0 var(--up),inset -1px -1px 0 #000,inset -2px -2px 0 var(--down)}.press:not(.quiet){outline:1px solid #000;font-weight:700}.press:active{box-shadow:inset 1px 1px 0 #000,inset 2px 2px 0 var(--down);transform:none}\n");
+                text_add(t, ".well{border:0;border-radius:0;box-shadow:inset 1px 1px 0 var(--down),inset -1px -1px 0 var(--up),inset 2px 2px 0 #000}\n");
+                text_add(t, ".bar{top:0;margin-top:0;width:100%;max-width:none;padding:.3rem .6rem}.bar .to{border-radius:0;padding:.35rem .7rem}.bar .to[aria-current]{box-shadow:inset 1px 1px 0 var(--down),inset -1px -1px 0 var(--up)}.bar .to:hover{background:#0a246a;color:#fff}\n");
+                text_add(t, ".tabs{background:none;box-shadow:none;padding:0;gap:0;border-radius:0}.tabs button{border-radius:3px 3px 0 0;box-shadow:inset 1px 1px 0 var(--up),inset -1px 0 0 #000}.tabs button[aria-selected=true]{background:var(--solid);color:var(--ink);font-weight:700;box-shadow:inset 1px 1px 0 var(--up),inset -1px 0 0 #000,inset 0 3px 0 var(--accent)}\n");
+                text_add(t, ".tag,.notice,pre{border-radius:0}.meter i{border-radius:0;height:1.2rem;background:var(--well);box-shadow:inset 1px 1px 0 var(--down),inset -1px -1px 0 var(--up)}.meter i::before{border-radius:0;margin:3px;height:calc(100% - 6px);background:repeating-linear-gradient(90deg,var(--accent) 0 .7rem,transparent .7rem .82rem)}\n");
+                text_add(t, "table{background:var(--well)}th{background:var(--solid);color:var(--ink);font-weight:400;box-shadow:inset 1px 1px 0 var(--up),inset -1px -1px 0 var(--down)}th,td{padding:.4rem .6rem;border:0}.person i{border-radius:0}\n");
+            }
+        }
+        case 7: {                            // tubes of light in the dark
+            if what == 0 { text_add(t, "--ink:#2a0f3d;--soft:#553a6a;--s1:#fbf2ff;--solid:#ffffff;--accent:#b3128f;--on:#fff;--well:#f7e9ff;--welledge:#9a6bb8;--line:#e2c6f2;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--tube:#c21fa0;--tube2:#0a7f96;--glow:0 0 0 transparent;--r:.9rem;"); }
+            if what == 1 { text_add(t, "--ink:#fdeeff;--soft:#d9b9ea;--s1:#140622;--solid:#1b0a2e;--accent:#ff5fd2;--on:#23001a;--well:rgba(255,255,255,.05);--welledge:#8c5bb0;--line:rgba(217,150,255,.24);--good:#6ff2b4;--warn:#ffd76a;--bad:#ff9aa2;--tube:#ff4fd0;--tube2:#3fe0ff;--glow:0 0 22px -2px;--r:.9rem;"); }
+            if what == 2 { text_add(t, "'Bahnschrift','DIN Alternate','Barlow','Avenir Next Condensed','Roboto Condensed','Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif"); }
+            if what == 3 {
+                text_add(t, "body{background-image:linear-gradient(transparent 62%,color-mix(in srgb,var(--tube) 16%,transparent)),repeating-linear-gradient(90deg,color-mix(in srgb,var(--tube2) 15%,transparent) 0 1px,transparent 1px 5rem),repeating-linear-gradient(color-mix(in srgb,var(--tube2) 15%,transparent) 0 1px,transparent 1px 5rem);background-attachment:fixed}\n");
+                text_add(t, "h1{font-weight:600;letter-spacing:-.01em;color:var(--ink);text-shadow:var(--glow) var(--tube)}\n");
+                text_add(t, ".sheet{border:2px solid var(--tube);box-shadow:var(--glow) var(--tube),inset var(--glow) color-mix(in srgb,var(--tube) 45%,transparent)}\n");
+                text_add(t, ".grid>.sheet:nth-child(even),.bar{border-color:var(--tube2);box-shadow:var(--glow) var(--tube2),inset var(--glow) color-mix(in srgb,var(--tube2) 40%,transparent)}\n");
+                text_add(t, ".press{border-radius:2rem;box-shadow:var(--glow) var(--accent)}.quiet{background:none;border:2px solid var(--tube2);box-shadow:none}\n");
+                text_add(t, ".meter i::before{box-shadow:var(--glow) var(--accent)}.tag{background:none;box-shadow:inset 0 0 0 1.5px currentColor;border-radius:1rem}\n");
+            }
+        }
+        case 8: {                            // soft toys of colored clay
+            if what == 0 { text_add(t, "--ink:#33204f;--soft:#4f3d6b;--s1:#cfe3ff;--solid:#ffffff;--accent:#6a3fd6;--on:#fff;--well:rgba(255,255,255,.62);--welledge:#8b7aa8;--line:rgba(51,32,79,.16);--good:#07502e;--warn:#5e3800;--bad:#8a1512;--k1:#ffd9e6;--k2:#ffeaa9;--k3:#c9f2d8;--k4:#dcd3ff;--puff:rgba(255,255,255,.85);--dent:rgba(80,40,120,.2);--drop:rgba(70,60,140,.32);--r:2.4rem;"); }
+            if what == 1 { text_add(t, "--ink:#fff6fb;--soft:#e3d6ee;--s1:#241a3a;--solid:#33264f;--accent:#ffc857;--on:#2c1a00;--well:rgba(0,0,0,.22);--welledge:#a08fc0;--line:rgba(255,255,255,.18);--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--k1:#6b2a50;--k2:#5f4413;--k3:#1c5444;--k4:#43348a;--puff:rgba(255,255,255,.16);--dent:rgba(0,0,0,.35);--drop:rgba(0,0,0,.5);--r:2.4rem;"); }
+            if what == 2 { text_add(t, "ui-rounded,'Nunito','Quicksand','Arial Rounded MT Bold','Varela Round',Comfortaa,'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif"); }
+            if what == 3 {
+                text_add(t, "h1{font-weight:800;letter-spacing:-.03em}h2{font-weight:800}\n");
+                text_add(t, ".sheet{background:var(--k4);box-shadow:inset 0 8px 12px var(--puff),inset 0 -10px 14px var(--dent),0 22px 30px -16px var(--drop)}\n");
+                text_add(t, ".grid>.sheet:nth-child(4n+1){background:var(--k1)}.grid>.sheet:nth-child(4n+2){background:var(--k2)}.grid>.sheet:nth-child(4n+3){background:var(--k3)}\n");
+                text_add(t, ".bar{background:var(--solid);border-radius:2rem}.bar .to{border-radius:1.4rem}\n");
+                text_add(t, ".press{border-radius:1.8rem;min-height:3.2rem;font-weight:800;box-shadow:inset 0 5px 7px rgba(255,255,255,.4),inset 0 -6px 8px rgba(0,0,0,.24),0 12px 16px -9px var(--drop)}\n");
+                text_add(t, ".quiet{background:var(--solid);color:var(--ink)}.well{border-radius:1.4rem;box-shadow:inset 0 4px 8px var(--dent)}\n");
+                text_add(t, ".tabs{border-radius:1.6rem}.tabs button{border-radius:1.4rem}.tag{border-radius:1rem;box-shadow:inset 0 2px 3px var(--puff),inset 0 -2px 3px var(--dent)}.meter i{height:1.15rem;border-radius:.6rem;box-shadow:inset 0 3px 5px var(--dent)}.meter i::before{box-shadow:inset 0 3px 4px rgba(255,255,255,.45)}\n");
+            }
+        }
+        case 9: {                            // a technical drawing, with its grid and its corners
+            if what == 0 { text_add(t, "--ink:#123a7a;--soft:#2d4f86;--s1:#eef3f8;--solid:#eef3f8;--accent:#123a7a;--on:#fff;--well:rgba(18,58,122,.06);--welledge:#4a6ca4;--line:#9db3d3;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--r:0;--fine:rgba(18,58,122,.1);--bold:rgba(18,58,122,.2);"); }
+            if what == 1 { text_add(t, "--ink:#eef6ff;--soft:#c9ddf5;--s1:#123f78;--solid:#123f78;--accent:#ffffff;--on:#123f78;--well:rgba(255,255,255,.08);--welledge:#9fc0e6;--line:rgba(255,255,255,.34);--good:#a6f0c6;--warn:#ffe08a;--bad:#ffc2bb;--r:0;--fine:rgba(255,255,255,.07);--bold:rgba(255,255,255,.15);"); }
+            if what == 2 { text_add(t, "'Bahnschrift','DIN Alternate','Share Tech','Barlow Semi Condensed','Roboto Condensed','Arial Narrow','Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif"); }
+            if what == 3 {
+                text_add(t, "body{background-image:linear-gradient(var(--bold) 1px,transparent 1px),linear-gradient(90deg,var(--bold) 1px,transparent 1px),linear-gradient(var(--fine) 1px,transparent 1px),linear-gradient(90deg,var(--fine) 1px,transparent 1px);background-size:7.5rem 7.5rem,7.5rem 7.5rem,1.5rem 1.5rem,1.5rem 1.5rem}\n");
+                text_add(t, "h1{font-weight:400;letter-spacing:-.01em}h2{font-weight:500;border-bottom:1px solid var(--ink);padding-bottom:.45rem}\n");
+                text_add(t, ".sheet{border:1.5px solid var(--ink)}\n");
+                text_add(t, ".sheet::before,.sheet::after{content:'';position:absolute;width:1.1rem;height:1.1rem;pointer-events:none}.sheet::before{left:-.62rem;top:-.62rem;border-right:1.5px solid var(--ink);border-bottom:1.5px solid var(--ink);clip-path:none;width:.62rem;height:.62rem}.sheet::after{right:-.62rem;bottom:-.62rem;border-left:1.5px solid var(--ink);border-top:1.5px solid var(--ink);width:.62rem;height:.62rem}\n");
+                text_add(t, ".press,.well,.tabs,.tabs button,.tag,.notice,pre,.meter i,.meter i::before,.bar .to{border-radius:0}.quiet{background:none;border:1.5px solid var(--ink)}\n");
+                text_add(t, ".meter i{background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),var(--welledge) calc(10% - 1px) 10%);box-shadow:inset 0 0 0 1.5px var(--welledge);height:.9rem}.meter i::before{background:var(--accent)}\n");
+                text_add(t, ".number b{font-weight:400}.number{border-left:1.5px solid var(--ink);padding-left:.9rem}.person i{border-radius:0}\n");
+                text_add(t, ".rail::before,.rail::after{content:none}\n");
+            }
+        }
+        case 10: {                            // a theater of the twenties: gold lines and fans
+            if what == 0 { text_add(t, "--ink:#13322a;--soft:#3b564e;--s1:#e3ede7;--solid:#f4f8f5;--accent:#13322a;--on:#f7ecd0;--well:#e6efe9;--welledge:#6b7f75;--line:#b9a56a;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--gold:#94731c;--r:0;--fan:rgba(148,115,28,.2);"); }
+            if what == 1 { text_add(t, "--ink:#f6ecd3;--soft:#d6cbaf;--s1:#0c1f1a;--solid:#102a23;--accent:#dcb65a;--on:#12100a;--well:rgba(0,0,0,.25);--welledge:#9c8748;--line:#6d6137;--good:#8fe0b4;--warn:#ffd27a;--bad:#ffab9f;--gold:#dcb65a;--r:0;--fan:rgba(220,182,90,.14);"); }
+            if what == 2 { text_add(t, "'Didot','Bodoni MT','Bodoni 72','Playfair Display','Libre Bodoni','Big Caslon',Garamond,Georgia,serif"); }
+            if what == 3 {
+                text_add(t, "body{background-image:repeating-radial-gradient(circle at 50% 100%,transparent 0 .9rem,var(--fan) .9rem calc(.9rem + 1px),transparent calc(.9rem + 1px) 1.8rem);background-size:7.2rem 3.6rem;background-position:center top}\n");
+                text_add(t, "h1{font-weight:400;letter-spacing:-.01em;line-height:1.04;margin-inline:auto;text-align:center}h2{font-weight:400;font-size:1.65rem;text-align:center;padding-bottom:.7rem;background:linear-gradient(90deg,transparent,var(--gold) 30% 70%,transparent) center bottom/60% 1px no-repeat}\n");
+                text_add(t, ".sheet{border:1px solid var(--gold);outline:1px solid var(--gold);outline-offset:-8px}.panel{padding:clamp(1.6rem,3vw,2.3rem)}\n");
+                text_add(t, ".best{border-width:4px}.cover,.cover p{text-align:center;margin-inline:auto}.cover .row{justify-content:center}\n");
+                text_add(t, ".bar{outline:0;border-width:1px 0 3px;border-style:solid double double;top:0;margin-top:0;width:100%;max-width:none;justify-content:center;padding-inline:clamp(1rem,8vw,8rem)}.bar .name{font-size:1.5rem}.bar .to{border-radius:0}\n");
+                text_add(t, ".press,.well,.tabs,.tabs button,.tag,.notice,pre,.meter i,.meter i::before{border-radius:0}.press{font-family:'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif;border:1px solid var(--gold);font-weight:550}.quiet{background:none}\n");
+                text_add(t, ".number{text-align:center}.number b{font-weight:400;font-size:clamp(2.6rem,6vw,4rem)}th,td,.well,.field,.tag,.meter,.tabs{font-family:'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif}\n");
+            }
+        }
+        case 11: {                            // drawn by hand in a notebook, or on a blackboard
+            if what == 0 { text_add(t, "--ink:#22314d;--soft:#46546e;--s1:#fcfcf6;--solid:#fcfcf6;--accent:#1b49b8;--on:#fff;--well:rgba(27,73,184,.06);--welledge:#22314d;--line:#9aa6bb;--good:#07502e;--warn:#5e3800;--bad:#8a1512;--r:0;--rule:rgba(60,120,200,.24);--edge:rgba(214,60,70,.5);"); }
+            if what == 1 { text_add(t, "--ink:#f3f5ee;--soft:#cdd5cb;--s1:#25382f;--solid:#25382f;--accent:#ffe27a;--on:#2a2300;--well:rgba(255,255,255,.06);--welledge:#dfe6da;--line:rgba(255,255,255,.35);--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;--r:0;--rule:transparent;--edge:transparent;"); }
+            if what == 2 { text_add(t, "'Segoe Print','Bradley Hand','Chilanka','Patrick Hand','Comic Neue','Chalkboard SE','Marker Felt','Comic Sans MS',cursive"); }
+            if what == 3 {
+                text_add(t, "body{background-image:linear-gradient(90deg,transparent clamp(.4rem,3vw,3.4rem),var(--edge) clamp(.4rem,3vw,3.4rem) calc(clamp(.4rem,3vw,3.4rem) + 2px),transparent calc(clamp(.4rem,3vw,3.4rem) + 2px)),repeating-linear-gradient(transparent 0 calc(2rem - 1px),var(--rule) calc(2rem - 1px) 2rem);line-height:1.6}\n");
+                text_add(t, "h1{font-weight:700;letter-spacing:-.02em;line-height:1.1;font-size:clamp(2.2rem,6.6vw,4.2rem)}h2{font-size:1.45rem;font-weight:700}\n");
+                text_add(t, ".sheet{border:2.5px solid var(--ink);border-radius:255px 18px 225px 18px/18px 225px 18px 255px}\n");
+                text_add(t, ".grid>.sheet:nth-child(even){border-radius:18px 225px 18px 255px/255px 18px 225px 18px}\n");
+                text_add(t, ".press{border-radius:225px 14px 255px 14px/14px 255px 14px 225px;border:2.5px solid var(--ink)}.quiet{background:none}.press:hover{filter:none;transform:rotate(-.6deg)}\n");
+                text_add(t, ".well{border-width:2px;border-radius:14px 225px 14px 225px/225px 14px 225px 14px}.tabs{background:none;box-shadow:none;padding:0}.tabs button{border:2px solid transparent}.tabs button[aria-selected=true]{background:none;color:inherit;box-shadow:none;border-color:var(--ink);border-radius:50% 40% 55% 45%/60% 50% 60% 45%}\n");
+                text_add(t, ".tag{background:none;box-shadow:none;border:2px solid currentColor;border-radius:14px 60px 14px 60px/60px 14px 60px 14px}.meter i{border:2px solid var(--ink);height:1.2rem;box-shadow:none;background:none}.meter i::before{background:repeating-linear-gradient(-55deg,var(--accent) 0 3px,transparent 3px 7px)}\n");
+                text_add(t, ".bar .to[aria-current]{background:none;text-decoration:underline wavy;text-underline-offset:.3em}hr,th,td{border-bottom-style:dashed}ol.steps li::before,ol.moments li::before{border-radius:47% 53% 44% 56%/55% 46% 54% 45%}.notice{border-radius:0}\n");
+            }
+        }
+        case 12: {                            // blocks of strong color, edge to edge
+            if what == 0 { text_add(t, "--ink:#101010;--soft:#2c2c2c;--s1:#f1efe9;--solid:#ffffff;--accent:#101010;--on:#fff;--well:rgba(255,255,255,.5);--welledge:#101010;--line:rgba(16,16,16,.3);--good:#053f22;--warn:#4d2d00;--bad:#780c09;--k1:#ffb3c7;--k2:#7fd1ae;--k3:#ffcf4a;--k4:#9dbcff;--k5:#ff9b6a;--k6:#d5c6f7;--r:0;"); }
+            if what == 1 { text_add(t, "--ink:#ffffff;--soft:#ececec;--s1:#0b0b0f;--solid:#1b1b22;--accent:#ffffff;--on:#101010;--well:rgba(0,0,0,.28);--welledge:rgba(255,255,255,.75);--line:rgba(255,255,255,.35);--good:#a4f2c8;--warn:#ffe09a;--bad:#ffd0ca;--k1:#8a1f4a;--k2:#0f5c49;--k3:#7a4a00;--k4:#1f3f9c;--k5:#93340f;--k6:#4b2f93;--r:0;"); }
+            if what == 2 { text_add(t, "'Helvetica Neue',Helvetica,'Nimbus Sans','Liberation Sans',Arial,sans-serif"); }
+            if what == 3 {
+                text_add(t, "main{max-width:none;padding:0;gap:0}h1{font-weight:700;letter-spacing:-.05em;line-height:.9;font-size:clamp(3rem,11vw,8rem)}h2{font-size:1.7rem;font-weight:700;letter-spacing:-.03em}\n");
+                text_add(t, ".grid,.split{gap:0}.panel{padding:clamp(1.5rem,4vw,3.2rem)}\n");
+                text_add(t, "main>*:not(.sheet):not(.grid):not(.split){padding:.55rem clamp(1.5rem,4vw,3.2rem)}main>:first-child:not(.sheet):not(.grid):not(.split){padding-top:2rem}\n");
+                text_add(t, "main>.sheet{background:var(--k3)}main>.sheet:nth-of-type(even){background:var(--k6)}.grid>*:nth-child(6n+1),.split>*:nth-child(1){background:var(--k1)}.grid>*:nth-child(6n+2),.split>*:nth-child(2){background:var(--k2)}.grid>*:nth-child(6n+3){background:var(--k4)}.grid>*:nth-child(6n+4){background:var(--k5)}.grid>*:nth-child(6n+5){background:var(--k6)}.grid>*:nth-child(6n){background:var(--k3)}main>.grid:nth-of-type(even)>*:nth-child(4n+1){background:var(--k3)}main>.grid:nth-of-type(even)>*:nth-child(4n+2){background:var(--k6)}main>.grid:nth-of-type(even)>*:nth-child(4n+3){background:var(--k5)}.best{outline-offset:-3px}.split h1{font-size:clamp(2.8rem,8vw,6rem)}\n");
+                text_add(t, ".bar{top:0;margin:0;width:100%;max-width:none;border-radius:0;padding:.8rem clamp(1rem,4vw,3.2rem)}.bar .name{font-size:1.25rem;font-weight:700}.bar .to{border-radius:2rem}.bar .to[aria-current]{background:var(--accent);color:var(--on)}\n");
+                text_add(t, ".press{border-radius:2rem;padding-inline:1.7rem}.quiet{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}.well{border-radius:0;border-width:0 0 2px;background:var(--well)}\n");
+                text_add(t, ".number b{font-weight:700;font-size:clamp(3.2rem,7vw,5.2rem);line-height:1.08;letter-spacing:-.06em}.meter i,.meter i::before,pre,.notice{border-radius:0}.tag{background:var(--ink);color:var(--solid)!important;border-radius:2rem;box-shadow:none}\n");
+                text_add(t, ".slides{margin:0}.rail .to[aria-current]{background:var(--ink);color:var(--solid)}\n");
+            }
+        }
     }
     return 1;
 }
 
+// what every style shares
 fn wb_css(t: i64) -> i64 {
     text_add(t, "*,*::before,*::after{box-sizing:border-box}\n");
     text_add(t, "html{-webkit-text-size-adjust:100%}\n");
     text_add(t, "body{margin:0;min-height:100vh;color:var(--ink);background:var(--s1);font:400 1.0625rem/1.55 var(--face);font-kerning:normal;overflow-wrap:break-word}\n");
     text_add(t, ".scene{position:fixed;inset:0;width:100%;height:100%;z-index:-1}\n");
     text_add(t, ".scene img{width:100%;height:100%;object-fit:cover}\n");
-    text_add(t, "main{max-width:70rem;margin:0 auto;padding:clamp(1.5rem,5vw,4rem) clamp(1rem,4vw,2rem) 5rem;display:grid;gap:clamp(1.25rem,3vw,2rem);grid-template-columns:minmax(0,1fr)}\n");
-    text_add(t, ".glass{position:relative;border-radius:1.5rem;background:linear-gradient(150deg,var(--hi),var(--lo));-webkit-backdrop-filter:blur(var(--blur)) saturate(1.7);backdrop-filter:blur(var(--blur)) saturate(1.7);box-shadow:0 1.6rem 2.6rem -1.4rem var(--shade)}\n");
-    text_add(t, ".glass::before{content:'';position:absolute;inset:0;border-radius:inherit;padding:1.5px;pointer-events:none;background:linear-gradient(140deg,var(--rim),var(--rim2) 32%,transparent 58%,var(--rim));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}\n");
-    text_add(t, ".hammered .glass{-webkit-backdrop-filter:url(#hammer) blur(5px) saturate(1.6);backdrop-filter:url(#hammer) blur(5px) saturate(1.6)}\n");
-    text_add(t, ".panel{padding:clamp(1.25rem,3vw,1.9rem);display:grid;gap:1rem;align-content:start;grid-template-columns:minmax(0,1fr)}\n");
+    text_add(t, "main{max-width:var(--wide);margin:0 auto;padding:clamp(1.5rem,5vw,4rem) clamp(1rem,4vw,2rem) 5rem;display:grid;gap:var(--gap);grid-template-columns:minmax(0,1fr);align-content:start}\n");
+    text_add(t, ".sheet{position:relative;border-radius:var(--r,1.5rem);background:var(--solid)}\n");
+    text_add(t, ".panel{padding:var(--pad);display:grid;gap:1rem;align-content:start;grid-template-columns:minmax(0,1fr)}\n");
     text_add(t, ".panel>*,main>*,.row>*{margin:0;min-width:0}\n");
-    text_add(t, "h1{font-size:clamp(2.4rem,7vw,4.6rem);line-height:1.02;font-weight:300;letter-spacing:-.035em;margin:0;max-width:14em;text-wrap:balance}\n");
+    text_add(t, "h1{font-size:clamp(2.4rem,7vw,4.6rem);line-height:1.02;margin:0;max-width:14em;text-wrap:balance}\n");
+    text_add(t, "h1,h2,.number b,.bar .name{font-family:var(--head,var(--face))}\n");
     text_add(t, "h2{font-size:1.35rem;line-height:1.25;font-weight:600;letter-spacing:-.012em;margin:0;text-wrap:balance}\n");
     text_add(t, "p{margin:0;max-width:68ch}\n");
     text_add(t, ".soft{color:var(--soft)}\n");
@@ -206,67 +498,92 @@ fn wb_css(t: i64) -> i64 {
     text_add(t, "ul.list{margin:0;padding-left:1.2em;display:grid;gap:.35rem}\n");
     text_add(t, "hr{border:0;border-top:1px solid var(--line);width:100%;margin:.25rem 0}\n");
     text_add(t, "pre{margin:0;padding:1rem;overflow:auto;border-radius:.8rem;background:var(--well);font:400 .92rem/1.5 ui-monospace,'Cascadia Code',Consolas,Menlo,monospace;tab-size:4}\n");
-    text_add(t, "img.pic{display:block;max-width:100%;height:auto;border-radius:.9rem}\n");
+    text_add(t, "kbd{font:600 .88em ui-monospace,Consolas,Menlo,monospace;padding:.12em .5em;border-radius:.4em;background:var(--well);box-shadow:inset 0 0 0 1px var(--welledge),inset 0 -2px 0 var(--welledge)}\n");
+    text_add(t, "img.pic,video{display:block;max-width:100%;height:auto;border-radius:min(.9rem,var(--r,.9rem))}video,audio{width:100%}\n");
     text_add(t, ".row{display:flex;flex-wrap:wrap;gap:.75rem 1rem;align-items:center}\n");
-    text_add(t, ".grid{display:grid;gap:clamp(1rem,2.4vw,1.6rem);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--least)),1fr))}\n");
-    text_add(t, ".bar{position:sticky;top:.75rem;z-index:5;border-radius:1.1rem;margin:.75rem auto 0;max-width:calc(70rem - 2rem);width:calc(100% - 1.5rem);padding:.55rem .6rem .55rem 1.15rem;display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}\n");
-    text_add(t, ".bar .name{font-weight:650;letter-spacing:-.01em;text-decoration:none;margin-right:auto;padding:.35rem 0}\n");
-    text_add(t, ".bar .to{text-decoration:none;padding:.5rem .85rem;border-radius:.7rem}\n");
-    text_add(t, ".bar .to:hover{background:var(--well)}\n");
-    text_add(t, ".bar .to[aria-current]{background:var(--well);font-weight:600}\n");
-    text_add(t, ".press{font:inherit;font-weight:600;border:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:2.9rem;padding:.6rem 1.35rem;border-radius:.95rem;text-decoration:none;color:var(--on);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 84%,#fff),var(--accent) 45%);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.18),0 .7rem 1.1rem -.7rem var(--shade)}\n");
+    text_add(t, ".grid{display:grid;gap:var(--gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--least)),1fr))}\n");
+    text_add(t, ".split{display:grid;gap:var(--gap);align-items:stretch}@media (min-width:52rem){.split{grid-template-columns:3fr 2fr}.split.turned{grid-template-columns:2fr 3fr}}\n");
+    text_add(t, ".cover{padding:clamp(1.6rem,6vw,4.5rem) clamp(1.25rem,4vw,3.2rem)}.cover>p{font-size:1.2em;max-width:52ch}\n");
+    text_add(t, ".bar{position:sticky;top:.75rem;z-index:5;border-radius:min(1.1rem,var(--r,1.1rem));margin:.75rem auto 0;max-width:calc(var(--wide) - 2rem);width:calc(100% - 1.5rem);padding:.55rem .6rem .55rem 1.15rem;display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}\n");
+    text_add(t, ".name{font-weight:650;letter-spacing:-.01em;text-decoration:none;margin-right:auto;padding:.35rem 0}\n");
+    text_add(t, ".to{text-decoration:none;padding:.5rem .85rem;border-radius:.7rem}\n");
+    text_add(t, ".to:hover{background:var(--well)}\n");
+    text_add(t, ".to[aria-current]{background:var(--well);font-weight:600}\n");
+    text_add(t, ".rail{display:flex;flex-wrap:wrap;gap:.25rem;padding:1rem;border-radius:0;align-items:center}.rail .name{font-size:1.2rem}@media (min-width:56rem){.railed{display:grid;grid-template-columns:15rem minmax(0,1fr)}.railed>.rail{position:sticky;top:0;height:100vh;flex-direction:column;flex-wrap:nowrap;align-items:stretch;overflow:auto;padding:1.4rem 1rem}.rail .name{margin:0 0 1rem;padding-left:.85rem}.railed>main{width:100%}}\n");
+    text_add(t, "body{overflow-x:clip}\n");
+    text_add(t, "footer{max-width:var(--wide);margin:0 auto;padding:1.5rem clamp(1rem,4vw,2rem) 3rem;display:flex;flex-wrap:wrap;gap:.6rem 1.6rem;border-top:1px solid var(--line)}footer>p:first-child{margin-right:auto}\n");
+    text_add(t, ".press{font:inherit;font-weight:600;border:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:2.9rem;padding:.6rem 1.35rem;border-radius:min(.95rem,var(--r,.95rem));text-decoration:none;color:var(--on);background:var(--accent)}\n");
     text_add(t, ".press:hover{filter:brightness(1.07)}\n");
-    text_add(t, ".press:active{box-shadow:inset 0 2px 6px rgba(0,0,0,.3);transform:translateY(1px)}\n");
-    text_add(t, ".quiet{color:var(--ink);background:var(--well);box-shadow:inset 0 0 0 1px var(--line),inset 0 1px 0 var(--rim2)}\n");
+    text_add(t, ".press:active{transform:translateY(1px)}\n");
+    text_add(t, ".quiet{color:var(--ink);background:var(--well)}\n");
     text_add(t, ":focus-visible{outline:3px solid var(--ink);outline-offset:3px}\n");
     text_add(t, "form{display:grid;gap:1.1rem;margin:0;grid-template-columns:minmax(0,1fr)}\n");
     text_add(t, ".field{display:grid;gap:.4rem}\n");
     text_add(t, ".field>span{font-weight:550}\n");
-    text_add(t, ".well{font:inherit;color:inherit;width:100%;min-height:2.9rem;padding:.6rem .9rem;border:1px solid var(--welledge);border-radius:.8rem;background:var(--well);box-shadow:inset 0 2px 5px -2px var(--shade)}\n");
+    text_add(t, ".well{font:inherit;color:inherit;width:100%;min-height:2.9rem;padding:.6rem .9rem;border:1px solid var(--welledge);border-radius:min(.8rem,var(--r,.8rem));background-color:var(--well)}\n");
     text_add(t, "textarea.well{min-height:7rem;resize:vertical}\n");
     text_add(t, "select.well{appearance:none;-webkit-appearance:none;padding-right:2.4rem;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:.42rem .42rem;background-position:right 1.32rem center,right .95rem center;background-repeat:no-repeat}\n");
     text_add(t, "select.well option{color:#111;background:#fff}\n");
     text_add(t, "input[type=file].well{padding:.45rem}\n");
-    text_add(t, "input::file-selector-button{font:inherit;font-weight:600;border:0;border-radius:.55rem;padding:.4rem .8rem;margin-right:.8rem;color:var(--on);background:var(--accent);cursor:pointer}\n");
+    text_add(t, "input::file-selector-button{font:inherit;font-weight:600;border:0;border-radius:min(.55rem,var(--r,.55rem));padding:.4rem .8rem;margin-right:.8rem;color:var(--on);background:var(--accent);cursor:pointer}\n");
     text_add(t, "::placeholder{color:var(--soft);opacity:1}\n");
+    text_add(t, ".seek{display:flex;gap:.5rem}.seek .well{flex:1;min-width:0}\n");
     text_add(t, ".tick{display:flex;align-items:center;gap:.7rem;min-height:2.75rem;cursor:pointer}\n");
     text_add(t, ".tick input{flex:none;margin:0;width:1.45rem;height:1.45rem;accent-color:var(--accent)}\n");
-    text_add(t, ".tick .switch{appearance:none;-webkit-appearance:none;width:3.3rem;height:1.95rem;border-radius:1rem;border:1px solid var(--welledge);background:var(--well);position:relative;cursor:pointer;box-shadow:inset 0 2px 5px -2px var(--shade);transition:background-color .16s}\n");
-    text_add(t, ".tick .switch::after{content:'';position:absolute;top:.18rem;left:.2rem;width:1.45rem;height:1.45rem;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.18),0 2px 5px rgba(0,0,0,.35);transition:left .16s}\n");
+    text_add(t, ".tick .switch{appearance:none;-webkit-appearance:none;width:3.3rem;height:1.95rem;border-radius:1rem;border:1px solid var(--welledge);background:var(--well);position:relative;cursor:pointer;transition:background-color .16s}\n");
+    text_add(t, ".tick .switch::after{content:'';position:absolute;top:.18rem;left:.2rem;width:1.45rem;height:1.45rem;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.3),0 2px 5px rgba(0,0,0,.35);transition:left .16s}\n");
     text_add(t, ".tick .switch:checked{background:var(--accent)}\n");
     text_add(t, ".tick .switch:checked::after{left:1.5rem}\n");
     text_add(t, "input[type=range]{width:100%;height:2.4rem;margin:0;accent-color:var(--accent);cursor:pointer}\n");
     text_add(t, ".field output{float:right;font-variant-numeric:tabular-nums;font-weight:400}\n");
     text_add(t, ".number{display:grid;gap:.1rem}\n");
-    text_add(t, ".number b{font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.1;font-weight:350;letter-spacing:-.03em;font-variant-numeric:tabular-nums}\n");
+    text_add(t, ".number b{font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.1;font-weight:500;letter-spacing:-.03em;font-variant-numeric:tabular-nums}\n");
     text_add(t, ".meter{display:grid;gap:.45rem}\n");
     text_add(t, ".meter div{display:flex;justify-content:space-between;gap:1rem;font-variant-numeric:tabular-nums}\n");
-    text_add(t, ".meter i{display:block;height:.7rem;border-radius:.35rem;overflow:hidden;background:var(--well);box-shadow:inset 0 0 0 1px var(--line),inset 0 2px 4px -1px var(--shade)}\n");
-    text_add(t, ".meter i::before{content:'';display:block;height:100%;width:var(--part);border-radius:inherit;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 78%,#fff),var(--accent))}\n");
-    text_add(t, ".tag{display:inline-block;padding:.12rem .65rem;border-radius:.5rem;font-size:.92rem;font-weight:600;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}\n");
+    text_add(t, ".meter i{display:block;height:.7rem;border-radius:.35rem;overflow:hidden;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}\n");
+    text_add(t, ".meter i::before{content:'';display:block;height:100%;width:var(--part);border-radius:inherit;background:var(--accent)}\n");
+    text_add(t, ".ring{display:flex;align-items:center;gap:1.1rem}.ring svg{width:6.5rem;height:6.5rem;flex:none}.ring circle{fill:none;stroke-width:11;stroke:var(--welledge);opacity:.35}.ring circle+circle{stroke:var(--accent);opacity:1}.ring b{font-size:1.6rem;font-weight:600;font-variant-numeric:tabular-nums;display:block;line-height:1.2}\n");
+    text_add(t, ".plot{margin:0;display:grid;gap:.8rem}.plot figcaption{font-weight:600}\n");
+    text_add(t, ".bars{display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr);gap:.5rem .9rem;align-items:center}.bars i{display:flex;align-items:center;gap:.6rem;font-style:normal;font-variant-numeric:tabular-nums}.bars i::before{content:'';height:1.15rem;min-width:2px;flex:0 1 calc((100% - 5ch)*var(--of));border-radius:0 4px 4px 0;background:var(--accent)}\n");
+    text_add(t, ".curve{position:relative;height:12.5rem;margin:1.6rem 0 1.9rem 0;border-bottom:1px solid var(--welledge)}.curve svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}.curve path{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}.curve path.under{fill:var(--accent);stroke:none;opacity:.13}\n");
+    text_add(t, ".curve span{position:absolute;top:0;bottom:0;width:var(--each);left:var(--x);transform:translateX(-50%)}.curve span::before{content:'';position:absolute;left:50%;top:0;bottom:0;border-left:1px solid var(--welledge);opacity:0}.curve span::after{content:'';position:absolute;left:50%;top:var(--y);width:10px;height:10px;margin:-5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--solid);opacity:0}.curve span b{position:absolute;left:50%;top:var(--y);transform:translate(-50%,calc(-100% - .7rem));padding:.1rem .5rem;border-radius:.4rem;background:var(--ink);color:var(--solid);font-size:.92rem;font-weight:600;white-space:nowrap;opacity:0;pointer-events:none;z-index:1}.curve span em{position:absolute;left:50%;top:calc(100% + .35rem);transform:translateX(-50%);font-style:normal;font-size:.92rem;white-space:nowrap;max-width:7rem;overflow:hidden;text-overflow:ellipsis;color:var(--soft)}.curve span em.off{opacity:0}.curve span:hover::before,.curve span:hover::after,.curve span:hover b,.curve span:focus::after,.curve span:focus b,.curve span.end::after,.curve span.end b,.curve span:hover em.off{opacity:1}.curve:hover span.end:not(:hover) b{opacity:0}.curve span:first-of-type:not(.only) b,.curve span:first-of-type:not(.only) em{left:50%;transform:translate(0,0)}.curve span:first-of-type:not(.only) b{transform:translate(-.6rem,calc(-100% - .7rem))}.curve span:last-of-type:not(.only){left:auto;right:0;width:calc(var(--each)/2);transform:none}.curve span:last-of-type:not(.only)::before,.curve span:last-of-type:not(.only)::after,.curve span:last-of-type:not(.only) b,.curve span:last-of-type:not(.only) em{left:100%}.curve span:last-of-type:not(.only) b{transform:translate(calc(-100% + .6rem),calc(-100% - .7rem))}.curve span:last-of-type:not(.only) em{transform:translateX(-100%)}\n");
+    text_add(t, ".tag{display:inline-block;justify-self:start;padding:.12rem .65rem;border-radius:min(.5rem,var(--r,.5rem));font-size:.92rem;font-weight:600;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}\n");
     text_add(t, ".good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}\n");
-    text_add(t, ".notice{padding:.8rem 1.1rem;border-radius:.8rem;background:var(--well);border-left:.3rem solid currentColor;font-weight:550;max-width:none}\n");
+    text_add(t, ".notice{padding:.8rem 1.1rem;border-radius:min(.8rem,var(--r,.8rem));background:var(--well);border-left:.3rem solid currentColor;font-weight:550;max-width:none}\n");
     text_add(t, ".hold{overflow-x:auto}\n");
     text_add(t, "table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}\n");
     text_add(t, "th{text-align:left;font-weight:600;color:var(--soft)}\n");
     text_add(t, "th,td{padding:.7rem 1rem .7rem 0;border-bottom:1px solid var(--line);vertical-align:top}\n");
     text_add(t, "tr:last-child td{border-bottom:0}\n");
+    text_add(t, ".card{display:grid;grid-template-rows:auto 1fr;text-decoration:none;overflow:hidden;align-content:start}.card img{width:100%;aspect-ratio:3/2;object-fit:cover;display:block}.card div{padding:var(--pad);display:grid;gap:.4rem;align-content:start}.card:hover h2{text-decoration:underline;text-underline-offset:.2em}\n");
+    text_add(t, ".gallery{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--least)),1fr))}.gallery img{width:100%;height:100%;aspect-ratio:1;object-fit:cover}\n");
+    text_add(t, ".slides{display:flex;gap:var(--gap);overflow-x:auto;scroll-snap-type:x mandatory;padding:.5rem .5rem 1.4rem;margin:-.5rem}.slides>*{flex:0 0 min(88%,24rem);scroll-snap-align:center}\n");
+    text_add(t, "blockquote{margin:0;display:grid;gap:.8rem}blockquote p{font-size:1.45em;line-height:1.35;letter-spacing:-.01em;max-width:34em;text-wrap:pretty}blockquote footer{all:unset;color:var(--soft)}\n");
+    text_add(t, "ol.steps{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;gap:1.3rem}ol.steps li{counter-increment:s;position:relative;padding-left:3.3rem;min-height:2.3rem;display:grid;gap:.2rem}ol.steps li::before{content:counter(s);position:absolute;left:0;top:-.1rem;width:2.3rem;height:2.3rem;display:grid;place-items:center;font-weight:700;color:var(--on);background:var(--accent);border-radius:min(50%,calc(var(--r,99px)*9))}\n");
+    text_add(t, "ol.moments{list-style:none;margin:0;padding:0 0 0 1.4rem;border-left:2px solid var(--welledge);display:grid;gap:1.3rem}ol.moments li{position:relative;display:grid;gap:.15rem}ol.moments li::before{content:'';position:absolute;left:calc(-1.4rem - 7px);top:.45em;width:12px;height:12px;border-radius:min(50%,calc(var(--r,99px)*9));background:var(--accent)}\n");
+    text_add(t, ".plan .cost{display:flex;align-items:baseline;gap:.5rem}.plan .cost b{font-size:2.8rem;line-height:1;font-weight:650;letter-spacing:-.03em}.best{outline:3px solid var(--accent);outline-offset:0}\n");
+    text_add(t, ".said{display:grid;justify-items:start;gap:.25rem}.said>div{max-width:min(85%,34rem);padding:.65rem 1rem;border-radius:min(1.1rem,var(--r,1.1rem));border-bottom-left-radius:.2rem;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}.said.mine{justify-items:end}.said.mine>div{background:var(--accent);color:var(--on);box-shadow:none;border-radius:min(1.1rem,var(--r,1.1rem));border-bottom-right-radius:.2rem}\n");
+    text_add(t, ".person{display:flex;align-items:center;gap:.8rem}.person i,.person img{width:2.9rem;height:2.9rem;flex:none;border-radius:50%;object-fit:cover}.person i{display:grid;place-items:center;font-style:normal;font-weight:700;color:var(--on);background:var(--accent)}.person div{display:grid;line-height:1.35}\n");
+    text_add(t, ".stars{letter-spacing:.12em;font-size:1.2em;line-height:1;color:var(--accent);font-family:'Segoe UI Symbol','DejaVu Sans',sans-serif}\n");
+    text_add(t, ".path{display:flex;flex-wrap:wrap;gap:.5rem}.path>*+*::before{content:'/';margin-right:.5rem;color:var(--soft);display:inline-block}\n");
+    text_add(t, ".pages{display:flex;flex-wrap:wrap;gap:.35rem}.pages a,.pages b{min-width:2.75rem;min-height:2.75rem;padding:0 .6rem;display:grid;place-items:center;text-decoration:none;border-radius:min(.7rem,var(--r,.7rem))}.pages a:hover{background:var(--well)}.pages b{background:var(--accent);color:var(--on)}\n");
+    text_add(t, ".none{text-align:center;justify-items:center;padding-block:clamp(2.5rem,8vw,5rem)}.none .row{justify-content:center}\n");
+    text_add(t, ".menu{position:relative;border:0;display:inline-block}.menu>summary{list-style:none;font-weight:600}.menu>summary::-webkit-details-marker{display:none}.menu>div{position:absolute;z-index:6;min-width:13rem;display:grid;gap:0;padding:.4rem;margin-top:.4rem;background:var(--solid);border-radius:min(.9rem,var(--r,.9rem));box-shadow:0 0 0 1px var(--welledge),0 1rem 2rem -.8rem rgba(0,0,0,.5)}.bar .menu>div{left:auto;right:0}@media (max-width:40rem){.bar .menu{position:static}.bar .menu>div{left:.6rem;right:.6rem;top:100%}}.menu .to{border-radius:min(.6rem,var(--r,.6rem))}\n");
+    text_add(t, ".toast{position:fixed;width:max-content;z-index:9;left:50%;bottom:1.2rem;transform:translateX(-50%);display:flex;align-items:center;gap:1rem;max-width:calc(100% - 2rem);padding:.7rem .7rem .7rem 1.2rem;font-weight:550;background:var(--ink);color:var(--solid);border-radius:min(.9rem,var(--r,.9rem))}.toast button{font:inherit;font-weight:700;border:0;background:none;color:inherit;min-height:2.6rem;padding:0 .8rem;cursor:pointer;text-decoration:underline;text-underline-offset:.2em}\n");
     text_add(t, "details{border-bottom:1px solid var(--line)}\n");
     text_add(t, "summary{cursor:pointer;font-weight:600;padding:.8rem 0}\n");
-    text_add(t, "details>div{display:grid;gap:1rem;padding-bottom:1.1rem}\n");
-    text_add(t, ".tabs{display:flex;flex-wrap:wrap;gap:.25rem;padding:.3rem;border-radius:.95rem;background:var(--well);box-shadow:inset 0 0 0 1px var(--line);width:fit-content;max-width:100%}\n");
-    text_add(t, ".tabs button{font:inherit;font-weight:550;color:inherit;border:0;background:none;padding:.5rem 1rem;border-radius:.7rem;min-height:2.6rem;cursor:pointer}\n");
-    text_add(t, ".tabs button[aria-selected=true]{background:var(--accent);color:var(--on);box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}\n");
+    text_add(t, "details:not(.menu)>div{display:grid;gap:1rem;padding-bottom:1.1rem}\n");
+    text_add(t, ".tabs{display:flex;flex-wrap:wrap;gap:.25rem;padding:.3rem;border-radius:min(.95rem,var(--r,.95rem));background:var(--well);box-shadow:inset 0 0 0 1px var(--line);width:fit-content;max-width:100%}\n");
+    text_add(t, ".tabs button{font:inherit;font-weight:550;color:inherit;border:0;background:none;padding:.5rem 1rem;border-radius:min(.7rem,var(--r,.7rem));min-height:2.6rem;cursor:pointer}\n");
+    text_add(t, ".tabs button[aria-selected=true]{background:var(--accent);color:var(--on)}\n");
     text_add(t, ".tab{display:grid;gap:1rem}.tab[hidden]{display:none}\n");
     text_add(t, "dialog{color:inherit;border:0;max-width:min(34rem,calc(100% - 2rem));width:100%;margin:auto}\n");
     text_add(t, "dialog:not([open]){display:none}\n");
-    text_add(t, "dialog::backdrop{background:rgba(6,12,24,.38);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}\n");
+    text_add(t, "dialog::backdrop{background:rgba(6,12,24,.45);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}\n");
     text_add(t, "dialog .top{display:flex;align-items:start;justify-content:space-between;gap:1rem}\n");
-    text_add(t, "@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass{background:var(--solid)}}\n");
-    text_add(t, "@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.glass,.hammered .glass{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}.well,.quiet,.tabs{background:var(--solid);border-color:var(--ink)}}\n");
     text_add(t, "@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}\n");
-    text_add(t, "@media (forced-colors:active){.glass,.press,.tabs button{border:1px solid}}\n");
-    text_add(t, "@media print{.scene,.bar{display:none}body{background:#fff}.glass{background:#fff;box-shadow:none}}\n");
+    text_add(t, "@media (forced-colors:active){.sheet,.press,.tabs button{border:1px solid}}\n");
+    text_add(t, "@media print{.scene,.bar,.rail,.toast{display:none}body{background:#fff}.sheet{background:#fff;box-shadow:none}}\n");
     return 1;
 }
 
@@ -274,7 +591,7 @@ fn wb_css(t: i64) -> i64 {
 fn wb_script(t: i64) -> i64 {
     text_add(t, "document.addEventListener('click',e=>{const b=e.target.closest('[data-opens],[data-closes],[role=tab]');if(!b)return;");
     text_add(t, "if(b.dataset.opens){const d=document.getElementById(b.dataset.opens);if(d)d.showModal()}");
-    text_add(t, "else if('closes' in b.dataset)b.closest('dialog').close();");
+    text_add(t, "else if('closes' in b.dataset){const d=b.closest('dialog');if(d)d.close();else b.parentNode.remove()}");
     text_add(t, "else pick(b)});");
     text_add(t, "function pick(b){for(const o of b.parentNode.children){const on=o===b;o.setAttribute('aria-selected',on);o.tabIndex=on?0:-1;const s=document.getElementById(o.getAttribute('aria-controls'));if(s)s.hidden=!on}}");
     text_add(t, "document.addEventListener('keydown',e=>{const b=e.target;if(b.getAttribute('role')!=='tab')return;const l=[...b.parentNode.children],i=l.indexOf(b),n={ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:l.length-1}[e.key];if(n===undefined)return;e.preventDefault();const o=l[(n+l.length)%l.length];pick(o);o.focus()});");
@@ -354,7 +671,8 @@ fn wb_url(t: i64, url: i64) -> i64 {
 
 // where what is written now goes: the bar or the page
 fn wb_at(p: i64) -> i64 {
-    if list_get(p, WP_IN_TOP) { return list_get(p, WP_TOP); }
+    if list_get(p, WP_IN_TOP) == 1 { return list_get(p, WP_TOP); }
+    if list_get(p, WP_IN_TOP) == 2 { return list_get(p, WP_FOOT); }
     return list_get(p, WP_BODY);
 }
 
@@ -420,13 +738,32 @@ fn wb_color(x: i64) -> i64 {
     return v;
 }
 
-// how much light it gives, 0 to 100000 (WCAG's, its curve as a square: near
-// enough to choose between black and white)
-fn wb_light(v: i64) -> i64 {
-    var r: i64 = (v >> 16) & 255;
-    var g: i64 = (v >> 8) & 255;
-    var b: i64 = v & 255;
-    return (r * r * 2126 + g * g * 7152 + b * b * 722) / 6502;
+// how much light a color gives, 0 to 1 (WCAG's)
+fn wb_light(v: i64) -> f64 {
+    return 0.2126 * wb_linear((v >> 16) & 255) + 0.7152 * wb_linear((v >> 8) & 255) + 0.0722 * wb_linear(v & 255);
+}
+
+// c of 255 without the screen's curve: ((c + 0.055) / 1.055) to the 2.4
+fn wb_linear(c: i64) -> f64 {
+    var x: f64 = (c as f64) / 255.0;
+    if x <= 0.04045 { return x / 12.92; }
+    x = (x + 0.055) / 1.055;
+    // its fifth root, by Newton; 2.4 is 2 and two fifths
+    var y: f64 = 1.0;
+    var i: i64 = 0;
+    while i < 20 {
+        y = (4.0 * y + x / (y * y * y * y)) / 5.0;
+        i = i + 1;
+    }
+    return x * x * y * y;
+}
+
+// how well one is read on the other, 1 to 21
+fn wb_contrast(a: i64, b: i64) -> f64 {
+    var x: f64 = wb_light(a) + 0.05;
+    var y: f64 = wb_light(b) + 0.05;
+    if x > y { return x / y; }
+    return y / x;
 }
 
 // ----------------------------------------------------------- the page ---
@@ -439,13 +776,17 @@ fn web_page(title: i64) -> i64 {
         i = i + 1;
     }
     list_add(p, list_new());
-    while i < WP_LIVE {
+    while i <= WP_LAST {
         list_add(p, 0);
         i = i + 1;
     }
+    list_set(p, WP_COLORS, text_new());
+    list_set(p, WP_HEAD, text_new());
+    list_set(p, WP_FOOT, text_new());
     wb_set(p, WP_TITLE, title);
     wb_set(p, WP_LANG, "en");
-    wb_set(p, WP_FACE, "'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif");
+    list_set(p, WP_SCENE, -1);
+    list_set(p, WP_CORNER, -1);
     return p;
 }
 
@@ -454,6 +795,61 @@ fn web_scene(p: i64, scene: i64) -> i64 {
         fail "there is no such scene" hint "WEB_HARBOR, WEB_ORCHARD, WEB_CITY, WEB_REEF or WEB_POSTER";
     }
     return list_set(p, WP_SCENE, scene);
+}
+
+fn web_style(p: i64, style: i64) -> i64 {
+    if style < WEB_GLASS || style > WEB_BLOCKS {
+        fail "there is no such style" hint "WEB_GLASS, WEB_PAPER, WEB_BRUTAL... the first lines of std_web.kr have them all";
+    }
+    return list_set(p, WP_STYLE, style);
+}
+
+fn web_colors(p: i64, back: i64, sheet: i64, ink: i64) -> i64 {
+    var b: i64 = wb_color(back);
+    var s: i64 = wb_color(sheet);
+    var k: i64 = wb_color(ink);
+    if b < 0 || s < 0 || k < 0 {
+        fail "that is not a color" hint "three of them: \"#f4efe6\", \"#ffffff\", \"#1c1a17\"";
+    }
+    if wb_contrast(s, k) < 4.5 || wb_contrast(b, k) < 4.5 {
+        fail "letters of that color are not read on the others" hint "a darker or a lighter ink: 4.5 to 1 at the least";
+    }
+    var t: i64 = list_get(p, WP_COLORS);
+    text_clear(t);
+    text_add(t, "--s1:");
+    text_add(t, back);
+    text_add(t, ";--solid:");
+    text_add(t, sheet);
+    text_add(t, ";--ink:");
+    text_add(t, ink);
+    // an ink that is only just read is not thinned, nor what is under it
+    var plain: i64 = wb_contrast(s, k) < 7.0;
+    if plain { text_add(t, ";--soft:var(--ink);--well:var(--solid);--hi:var(--solid);--lo:var(--solid)"); }
+    else { text_add(t, ";--soft:color-mix(in srgb,var(--ink) 82%,var(--solid));--well:color-mix(in srgb,var(--ink) 7%,var(--solid));--hi:color-mix(in srgb,var(--solid) 72%,transparent);--lo:color-mix(in srgb,var(--solid) 58%,transparent)"); }
+    text_add(t, ";--welledge:color-mix(in srgb,var(--ink) 48%,var(--solid));--line:color-mix(in srgb,var(--ink) 20%,transparent);--edge:var(--ink);");
+    // what each style has of its own takes after them
+    text_add(t, "--gold:var(--ink);--tube:var(--ink);--tube2:var(--ink);--up:color-mix(in srgb,var(--solid),#fff 45%);--down:color-mix(in srgb,var(--solid),#000 24%);--k1:var(--solid);--k2:var(--solid);--k3:var(--solid);--k4:var(--solid);--k5:var(--solid);--k6:var(--solid);");
+    if wb_light(s) > wb_light(k) { text_add(t, "color-scheme:light;"); } else { text_add(t, "color-scheme:dark;"); }
+    if wb_contrast(s, 0x8A1512) >= 5.2 { text_add(t, "--good:#07502e;--warn:#5e3800;--bad:#8a1512;"); }
+    else if wb_contrast(s, 0xFFA59D) >= 5.2 { text_add(t, "--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;"); }
+    else { text_add(t, "--good:var(--ink);--warn:var(--ink);--bad:var(--ink);"); }
+    if text_len(list_get(p, WP_ACCENT)) == 0 { text_add(t, "--accent:var(--ink);--on:var(--solid);"); }
+    return 1;
+}
+
+fn web_corners(p: i64, pixels: i64) -> i64 {
+    if pixels < 0 { pixels = 0; }
+    return list_set(p, WP_CORNER, pixels);
+}
+
+fn web_wide(p: i64, pixels: i64) -> i64 { return list_set(p, WP_WIDE, pixels); }
+fn web_dense(p: i64, on: i64) -> i64 { return list_set(p, WP_DENSE, on); }
+
+fn web_font_titles(p: i64, names: i64) -> i64 {
+    if wb_css_ok(names) == 0 {
+        fail "those are not names of fonts" hint "\"Georgia, serif\"";
+    }
+    return wb_set(p, WP_HEAD, names);
 }
 
 fn web_photo(p: i64, url: i64) -> i64 { return wb_set(p, WP_PHOTO, url); }
@@ -475,6 +871,14 @@ fn web_font(p: i64, names: i64) -> i64 {
         fail "those are not names of fonts" hint "\"Georgia, serif\"";
     }
     return wb_set(p, WP_FACE, names);
+}
+
+fn web_anchor(p: i64, id: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<span style=\"position:absolute\" id=\"");
+    wb_put(t, id);
+    text_add(t, "\"></span>");
+    return 1;
 }
 
 fn web_html(p: i64, x: i64) -> i64 {
@@ -502,8 +906,13 @@ fn web_end(p: i64) -> i64 {
         fail "nothing is open" hint "one web_end for each web_panel, web_grid, web_form...";
     }
     var end: i64 = list_pop(l);
+    if text_at(end, 0) == 1 {
+        wb_plot(p, text_at(end, 1));
+        text_free(end);
+        return 1;
+    }
     text_add(wb_at(p), end);
-    if text_same(end, "</nav></header>") { list_set(p, WP_IN_TOP, 0); }
+    if text_same(end, "</nav></header>\n") || text_same(end, "</footer>\n") { list_set(p, WP_IN_TOP, 0); }
     text_free(end);
     return 1;
 }
@@ -551,35 +960,64 @@ fn wb_write(p: i64, t: i64) -> i64 {
         wb_url(t, list_get(p, WP_ICON));
         text_add(t, "\">\n");
     }
+    var style: i64 = list_get(p, WP_STYLE);
+    var photo: i64 = text_len(list_get(p, WP_PHOTO)) > 0;
+    if style == WEB_GLASS && scene < 0 { scene = WEB_HARBOR; }
     // colors: the light ones, then the dark ones where the system or the
-    // page asks for them
-    text_add(t, "<style>\n:root{");
-    wb_colors(t, 0);
-    wb_scene(t, scene, 0);
+    // page asks for them, then the page's own
+    text_add(t, "<style>\n:root{color-scheme:light;");
+    wb_style(t, style, 0);
+    if scene >= 0 { wb_scene(t, scene, 0); }
     text_add(t, "--face:");
-    text_add(t, list_get(p, WP_FACE));
-    text_add(t, ";--blur:");
-    if glass == WEB_CLEAR { text_add(t, "7px;"); } else { text_add(t, "20px;"); }
-    if accent >= 0 {
-        text_add(t, "--accent:");
-        text_add(t, list_get(p, WP_ACCENT));
-        // contrast with white 1.05 / (l + 0.05), with black (l + 0.05) / 0.05
-        if wb_light(accent) > 17900 { text_add(t, ";--on:#000;"); } else { text_add(t, ";--on:#fff;"); }
-    } else {
-        text_add(t, "--accent:#14406b;--on:#fff;");
+    if text_len(list_get(p, WP_FACE)) > 0 { text_add(t, list_get(p, WP_FACE)); } else { wb_style(t, style, 2); }
+    if text_len(list_get(p, WP_HEAD)) > 0 {
+        text_add(t, ";--head:");
+        text_add(t, list_get(p, WP_HEAD));
     }
-    text_add(t, "}\n@media (prefers-color-scheme:dark){:root:not([data-tone=light]){");
+    text_add(t, ";--blur:");
+    if glass == WEB_CLEAR { text_add(t, "7px"); } else { text_add(t, "20px"); }
+    text_add(t, ";--wide:");
+    if list_get(p, WP_WIDE) > 0 { text_add_int(t, list_get(p, WP_WIDE)); } else { text_add(t, "1120"); }
+    if list_get(p, WP_DENSE) {
+        text_add(t, "px;--gap:clamp(.7rem,1.6vw,1rem);--pad:clamp(.9rem,2vw,1.2rem)}\n");
+    } else {
+        text_add(t, "px;--gap:clamp(1.25rem,3vw,2rem);--pad:clamp(1.25rem,3vw,1.9rem)}\n");
+    }
+    text_add(t, "@media (prefers-color-scheme:dark){:root:not([data-tone=light]){color-scheme:dark;");
     var k: i64 = 0;
     while k < 2 {
-        wb_colors(t, 1);
-        wb_scene(t, scene, 1);
-        if accent < 0 { text_add(t, "--accent:#ffd08a;--on:#1b1206;"); }
-        if k == 0 { text_add(t, "}}\n:root[data-tone=dark]{"); }
+        wb_style(t, style, 1);
+        if scene >= 0 { wb_scene(t, scene, 1); }
+        if k == 0 { text_add(t, "}}\n:root[data-tone=dark]{color-scheme:dark;"); }
         k = k + 1;
     }
     text_add(t, "}\n");
-    if text_len(list_get(p, WP_PHOTO)) == 0 { text_add(t, ".c1{fill:var(--s1)}.c2{fill:var(--s2)}.c3{fill:var(--s3)}.c4{fill:var(--s4)}.c5{fill:var(--s5)}.c6{fill:var(--s6)}\n"); }
+    if scene >= 0 && photo == 0 { text_add(t, ".c1{fill:var(--s1)}.c2{fill:var(--s2)}.c3{fill:var(--s3)}.c4{fill:var(--s4)}.c5{fill:var(--s5)}.c6{fill:var(--s6)}\n"); }
     wb_css(t);
+    wb_style(t, style, 3);
+    if style != WEB_GLASS && (photo || scene >= 0) {
+        text_add(t, "body>footer{max-width:none;padding-inline:max(1.25rem,calc(50% - var(--wide)/2 + 2rem));background:var(--solid)}\n");
+    }
+    if (style == WEB_PAPER || style == WEB_SWISS) && (photo || scene >= 0 || text_len(list_get(p, WP_COLORS)) > 0) {
+        // their sheets are no boxes, until something else is seen around them
+        text_add(t, ".panel,.card div{padding:var(--pad)}.bar{padding-inline:var(--pad)}\n");
+    }
+    if accent >= 0 || text_len(list_get(p, WP_COLORS)) > 0 || list_get(p, WP_CORNER) >= 0 {
+        // the attribute, so that they win over both tones
+        text_add(t, ":root:is(html,[lang]){");
+        text_add(t, list_get(p, WP_COLORS));
+        if accent >= 0 {
+            text_add(t, "--accent:");
+            text_add(t, list_get(p, WP_ACCENT));
+            if wb_contrast(accent, 0xFFFFFF) >= 4.5 { text_add(t, ";--on:#fff;"); } else { text_add(t, ";--on:#000;"); }
+        }
+        if list_get(p, WP_CORNER) >= 0 {
+            text_add(t, "--r:");
+            text_add_int(t, list_get(p, WP_CORNER));
+            text_add(t, "px;");
+        }
+        text_add(t, "}\n");
+    }
     text_add(t, list_get(p, WP_CSS));
     text_add(t, "</style>\n</head>\n");
     text_add(t, "<body");
@@ -590,24 +1028,30 @@ fn wb_write(p: i64, t: i64) -> i64 {
         wb_url(t, live);
         text_add(t, "\"");
     }
-    text_add(t, ">\n<div class=\"scene\" aria-hidden=\"true\">");
-    if text_len(list_get(p, WP_PHOTO)) > 0 {
-        text_add(t, "<img alt=\"\" src=\"");
-        wb_url(t, list_get(p, WP_PHOTO));
-        text_add(t, "\">");
-    } else {
-        text_add(t, "<svg width=\"100%\" height=\"100%\" viewBox=\"0 0 1600 1000\" preserveAspectRatio=\"xMidYMid slice\"><rect class='c1' width='1600' height='1000'/>");
-        wb_scene(t, scene, 2);
-        text_add(t, "</svg>");
+    if list_get(p, WP_RAIL) { text_add(t, " class=\"railed\""); }
+    text_add(t, ">\n");
+    if photo || scene >= 0 {
+        text_add(t, "<div class=\"scene\" aria-hidden=\"true\">");
+        if photo {
+            text_add(t, "<img alt=\"\" src=\"");
+            wb_url(t, list_get(p, WP_PHOTO));
+            text_add(t, "\">");
+        } else {
+            text_add(t, "<svg width=\"100%\" height=\"100%\" viewBox=\"0 0 1600 1000\" preserveAspectRatio=\"xMidYMid slice\"><rect class='c1' width='1600' height='1000'/>");
+            wb_scene(t, scene, 2);
+            text_add(t, "</svg>");
+        }
+        text_add(t, "</div>\n");
     }
-    if glass == WEB_HAMMERED {
-        text_add(t, "<svg width=\"0\" height=\"0\" style=\"position:absolute\"><filter id=\"hammer\" x=\"0\" y=\"0\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\".011\" numOctaves=\"1\" seed=\"4\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"110\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter></svg>");
+    if glass == WEB_HAMMERED && style == WEB_GLASS {
+        text_add(t, "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><filter id=\"hammer\" x=\"0\" y=\"0\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\".011\" numOctaves=\"1\" seed=\"4\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"110\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter></svg>\n");
     }
-    text_add(t, "</div>\n");
     text_add(t, list_get(p, WP_TOP));
     text_add(t, "<main>\n");
     text_add(t, body);
-    text_add(t, "</main>\n<script>");
+    text_add(t, "</main>\n");
+    text_add(t, list_get(p, WP_FOOT));
+    text_add(t, "<script>");
     wb_script(t);
     text_add(t, "\n");
     text_add(t, list_get(p, WP_SCRIPT));
@@ -619,6 +1063,13 @@ fn wb_write(p: i64, t: i64) -> i64 {
         k = k + 1;
     }
     list_free_texts(list_get(p, WP_ENDS));
+    text_free(list_get(p, WP_COLORS));
+    text_free(list_get(p, WP_HEAD));
+    text_free(list_get(p, WP_FOOT));
+    if list_get(p, WP_NAMES) != 0 {
+        list_free_texts(list_get(p, WP_NAMES));
+        list_free(list_get(p, WP_VALUES));
+    }
     if live != 0 { text_free(live); }
     list_free(p);
     return 1;
@@ -629,12 +1080,101 @@ fn wb_write(p: i64, t: i64) -> i64 {
 fn web_bar(p: i64, name: i64, url: i64) -> i64 {
     list_set(p, WP_IN_TOP, 1);
     var t: i64 = wb_at(p);
-    text_add(t, "<header class=\"glass bar\"><a class=\"name\" href=\"");
+    text_add(t, "<header class=\"sheet bar\"><a class=\"name\" href=\"");
     wb_url(t, url);
     text_add(t, "\">");
     wb_put(t, name);
     text_add(t, "</a><nav style=\"display:contents\">");
-    return wb_open(p, "</nav></header>");
+    return wb_open(p, "</nav></header>\n");
+}
+
+fn web_rail(p: i64, name: i64, url: i64) -> i64 {
+    list_set(p, WP_IN_TOP, 1);
+    list_set(p, WP_RAIL, 1);
+    var t: i64 = wb_at(p);
+    text_add(t, "<header class=\"sheet rail\"><a class=\"name\" href=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    wb_put(t, name);
+    text_add(t, "</a><nav style=\"display:contents\">");
+    return wb_open(p, "</nav></header>\n");
+}
+
+fn web_foot(p: i64, x: i64) -> i64 {
+    list_set(p, WP_IN_TOP, 2);
+    wb_words(p, "<footer><p>", x, "</p>");
+    return wb_open(p, "</footer>\n");
+}
+
+fn web_cover(p: i64, title: i64, x: i64) -> i64 {
+    text_add(wb_at(p), "<section class=\"sheet panel cover\">");
+    web_title(p, title);
+    if text_len(x) > 0 { web_text(p, x); }
+    return wb_open(p, "</section>\n");
+}
+
+fn web_split(p: i64, turned: i64) -> i64 {
+    if turned { text_add(wb_at(p), "<div class=\"split turned\">"); } else { text_add(wb_at(p), "<div class=\"split\">"); }
+    return wb_open(p, "</div>\n");
+}
+
+fn web_slides(p: i64) -> i64 {
+    text_add(wb_at(p), "<div class=\"slides\" tabindex=\"0\">");
+    return wb_open(p, "</div>\n");
+}
+
+fn web_gallery(p: i64, least: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<div class=\"gallery\" style=\"--least:");
+    text_add_int(t, least);
+    text_add(t, "px\">");
+    return wb_open(p, "</div>\n");
+}
+
+fn web_menu(p: i64, x: i64) -> i64 {
+    wb_words(p, "<details class=\"menu\"><summary class=\"to\">", x, "</summary><div>");
+    return wb_open(p, "</div></details>");
+}
+
+fn web_plan(p: i64, name: i64, price: i64, each: i64, best: i64) -> i64 {
+    if best { text_add(wb_at(p), "<section class=\"sheet panel plan best\">"); } else { text_add(wb_at(p), "<section class=\"sheet panel plan\">"); }
+    web_heading(p, name);
+    wb_words(p, "<div class=\"cost\"><b>", price, "</b>");
+    wb_words(p, "<span class=\"soft\">", each, "</span></div>");
+    return wb_open(p, "</section>\n");
+}
+
+fn web_empty(p: i64, title: i64, x: i64) -> i64 {
+    text_add(wb_at(p), "<section class=\"sheet panel none\">");
+    web_heading(p, title);
+    web_text(p, x);
+    return wb_open(p, "</section>\n");
+}
+
+fn web_steps(p: i64) -> i64 {
+    text_add(wb_at(p), "<ol class=\"steps\">");
+    return wb_open(p, "</ol>\n");
+}
+
+fn web_step(p: i64, title: i64, x: i64) -> i64 {
+    wb_words(p, "<li><b>", title, "</b>");
+    return wb_words(p, "<span>", x, "</span></li>");
+}
+
+fn web_moments(p: i64) -> i64 {
+    text_add(wb_at(p), "<ol class=\"moments\">");
+    return wb_open(p, "</ol>\n");
+}
+
+fn web_moment(p: i64, when: i64, title: i64, x: i64) -> i64 {
+    wb_words(p, "<li><span class=\"soft\">", when, "</span>");
+    wb_words(p, "<b>", title, "</b>");
+    return wb_words(p, "<span>", x, "</span></li>");
+}
+
+fn web_path(p: i64) -> i64 {
+    text_add(wb_at(p), "<nav class=\"path\" aria-label=\"Path\">");
+    return wb_open(p, "</nav>\n");
 }
 
 fn web_bar_link(p: i64, x: i64, url: i64, here: i64) -> i64 {
@@ -650,7 +1190,7 @@ fn web_bar_link(p: i64, x: i64, url: i64, here: i64) -> i64 {
 }
 
 fn web_panel(p: i64, title: i64) -> i64 {
-    text_add(wb_at(p), "<section class=\"glass panel\">");
+    text_add(wb_at(p), "<section class=\"sheet panel\">");
     if text_len(title) > 0 { web_heading(p, title); }
     return wb_open(p, "</section>\n");
 }
@@ -716,7 +1256,7 @@ fn web_tab(p: i64) -> i64 {
 
 fn web_dialog(p: i64, id: i64, title: i64) -> i64 {
     var t: i64 = wb_at(p);
-    text_add(t, "<dialog class=\"glass panel\" id=\"");
+    text_add(t, "<dialog class=\"sheet panel\" id=\"");
     wb_put(t, id);
     text_add(t, "\" aria-label=\"");
     wb_put(t, title);
@@ -782,6 +1322,149 @@ fn web_image(p: i64, url: i64, says: i64) -> i64 {
     return 1;
 }
 
+fn web_card(p: i64, image: i64, title: i64, x: i64, url: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<a class=\"sheet card\" href=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    if text_len(image) > 0 {
+        text_add(t, "<img loading=\"lazy\" alt=\"\" src=\"");
+        wb_url(t, image);
+        text_add(t, "\">");
+    }
+    wb_words(p, "<div><h2>", title, "</h2>");
+    return wb_words(p, "<p>", x, "</p></div></a>\n");
+}
+
+fn web_quote(p: i64, x: i64, who: i64) -> i64 {
+    wb_words(p, "<blockquote><p>", x, "</p>");
+    if text_len(who) > 0 { wb_words(p, "<footer>", who, "</footer>"); }
+    return web_html(p, "</blockquote>");
+}
+
+fn web_keys(p: i64, x: i64) -> i64 { return wb_words(p, "<kbd>", x, "</kbd>"); }
+
+fn wb_media(p: i64, open: i64, url: i64, says: i64, close: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, open);
+    text_add(t, " controls preload=\"metadata\" src=\"");
+    wb_url(t, url);
+    text_add(t, "\" aria-label=\"");
+    wb_put(t, says);
+    text_add(t, "\">");
+    text_add(t, close);
+    return 1;
+}
+
+fn web_video(p: i64, url: i64, says: i64) -> i64 { return wb_media(p, "<video", url, says, "</video>"); }
+fn web_audio(p: i64, url: i64, says: i64) -> i64 { return wb_media(p, "<audio", url, says, "</audio>"); }
+
+fn web_person(p: i64, name: i64, note: i64, image: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<div class=\"person\">");
+    if text_len(image) > 0 {
+        text_add(t, "<img alt=\"\" src=\"");
+        wb_url(t, image);
+        text_add(t, "\">");
+    } else {
+        // the first letters of the first two words
+        text_add(t, "<i aria-hidden=\"true\">");
+        var i: i64 = 0;
+        var many: i64 = 0;
+        var before: i64 = 32;
+        while i < text_len(name) && many < 2 {
+            var c: i64 = text_at(name, i);
+            var n: i64 = 1;
+            if c >= 240 { n = 4; } else if c >= 224 { n = 3; } else if c >= 192 { n = 2; }
+            if before == 32 && c != 32 {
+                var letter: text = text_part(name, i, wb_least(n, text_len(name) - i));
+                wb_put(t, letter);
+                many = many + 1;
+            }
+            before = c;
+            i = i + n;
+        }
+        text_add(t, "</i>");
+    }
+    wb_words(p, "<div><b>", name, "</b>");
+    if text_len(note) > 0 { wb_words(p, "<span class=\"soft\">", note, "</span>"); }
+    text_add(t, "</div></div>");
+    return 1;
+}
+
+fn wb_least(a: i64, b: i64) -> i64 {
+    if a < b { return a; }
+    return b;
+}
+
+fn web_said(p: i64, who: i64, x: i64, mine: i64) -> i64 {
+    if mine { text_add(wb_at(p), "<div class=\"said mine\">"); } else { text_add(wb_at(p), "<div class=\"said\">"); }
+    if text_len(who) > 0 { wb_words(p, "<span class=\"soft\">", who, "</span>"); }
+    return wb_words(p, "<div>", x, "</div></div>");
+}
+
+fn web_stars(p: i64, many: i64, most: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var i: i64 = 0;
+    text_add(t, "<span class=\"stars\" role=\"img\" aria-label=\"");
+    text_add_int(t, many);
+    text_add(t, "/");
+    text_add_int(t, most);
+    text_add(t, "\">");
+    while i < most && i < 20 {
+        if i < many { text_add(t, "&#9733;"); } else { text_add(t, "&#9734;"); }
+        i = i + 1;
+    }
+    text_add(t, "</span>");
+    return 1;
+}
+
+// one number of the pages: a link, or b when it is the one open
+fn wb_page_link(t: i64, url: i64, n: i64, now: i64) -> i64 {
+    if n == now {
+        text_add(t, "<b aria-current=\"page\">");
+        text_add_int(t, n);
+        text_add(t, "</b>");
+        return 1;
+    }
+    text_add(t, "<a href=\"");
+    if wb_leads(url) {
+        wb_put(t, url);
+        text_add_int(t, n);
+    } else {
+        text_add(t, "#");
+    }
+    text_add(t, "\">");
+    text_add_int(t, n);
+    text_add(t, "</a>");
+    return 1;
+}
+
+fn web_pages(p: i64, url: i64, now: i64, last: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var i: i64 = 1;
+    var gap: i64 = 0;
+    text_add(t, "<nav class=\"pages\" aria-label=\"Pages\">");
+    // the first, the last and those beside the one that is open
+    while i <= last {
+        if i == 1 || i == last || (i >= now - 1 && i <= now + 1) {
+            wb_page_link(t, url, i, now);
+            gap = 0;
+        } else {
+            if gap == 0 { text_add(t, "<span style=\"align-self:center\">&#8230;</span>"); }
+            gap = 1;
+            if i > now + 1 { i = last - 1; }
+        }
+        i = i + 1;
+    }
+    text_add(t, "</nav>");
+    return last;
+}
+
+fn web_toast(p: i64, x: i64) -> i64 {
+    return wb_words(p, "<div class=\"toast\" role=\"status\"><span>", x, "</span><button type=\"button\" data-closes>Close</button></div>");
+}
+
 // ---------------------------------------------------------- to look at ---
 
 fn wb_mood(mood: i64) -> i64 {
@@ -818,6 +1501,151 @@ fn web_meter(p: i64, label: i64, value: i64, total: i64) -> i64 {
     text_add_int(t, part % 10);
     text_add(t, "%\"></i></div>");
     return part;
+}
+
+fn web_ring(p: i64, label: i64, value: i64, total: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var part: i64 = 0;
+    if total > 0 { part = (value * 100 + total / 2) / total; }
+    if part < 0 { part = 0; }
+    if part > 100 { part = 100; }
+    text_add(t, "<div class=\"ring\"><svg viewBox=\"0 0 100 100\" aria-hidden=\"true\"><circle cx=\"50\" cy=\"50\" r=\"44\"/>");
+    if part > 0 {
+        text_add(t, "<circle cx=\"50\" cy=\"50\" r=\"44\" pathLength=\"100\" transform=\"rotate(-90 50 50)\" stroke-dasharray=\"");
+        text_add_int(t, part);
+        text_add(t, " 100\"/>");
+    }
+    text_add(t, "</svg><div><b>");
+    text_add_int(t, part);
+    return wb_words(p, "%</b><span>", label, "</span></div></div>");
+}
+
+// bars and lines: their points are kept until web_end, which knows the most
+fn wb_points(p: i64, says: i64, kind: i64) -> i64 {
+    var end: i64 = text_new();
+    if list_get(p, WP_NAMES) == 0 {
+        list_set(p, WP_NAMES, list_new());
+        list_set(p, WP_VALUES, list_new());
+    }
+    wb_words(p, "<figure class=\"plot\"><figcaption>", says, "</figcaption>");
+    text_add_char(end, 1);
+    text_add_char(end, kind);
+    list_add(list_get(p, WP_ENDS), end);
+    return 1;
+}
+
+fn web_bars(p: i64, says: i64) -> i64 { return wb_points(p, says, 66); }
+fn web_curve(p: i64, says: i64) -> i64 { return wb_points(p, says, 67); }
+
+fn web_point(p: i64, name: i64, value: i64) -> i64 {
+    if list_get(p, WP_NAMES) == 0 {
+        fail "there is nothing to put that point in" hint "web_bars(p, \"Sales\") or web_curve(p, \"Sales\") first";
+    }
+    var copy: i64 = text(name);
+    list_add(list_get(p, WP_NAMES), copy);
+    list_add(list_get(p, WP_VALUES), value);
+    return 1;
+}
+
+// n thousandths as CSS writes them: 0.375
+fn wb_thousandths(t: i64, n: i64) -> i64 {
+    if n < 0 {
+        text_add(t, "-");
+        n = 0 - n;
+    }
+    text_add_int(t, n / 1000);
+    text_add(t, ".");
+    text_add_int(t, n / 100 % 10);
+    text_add_int(t, n / 10 % 10);
+    text_add_int(t, n % 10);
+    return 1;
+}
+
+fn wb_plot(p: i64, kind: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var names: i64 = list_get(p, WP_NAMES);
+    var values: i64 = list_get(p, WP_VALUES);
+    var n: i64 = list_len(names);
+    var i: i64 = 0;
+    var most: i64 = 0;
+    var least: i64 = 0;
+    while i < n {
+        if list_get(values, i) > most { most = list_get(values, i); }
+        if list_get(values, i) < least { least = list_get(values, i); }
+        i = i + 1;
+    }
+    var range: i64 = most - least;
+    if range == 0 { range = 1; }
+    i = 0;
+    if kind == 66 {
+        text_add(t, "<div class=\"bars\">");
+        while i < n {
+            var v: i64 = list_get(values, i);
+            wb_words(p, "<span>", list_get(names, i), "</span><i style=\"--of:");
+            if v > 0 { wb_thousandths(t, v * 1000 / range); } else { text_add(t, "0"); }
+            text_add(t, "\">");
+            text_add_int(t, v);
+            text_add(t, "</i>");
+            i = i + 1;
+        }
+        text_add(t, "</div></figure>\n");
+    } else {
+        // the line on 1000 x 1000, stretched; the letters are not in it
+        var line: i64 = text_new();
+        var each: i64 = 1000;
+        if n > 1 { each = 100000 / (n - 1); }
+        while i < n {
+            if i == 0 { text_add(line, "M"); } else { text_add(line, "L"); }
+            text_add_int(line, wb_across(i, n) / 100);
+            text_add(line, " ");
+            text_add_int(line, (most - list_get(values, i)) * 1000 / range);
+            i = i + 1;
+        }
+        if n == 1 {                      // as high from side to side
+            text_free(line);
+            line = text_new();
+            text_add(line, "M0 ");
+            text_add_int(line, (most - list_get(values, 0)) * 1000 / range);
+            text_add(line, "H1000");
+        }
+        text_add(t, "<div class=\"curve\"><svg viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path class=\"under\" d=\"");
+        text_add(t, line);
+        text_add(t, "V1000H0Z\"/><path d=\"");
+        text_add(t, line);
+        text_add(t, "\"/></svg>");
+        text_free(line);
+        // as many names below as there is room for
+        var step: i64 = (n + 6) / 7;
+        i = 0;
+        while i < n {
+            text_add(t, "<span tabindex=\"0\"");
+            if n == 1 { text_add(t, " class=\"end only\""); } else if i == n - 1 { text_add(t, " class=\"end\""); }
+            text_add(t, " style=\"--x:");
+            wb_thousandths(t, wb_across(i, n));
+            text_add(t, "%;--each:");
+            wb_thousandths(t, each);
+            text_add(t, "%;--y:");
+            wb_thousandths(t, (most - list_get(values, i)) * 100000 / range);
+            text_add(t, "%\"><b>");
+            text_add_int(t, list_get(values, i));
+            text_add(t, "</b><em");
+            if (n - 1 - i) % step != 0 { text_add(t, " class=\"off\""); }
+            wb_words(p, ">", list_get(names, i), "</em></span>");
+            i = i + 1;
+        }
+        text_add(t, "</div></figure>\n");
+    }
+    while list_len(names) > 0 {
+        text_free(list_pop(names));
+        list_pop(values);
+    }
+    return n;
+}
+
+// where point i of n is from side to side, in thousandths of a hundredth
+fn wb_across(i: i64, n: i64) -> i64 {
+    if n < 2 { return 50000; }
+    return i * 100000 / (n - 1);
 }
 
 fn web_tag(p: i64, x: i64, mood: i64) -> i64 {
@@ -956,6 +1784,17 @@ fn web_file(p: i64, name: i64, label: i64, kinds: i64) -> i64 {
     if text_len(kinds) > 0 { wb_attr(t, "accept", kinds); }
     text_add(t, "></label>");
     return 1;
+}
+
+fn web_search(p: i64, url: i64, name: i64, says: i64, button: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<form class=\"seek\" role=\"search\" action=\"");
+    wb_url(t, url);
+    text_add(t, "\"><input class=\"well\" type=\"search\"");
+    wb_attr(t, "name", name);
+    wb_attr(t, "aria-label", says);
+    wb_attr(t, "placeholder", says);
+    return wb_words(p, "><button class=\"press\">", button, "</button></form>");
 }
 
 fn web_hidden(p: i64, name: i64, value: i64) -> i64 {
