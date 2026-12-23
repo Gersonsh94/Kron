@@ -24,6 +24,13 @@ with no Java or Kotlin: the project here only packs the library into an APK.
    `app\build\outputs\apk\debug\app-debug.apk`, installed with
    `adb install -r app\build\outputs\apk\debug\app-debug.apk`.
 
+## The network
+
+`std_http` and `std_websocket` work as on a computer; the manifest here asks
+for `android.permission.INTERNET`, which they need. https and wss go through
+Java's own TLS, which checks the certificate. Requests wait for their answer:
+make them in a thread, so that the picture does not stop.
+
 ## How it fits together
 
 * `AndroidManifest.xml` names `android.app.NativeActivity` and the library,

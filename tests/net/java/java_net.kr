@@ -1,0 +1,37 @@
+kron_program
+kron_domain java_net;
+kron_imports
+acquire_domain "std_http.kr";
+acquire_domain "std_websocket.kr";
+kron_definitions
+
+// The library of KronNet.java, which says how it is built and run.
+
+fn ask(url: i64) -> i64 {
+    if text_starts(url, "ws") {
+        var w: i64 = ws_open(url);
+        if failed() { print_fail(); return 0; }
+        ws_send(w, "hello from Kron");
+        ws_wait(w, 5000);
+        say(ws_data(w));
+        return ws_close(w);
+    }
+    var r: i64 = http_get(url);
+    if failed() { print_fail(); return 0; }
+    var status: i64 = http_status(r);
+    say(text_from_int(text_len(http_body(r))) + " bytes");
+    http_free(r);
+    return status;
+}
+
+fn export Java_KronNet_run(env: i64, cls: i64, url: i64) -> i32 {
+    var r: i64 = 0;
+    raw {
+        var chars: i64 = jn(env, 169, url, 0, 0);          // GetStringUTFChars
+        var u: i64 = text(chars);
+        jn(env, 170, url, chars, 0);
+        r = ask(u);
+        text_free(u);
+    }
+    return r;
+}

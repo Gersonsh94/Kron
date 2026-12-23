@@ -41,8 +41,8 @@ others hello
 403
 fail: not a WebSocket address
 hint: wss://host/path or ws://host:port/path, with no spaces in the host and no user:password@
-  at ws_open_with (std_websocket.kr:190)
-  called from ws_open (std_websocket.kr:177)
+  at ws_open_with (std_websocket.kr:191)
+  called from ws_open (std_websocket.kr:178)
   called from main (test_websocket.kr:158)
 8
 1009
@@ -51,6 +51,6 @@ hint: wss://host/path or ws://host:port/path, with no spaces in the host and no 
 8
 fail: no such WebSocket
 hint: one that ws_open gave, before its ws_close
-  at ws_wait (std_websocket.kr:412)
+  at ws_wait (std_websocket.kr:425)
   called from main (test_websocket.kr:177)
 done

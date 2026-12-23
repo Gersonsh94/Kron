@@ -4,7 +4,7 @@ kron_imports
 acquire_domain "std_ws.kr";
 acquire_domain "std_http.kr";
 acquire_domain "std_dns.kr";
-acquire_domain "std_ws_schannel.kr";
+acquire_domain "std_schannel.kr";
 kron_definitions
 
 // =========================================================================
@@ -47,8 +47,9 @@ kron_definitions
 // wss:// is encrypted by the system, which checks the certificate as
 // std_http does: libcurl on Linux and macOS, Schannel on Windows. On a web
 // page the browser's own WebSocket is used; the page has to be served as
-// kron_serve does (cross-origin isolated), so that the program can wait.
-// Not on phones yet.
+// kron_serve does (cross-origin isolated), so that the program can wait. On
+// phones TLS is the system's (std_phone_net.kr); an Android app needs the
+// INTERNET permission.
 // =========================================================================
 
 extern "/usr/lib/libcurl.4.dylib", "libcurl.so.4", "libcurl-gnutls.so.4" {
@@ -252,12 +253,19 @@ fn wx_connect(url: i64, end: i64, secure: i64, name: i64, host: i64, port: i64, 
     var c: i64 = 0;
     var s: i64 = 0;
     e[0] = 0;
-    if secure && target_os() == 2 {
+    var carried: i64 = 0;
+    if secure && target_os() == 2 && java_vm == 0 {
         var base: i64 = text_part(url, 0, end);
         raw { c = wx_curl_open(base, &sock[0], &e[0]); }
         text_free(base);
-        if c == 0 { return -10 - e[0]; }
-        s = sock[0];
+        if c == 0 && e[0] == HE_LIB && pn_can() {
+            carried = 1;                     // an iPhone has no libcurl
+        } else {
+            if c == 0 { return -10 - e[0]; }
+            s = sock[0];
+        }
+    } else if secure && java_vm != 0 {
+        carried = 1;
     } else {
         s = net_connect_to(host, port);
         if failed() {
@@ -281,6 +289,11 @@ fn wx_connect(url: i64, end: i64, secure: i64, name: i64, host: i64, port: i64, 
                 return -10 - HE_BROKEN;
             }
         }
+    }
+    if carried {
+        // a plain socket to who has the connection
+        raw { s = pn_connect(host, port, until - time_ms(), &e[0]); }
+        if s < 0 { return -10 - e[0]; }
     }
     var p: i64 = ws_new();
     if p == 0 {

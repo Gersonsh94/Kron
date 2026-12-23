@@ -788,7 +788,8 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_net.kr` | TCP: `net_listen` `net_accept` `net_connect` `net_send` `net_recv` `net_close`; UDP: `net_udp_open` `net_udp_open_shared` (a port other sockets use too) `net_udp_send` `net_udp_recv` `net_udp_try_recv` (never waits: -1 when nothing is there) `net_udp_broadcast`; `net_wait`, `net_nonblocking`; on Windows and Linux |
 | `std_http.kr` | HTTP and HTTPS requests: `http_get` `http_post` `http_request` `http_download` `http_status` `http_ok` `http_body` `http_header` `http_headers` `http_url` `http_free` `http_encode` `http_set_timeout` `http_set_max_body`; below |
 | `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_redirect` `server_file` `server_stop`; below |
-| `std_tls.kr` | `server_tls(cert, key)`: https for that server, on Linux |
+| `std_tls.kr` | `server_tls(cert, key)`: https and HTTP/2 for that server |
+| `std_http2.kr` | `server_http2()`: HTTP/2 without TLS too, for a proxy; `server_tls` brings it |
 | `std_websocket.kr` | WebSocket, as a client: `ws_open` `ws_open_with` `ws_wait` `ws_data` `ws_send` `ws_send_bytes` `ws_close` `ws_code`; below |
 | `std_server_ws.kr` | WebSockets on a server: `ws_accept` `ws_join` `ws_leave` `ws_send_room` `ws_send_room_but` `ws_send_all` `ws_count` `ws_allow_origin`; below |
 | `std_deflate.kr` | `deflate(x)` `inflate(x, max)`: raw DEFLATE |
@@ -834,7 +835,8 @@ The system encrypts and checks certificates: WinHTTP on Windows, libcurl on
 macOS and Linux (there `libcurl.so.4` has to be installed). A bad certificate
 is always refused. Each call waits, so a program with a window asks from a
 thread. On a web page the browser asks, so another site has to allow the page
-(CORS). Not on phones yet.
+(CORS). On a phone TLS is the system's: an Android app needs the INTERNET
+permission in its manifest (the template has it).
 
 ### A web server
 
@@ -868,10 +870,13 @@ a 404, and a failure is a 500 with the failure printed on the server's side.
 start with a dot), parts of a file (a song's position) and "not changed".
 
 `server_run` listens on every interface, `server_run_local` for this computer
-only. On Linux `server_tls("fullchain.pem", "privkey.pem")` (std_tls) makes it
-https; elsewhere, or to have certificates renewed by themselves, put Caddy or
-nginx in front of `server_run_local`. A server without std_tls is one file on
-Linux, with no library needed.
+only. `server_tls("fullchain.pem", "privkey.pem")` (std_tls), before it, makes
+it https, and HTTP/2 for the browsers, which ask for it: the app does not
+change. The encryption is the system's: OpenSSL on Linux and macOS (`brew
+install openssl@3`), Schannel on Windows, which keeps the key in the user's
+key store. To have certificates renewed by themselves, put Caddy or nginx in
+front of `server_run_local`. A server without std_tls is one file on Linux,
+with no library needed.
 
 ### WebSockets
 
@@ -935,11 +940,12 @@ cookie or a field of the address; pages of other addresses are refused unless
 
 Pings, pieces and compression (permessage-deflate) are the library's. A peer
 that went away without a word is noticed within a minute (`ws_set_ping`).
-`wss://` works from Windows, Linux and macOS, with the certificate checked;
-on a server it is `server_tls`'s, on Linux, or the proxy's. On a web page
+`wss://` works from Windows, Linux, macOS and phones, with the certificate
+checked; on a server it is `server_tls`'s, or the proxy's. On a web page
 `std_websocket` is the browser's own, and the page has to be served as
 `kron_serve` does. These are WebSockets over HTTP/1.1, which every browser and
-server speaks; not those inside an HTTP/2 or HTTP/3 connection.
+server speaks, next to the HTTP/2 of the same server; not those inside an
+HTTP/2 or HTTP/3 connection.
 
 ---
 

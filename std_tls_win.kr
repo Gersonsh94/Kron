@@ -1,0 +1,388 @@
+kron_program
+kron_domain std_tls_win;
+kron_imports
+acquire_domain "std_schannel.kr";
+acquire_domain "std_file.kr";
+acquire_domain "std_http_text.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- a server's certificate on Windows, for std_tls.
+//
+//   tw_open(cert, key)     reads the two PEM files; returns the address of
+//                          Schannel's credentials (sc_accept), 0 when not,
+//                          with why in tw_why: 1 the certificate, 2 the key,
+//                          3 they are not a pair, 4 Schannel
+//
+// Schannel takes a key only from one of the system's key stores: the key is
+// put in this user's own, under a name made from it (kron-tls-...), where
+// it stays; the same key takes the same place the next time. The
+// certificates that sign it go to this user's list of intermediate ones,
+// from which Schannel sends them. Programs do not call this module.
+// =========================================================================
+
+extern "crypt32.dll" {
+    fn CertCreateCertificateContext(enc: u32, p: i64, n: u32) -> i64;
+    fn CertSetCertificateContextProperty(cert: i64, id: u32, flags: u32, data: i64) -> i32;
+    fn CertOpenSystemStoreW(prov: i64, name: i64) -> i64;
+    fn CertAddCertificateContextToStore(store: i64, cert: i64, how: u32, out: i64) -> i32;
+    fn CertCloseStore(store: i64, flags: u32) -> i32;
+    fn CryptDecodeObjectEx(enc: u32, kind: i64, p: i64, n: u32, flags: u32, para: i64, out: i64, size: i64) -> i32;
+}
+extern "ncrypt.dll" {
+    fn NCryptOpenStorageProvider(out: i64, name: i64, flags: u32) -> u32;
+    fn NCryptImportKey(prov: i64, with: i64, kind: i64, params: i64, out: i64, p: i64, n: u32, flags: u32) -> u32;
+    fn NCryptFreeObject(h: i64) -> u32;
+}
+extern "advapi32.dll" {
+    fn CryptAcquireContextW(out: i64, name: i64, provider: i64, kind: u32, flags: u32) -> i32;
+    fn CryptImportKey(prov: i64, p: i64, n: u32, with: i64, flags: u32, out: i64) -> i32;
+    fn CryptDestroyKey(key: i64) -> i32;
+    fn CryptReleaseContext(prov: i64, flags: u32) -> i32;
+}
+
+shared var tw_cred: [i64; 2];
+shared var tw_why: i64;
+
+fn tw_letter(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c - 65; }
+    if c >= 97 && c <= 122 { return c - 71; }
+    if c >= 48 && c <= 57 { return c + 4; }
+    if c == 43 { return 62; }
+    if c == 47 { return 63; }
+    return -1;
+}
+
+// the bytes of block number k named so in a PEM text, a new text; empty when
+// there is none
+fn tw_pem(all: i64, name: i64, k: i64) -> i64 {
+    var out: i64 = text_new();
+    var begin: text = text("-----BEGIN ");
+    text_add(begin, name);
+    text_add(begin, "-----");
+    var at: i64 = text_find(all, begin);
+    var i: i64 = 0;
+    while i < k && at >= 0 {
+        at = text_find_after(all, begin, at + 1);
+        i = i + 1;
+    }
+    if at < 0 { return out; }
+    at = at + text_len(begin);
+    var n: i64 = text_len(all);
+    var acc: i64 = 0;
+    var bits: i64 = 0;
+    while at < n && text_at(all, at) != 45 {
+        var v: i64 = tw_letter(text_at(all, at));
+        if v >= 0 {
+            acc = ((acc << 6) | v) & 0xFFFFFF;
+            bits = bits + 6;
+            if bits >= 8 {
+                bits = bits - 8;
+                ht_byte(out, (acc >> bits) & 255);
+            }
+        }
+        at = at + 1;
+    }
+    return out;
+}
+
+// the DER element at i of d: where its content starts, and how long it is;
+// 0, -1 when it does not fit
+fn tw_der(d: i64, i: i64) -> (i64, i64) {
+    var n: i64 = text_len(d);
+    if i < 0 || i + 2 > n { return 0, -1; }
+    var l: i64 = text_at(d, i + 1);
+    var at: i64 = i + 2;
+    if l >= 128 {
+        var k: i64 = l - 128;
+        if k < 1 || k > 4 || at + k > n { return 0, -1; }
+        l = 0;
+        while k > 0 {
+            l = (l << 8) | text_at(d, at);
+            at = at + 1;
+            k = k - 1;
+        }
+    }
+    if at + l > n { return 0, -1; }
+    return at, l;
+}
+
+// x inside an element of that tag, a new text
+fn tw_wrap(tag: i64, x: i64) -> i64 {
+    var t: i64 = text_new();
+    var n: i64 = text_len(x);
+    ht_byte(t, tag);
+    if n < 128 {
+        ht_byte(t, n);
+    } else if n < 256 {
+        ht_byte(t, 129);
+        ht_byte(t, n);
+    } else {
+        ht_byte(t, 130);
+        ht_byte(t, n >> 8);
+        ht_byte(t, n & 255);
+    }
+    text_add(t, x);
+    return t;
+}
+
+// the bytes written in hexadecimal, a new text
+fn tw_bytes(x: i64) -> i64 {
+    var t: i64 = text_new();
+    var i: i64 = 0;
+    while i < text_len(x) {
+        var v: i64 = 0;
+        var k: i64 = 0;
+        while k < 2 {
+            var c: i64 = text_at(x, i + k);
+            if c >= 97 { c = c - 39; }
+            v = (v << 4) | (c - 48);
+            k = k + 1;
+        }
+        ht_byte(t, v);
+        i = i + 2;
+    }
+    return t;
+}
+
+// the private key as PKCS#8, from any of the three ways it is written
+fn tw_key(all: i64) -> i64 {
+    var d: i64 = tw_pem(all, "PRIVATE KEY", 0);
+    if text_len(d) > 0 { return d; }
+    text_free(d);
+    var algo: i64 = 0;
+    d = tw_pem(all, "RSA PRIVATE KEY", 0);
+    if text_len(d) > 0 {
+        algo = tw_bytes("300d06092a864886f70d0101010500");
+    } else {
+        text_free(d);
+        d = tw_pem(all, "EC PRIVATE KEY", 0);
+        if text_len(d) == 0 { return d; }
+        // SEQUENCE { 1, the key, [0] its curve, ... }
+        var at: i64 = 0;
+        var n: i64 = 0;
+        at, n = tw_der(d, 0);
+        var end: i64 = at + n;
+        var oid: i64 = text_new();
+        while n >= 0 && at < end {
+            var a: i64 = 0;
+            var l: i64 = 0;
+            a, l = tw_der(d, at);
+            if l < 0 { break; }
+            if text_at(d, at) == 160 { text_add(oid, text_part(d, a, l)); }
+            at = a + l;
+        }
+        var body: i64 = tw_bytes("06072a8648ce3d0201");
+        text_add(body, oid);
+        algo = tw_wrap(48, body);
+        text_free(body);
+        text_free(oid);
+    }
+    var in_all: i64 = tw_bytes("020100");
+    var oct: i64 = tw_wrap(4, d);
+    text_add(in_all, algo);
+    text_add(in_all, oct);
+    var r: i64 = tw_wrap(48, in_all);
+    text_free(in_all);
+    text_free(oct);
+    text_free(algo);
+    text_free(d);
+    return r;
+}
+
+fn tw_wide(x: i64, buf: i64) -> i64 {
+    raw { hp_to_utf16(text_view(x), text_len(x), buf, 200); }
+    return buf;
+}
+
+// the key into the user's store, by CNG: 1 when it is there
+fn tw_import(key: i64, name: i64) -> i64 {
+    var prov: [i64; 1];
+    var h: [i64; 1];
+    var ks: [i64; 60];
+    var kind: [i64; 60];
+    var buf: [i64; 2];
+    var desc: [i64; 2];
+    var ok: i64 = 0;
+    prov[0] = 0;
+    h[0] = 0;
+    raw {
+        tw_wide("Microsoft Software Key Storage Provider", &ks[0]);
+        tw_wide("PKCS8_PRIVATEKEY", &kind[0]);
+        if NCryptOpenStorageProvider(&prov[0], &ks[0], 0) == 0 && failed() == 0 {
+            // NCRYPTBUFFER_PKCS_KEY_NAME
+            var n: i64 = 0;
+            while peek16(name + n) != 0 { n = n + 2; }
+            buf[0] = (n + 2) | (45 << 32);
+            buf[1] = name;
+            desc[0] = 1 << 32;
+            desc[1] = &buf[0];
+            // over the one of the same name, silently
+            ok = NCryptImportKey(prov[0], 0, &kind[0], &desc[0], &h[0], text_view(key), text_len(key), 0xC0) == 0;
+            if h[0] != 0 { NCryptFreeObject(h[0]); }
+            NCryptFreeObject(prov[0]);
+        }
+    }
+    if failed() { return 0; }
+    return ok;
+}
+
+// the same by the older CryptoAPI, RSA only: for where CNG does not take it
+fn tw_import_old(key: i64, name: i64) -> i64 {
+    var prov: [i64; 1];
+    var h: [i64; 1];
+    var csp: [i64; 60];
+    var size: [i64; 1];
+    var blob: [u8; 8192];
+    var ok: i64 = 0;
+    var at: i64 = 0;
+    var n: i64 = 0;
+    // SEQUENCE { 0, algorithm, OCTET STRING { RSAPrivateKey } }
+    at, n = tw_der(key, 0);
+    if n < 0 { return 0; }
+    at, n = tw_der(key, at);
+    at, n = tw_der(key, at + n);
+    at, n = tw_der(key, at + n);
+    if n < 0 { return 0; }
+    prov[0] = 0;
+    h[0] = 0;
+    size[0] = 8192;
+    raw {
+        tw_wide("Microsoft Enhanced RSA and AES Cryptographic Provider", &csp[0]);
+        // PKCS_RSA_PRIVATE_KEY
+        if CryptDecodeObjectEx(0x10001, 43, text_view(key) + at, n, 0, 0, &blob[0], &size[0]) == 0 { return 0; }
+        if CryptAcquireContextW(&prov[0], name, &csp[0], 24, 8) == 0 {
+            if CryptAcquireContextW(&prov[0], name, &csp[0], 24, 0) == 0 { return 0; }
+        }
+        ok = CryptImportKey(prov[0], &blob[0], size[0] & 0xFFFFFFFF, 0, 1, &h[0]) != 0;
+        if h[0] != 0 { CryptDestroyKey(h[0]); }
+        CryptReleaseContext(prov[0], 0);
+        hp_zero(&blob[0], 8192);
+    }
+    if failed() { return 0; }
+    return ok;
+}
+
+fn tw_acquire(cert: i64) -> i64 {
+    var data: [i64; 10];
+    var tls: [i64; 5];
+    var list: [i64; 1];
+    var life: [i64; 1];
+    var name: [i64; 60];
+    var r: i64 = 1;
+    list[0] = cert;
+    raw {
+        tw_wide("Microsoft Unified Security Protocol Provider", &name[0]);
+        // SCH_CREDENTIALS: TLS 1.2 and 1.3
+        data[0] = 5;
+        data[1] = 1;
+        data[2] = &list[0];
+        data[6] = 0x400000 << 32;            // strong ciphers only
+        data[7] = 1;
+        data[8] = &tls[0];
+        tls[2] = 0xFFFFEBFF;
+        r = AcquireCredentialsHandleW(0, &name[0], 1, 0, &data[0], 0, 0, &tw_cred[0], &life[0]);
+        if r != 0 {
+            // SCHANNEL_CRED, TLS 1.2
+            var i: i64 = 0;
+            while i < 10 { data[i] = 0; i = i + 1; }
+            data[0] = 4 | (1 << 32);
+            data[1] = &list[0];
+            data[7] = 0x400;
+            data[9] = 0x400000;
+            r = AcquireCredentialsHandleW(0, &name[0], 1, 0, &data[0], 0, 0, &tw_cred[0], &life[0]);
+        }
+    }
+    if failed() { return 0; }
+    return r == 0;
+}
+
+fn tw_open(cert: i64, key: i64) -> i64 {
+    var r: i64 = 0;
+    var chain: i64 = file_read_all(cert);
+    if failed() { tw_why = 1; return 0; }
+    var secret: i64 = file_read_all(key);
+    if failed() { tw_why = 2; text_free(chain); return 0; }
+    r = tw_make(chain, secret);
+    text_free(chain);
+    text_free(secret);
+    return r;
+}
+
+fn tw_make(chain: i64, secret: i64) -> i64 {
+    var name: [i64; 60];
+    var csp: [i64; 60];
+    var info: [i64; 6];
+    var leaf: i64 = tw_pem(chain, "CERTIFICATE", 0);
+    var k8: i64 = tw_key(secret);
+    var cx: i64 = 0;
+    var i: i64 = 1;
+    raw {
+        cx = CertCreateCertificateContext(1, text_view(leaf), text_len(leaf));
+        text_free(leaf);
+        if failed() || cx == 0 {
+            text_free(k8);
+            tw_why = 1;
+            return 0;
+        }
+        // those that sign it
+        tw_wide("CA", &name[0]);
+        var store: i64 = CertOpenSystemStoreW(0, &name[0]);
+        var going: i64 = 1;
+        while going {
+            var one: i64 = tw_pem(chain, "CERTIFICATE", i);
+            going = text_len(one) > 0;
+            if going && store != 0 {
+                var up: i64 = CertCreateCertificateContext(1, text_view(one), text_len(one));
+                if up != 0 {
+                    CertAddCertificateContextToStore(store, up, 2, 0);
+                    CertFreeCertificateContext(up);
+                }
+            }
+            text_free(one);
+            i = i + 1;
+        }
+        if store != 0 { CertCloseStore(store, 0); }
+        if text_len(k8) == 0 { tw_why = 2; text_free(k8); return 0; }
+        var called: i64 = text("kron-tls-");
+        text_add_int(called, text_hash(k8) & 0x7FFFFFFFFFFFFFFF);
+        tw_wide(called, &name[0]);
+        text_free(called);
+        // CRYPT_KEY_PROV_INFO: name, provider, its kind, flags, and at the
+        // end which of its keys
+        info[0] = &name[0];
+        info[1] = &csp[0];
+        info[2] = 0;
+        info[3] = 0;
+        info[4] = 0;
+        info[5] = 0;
+        var way: i64 = 0;
+        while way < 2 {
+            var there: i64 = 0;
+            if way == 0 {
+                there = tw_import(k8, &name[0]);
+                tw_wide("Microsoft Software Key Storage Provider", &csp[0]);
+            } else {
+                there = tw_import_old(k8, &name[0]);
+                tw_wide("Microsoft Enhanced RSA and AES Cryptographic Provider", &csp[0]);
+                info[2] = 24;
+                info[5] = 1;
+            }
+            if there {
+                if CertSetCertificateContextProperty(cx, 2, 0, &info[0]) != 0 {
+                    if tw_acquire(cx) {
+                        text_free(k8);
+                        return &tw_cred[0];
+                    }
+                }
+                tw_why = 4;
+            } else if tw_why != 4 {
+                tw_why = 2;
+            }
+            way = way + 1;
+        }
+        text_free(k8);
+        CertFreeCertificateContext(cx);
+    }
+    return 0;
+}

@@ -1,0 +1,203 @@
+kron_program
+kron_domain test_http2;
+kron_imports
+acquire_domain "std_http2.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: HTTP/2 (std_http2) and HPACK (std_hpack)
+//
+// The requests of RFC 7541's appendix C.4, with Huffman codes and a table
+// that grows. Then a server spoken to by hand, without TLS: the settings, a
+// request, three at once, one with a body, one longer than its frame, one
+// that breaks the rules (reset, the connection goes on), a ping, and the
+// end.
+//
+// Expected output: tests/expected/test_http2.txt
+// =========================================================================
+
+const PORT: i64 = 47166;
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "POST", "/post") { return server_text(q, 201, server_body(q)); }
+    if server_is(q, "GET", "/long") { return server_text(q, 200, text_repeat("0123456789", 3000)); }
+    return server_text(q, 200, server_path(q) + " " + server_query(q, "a") + " " + server_header(q, "host") + " " + server_cookie(q, "k"));
+}
+
+fn serve(k: i64) -> i64 {
+    server_http2();
+    server_run_local(PORT, app);
+    if failed() { print_fail(); }
+    return k;
+}
+
+fn bytes(x: i64) -> i64 {
+    var t: i64 = text_new();
+    var i: i64 = 0;
+    while i < text_len(x) {
+        ht_byte(t, ht_digit(text_at(x, i)) * 16 + ht_digit(text_at(x, i + 1)));
+        i = i + 2;
+    }
+    return t;
+}
+
+// a block of headers in hexadecimal: how it was read, what it says, and how
+// much the reader remembers now
+fn unpack(h: i64, x: i64) -> i64 {
+    var l: i64 = list_new();
+    var b: i64 = bytes(x);
+    print(hk_read(h, b, l));
+    var i: i64 = 0;
+    while i < list_len(l) {
+        text_print("  ");
+        text_print(list_get(l, i));
+        text_print(" = ");
+        say(list_get(l, i + 1));
+        i = i + 2;
+    }
+    print(list_get(h, HK_SIZE));
+    list_free_texts(l);
+    text_free(b);
+    return 1;
+}
+
+// HEADERS for a request at the end of t
+fn request(t: i64, id: i64, method: i64, path: i64, flags: i64, more: i64) -> i64 {
+    var b: i64 = text_new();
+    hk_write(b, ":method", method);
+    hk_write(b, ":scheme", "http");
+    hk_write(b, ":path", path);
+    hk_write(b, ":authority", "me");
+    if text_len(more) > 0 { hk_write(b, more, "x"); }
+    hk_write(b, "cookie", "j=1");
+    hk_write(b, "cookie", "k=2");
+    h2_nine(t, text_len(b), 1, 4 | flags, id);
+    text_add(t, b);
+    text_free(b);
+    return 1;
+}
+
+// what comes back, told, until a frame of that kind with those flags on
+// stream id
+fn frames(s: i64, buf: i64, h: i64, kind: i64, flags: i64, id: i64) -> i64 {
+    var room: [u8; 16384];
+    var body: i64 = 0;
+    while 1 {
+        while text_len(buf) >= 9 {
+            var n: i64 = h2_num(buf, 0, 3);
+            if text_len(buf) < 9 + n { break; }
+            var k: i64 = text_at(buf, 3);
+            var f: i64 = text_at(buf, 4);
+            var who: i64 = h2_num(buf, 5, 4);
+            var x: i64 = text_part(buf, 9, n);
+            var rest: i64 = text_part(buf, 9 + n, text_len(buf) - 9 - n);
+            text_clear(buf);
+            text_add(buf, rest);
+            text_free(rest);
+            if k == 1 {
+                var l: i64 = list_new();
+                hk_read(h, x, l);
+                text_print("stream ");
+                text_print(text_from_int(who));
+                text_print(": ");
+                say(list_get(l, 1));
+                list_free_texts(l);
+            }
+            if k == 0 {
+                body = body + n;
+                if n < 100 { say(x); }
+                if f & 1 {
+                    print(body);
+                    body = 0;
+                }
+            }
+            if k == 3 { say("reset " + text_from_int(who) + ": " + text_from_int(h2_num(x, 0, 4))); }
+            if k == 6 {
+                text_print("pong ");
+                say(x);
+            }
+            if k == 7 { say("goaway: " + text_from_int(h2_num(x, 4, 4))); }
+            text_free(x);
+            if k == kind && (f & flags) == flags && who == id { return 1; }
+        }
+        var got: i64 = 0;
+        if net_wait(s, 5000) == 0 {
+            say("nothing more came");
+            return 0;
+        }
+        raw {
+            got = net_recv(s, &room[0], 16384);
+            if got <= 0 {
+                say("closed");
+                return 0;
+            }
+            h2_bytes(buf, &room[0], got);
+        }
+    }
+    return 0;
+}
+
+fn send(s: i64, t: i64) -> i64 {
+    raw { net_send(s, text_view(t), text_len(t)); }
+    text_clear(t);
+    return 1;
+}
+
+fn main() -> i64 {
+    hk_start_up();
+    var h: i64 = hk_new();
+    unpack(h, "828684418cf1e3c2e5f23a6ba0ab90f4ff");
+    unpack(h, "828684be5886a8eb10649cbf");
+    unpack(h, "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf");
+    unpack(h, "ff");                                           // 0: no such entry
+    unpack(h, "418cf1e3");                                     // 0: cut short
+    hk_free(h);
+
+    var th: i64 = thread_start(&serve, 0);
+    var s: i64 = 0;
+    var tries: i64 = 0;
+    while tries < 100 {
+        time_sleep(20);
+        s = net_connect(127, 0, 0, 1, PORT);
+        if failed() == 0 { break; }
+        tries = tries + 1;
+    }
+    h = hk_new();
+    var buf: i64 = text_new();
+    var t: i64 = text("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    h2_nine(t, 0, 4, 0, 0);
+    request(t, 1, "GET", "/one%20two?a=b", 1, "");
+    send(s, t);
+    frames(s, buf, h, 0, 1, 1);
+    request(t, 3, "GET", "/3", 1, "");
+    request(t, 5, "HEAD", "/5", 1, "");
+    request(t, 7, "GET", "/long", 1, "");
+    send(s, t);
+    frames(s, buf, h, 0, 1, 7);
+    request(t, 9, "POST", "/post", 0, "");
+    h2_nine(t, 5, 0, 0, 9);
+    text_add(t, "hello");
+    h2_nine(t, 6, 0, 1, 9);
+    text_add(t, " again");
+    send(s, t);
+    frames(s, buf, h, 0, 1, 9);
+    request(t, 11, "GET", "/x", 1, "Upper");                   // hk_write makes it small
+    send(s, t);
+    frames(s, buf, h, 0, 1, 11);
+    request(t, 13, "GET", "/x", 1, "connection");              // not in HTTP/2
+    send(s, t);
+    frames(s, buf, h, 3, 0, 13);
+    h2_nine(t, 8, 6, 0, 0);
+    text_add(t, "12345678");
+    send(s, t);
+    frames(s, buf, h, 6, 1, 0);
+    h2_nine(t, 4, 8, 0, 0);                                    // no room is no answer
+    h2_four(t, 0);
+    send(s, t);
+    frames(s, buf, h, 7, 0, 0);
+    net_close(s);
+    server_stop();
+    thread_wait(th);
+    say("done");
+    return 0;
+}

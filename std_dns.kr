@@ -23,7 +23,7 @@ kron_definitions
 // program with std_net alone is one file that needs nothing else.
 // =========================================================================
 
-extern "ws2_32.dll", "libc.so.6", "/usr/lib/libSystem.B.dylib" {
+extern "ws2_32.dll", "libc.so.6", "libc.so", "/usr/lib/libSystem.B.dylib" {
     fn getaddrinfo(host: i64, service: i64, hints: i64, out: i64) -> i32;
     fn freeaddrinfo(l: i64);
 }
@@ -35,15 +35,12 @@ fn dns_all(host: i64, out: i64, cap: i64) -> i64 {
     var res: [i64; 1];
     var n: i64 = 0;
     var r: i64 = 0;
-    // ai_addr: after ai_canonname on Windows and macOS, before it on Linux
-    var at: i64 = 32;
     net_init();                              // Windows needs WSAStartup first
     if failed() { return -1; }
     if target_os() == 2 {
         var under: i64 = 0;
         raw { under = syscall(1100); }       // 1 macOS, 2 the web
         if under == 2 { return 0; }
-        if under != 1 { at = 24; }
     }
     hints[0] = 2 << 32;                      // ai_flags 0, ai_family AF_INET
     hints[1] = 1;                            // ai_socktype SOCK_STREAM
@@ -54,7 +51,11 @@ fn dns_all(host: i64, out: i64, cap: i64) -> i64 {
     raw {
         var a: i64 = res[0];
         while a != 0 && n < cap {
-            poke(out + n * 8, peek32(peek(a + at) + 4) & 0xFFFFFFFF);
+            // ai_addr and ai_canonname come in one order on Linux, in the
+            // other on the rest; no name was asked for, so it is a 0
+            var at: i64 = peek(a + 24);
+            if at == 0 { at = peek(a + 32); }
+            poke(out + n * 8, peek32(at + 4) & 0xFFFFFFFF);
             n = n + 1;
             a = peek(a + 40);
         }

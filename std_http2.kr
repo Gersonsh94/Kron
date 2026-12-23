@@ -1,0 +1,890 @@
+kron_program
+kron_domain std_http2;
+kron_imports
+acquire_domain "std_server.kr";
+acquire_domain "std_hpack.kr";
+acquire_domain "std_time.kr";
+acquire_domain "std_deflate.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- HTTP/2 (RFC 9113) for std_server.
+//
+//   server_http2()                 from here on the server also speaks
+//                                  HTTP/2: over https to those who ask for it
+//                                  as browsers do (ALPN), and without TLS to
+//                                  those that start with it (a proxy)
+//
+// server_tls calls it: a program changes nothing. Its app gets the same
+// requests and answers them the same way; a browser asks for everything it
+// needs over one connection, and what is ready goes first. HTTP/1.1 is
+// spoken as before to those who do not ask.
+//
+// One of the server's workers looks after a connection: it reads, calls app
+// for one request after another, and sends the answers in turns, a piece of
+// each, as far as the other side makes room. An app that takes long makes
+// the same visitor's other requests wait, nobody else's.
+//
+// WebSockets come over HTTP/1.1 (std_server_ws.kr): that is what a browser
+// asks for when a server does not offer them here.
+// =========================================================================
+
+// a connection, in bytes from its block's start
+const H2_CN: i64 = 0;                    // sv_serve's numbers
+const H2_IN: i64 = 8;                    // a text: what arrived
+const H2_AT: i64 = 16;
+const H2_HPACK: i64 = 24;
+const H2_WINDOW: i64 = 32;               // bytes the peer still takes
+const H2_FIRST: i64 = 40;                // and on a new stream
+const H2_FRAME: i64 = 48;                // the longest frame it takes
+const H2_LAST: i64 = 56;                 // the newest stream
+const H2_ALL: i64 = 64;                  // a list of streams
+const H2_BLOCK: i64 = 72;                // a text: headers not yet whole
+const H2_BLOCK_OF: i64 = 80;             // whose, 0 nobody's
+const H2_BLOCK_END: i64 = 88;            // and nothing comes after them
+const H2_HELD: i64 = 96;                 // bytes of bodies in memory
+const H2_OVER: i64 = 104;                // 1 finish what there is, 2 now
+const H2_RESETS: i64 = 112;
+const H2_HELLO: i64 = 120;               // its settings came
+const H2_SIZE: i64 = 128;
+
+// a stream is a list
+const HS2_ID: i64 = 0;
+const HS2_WINDOW: i64 = 1;
+const HS2_ASKED: i64 = 2;                // 0 still coming, 1 whole, 2 given to app
+const HS2_METHOD: i64 = 3;
+const HS2_TARGET: i64 = 4;
+const HS2_HEAD: i64 = 5;
+const HS2_BODY: i64 = 6;
+const HS2_NEED: i64 = 7;                 // its content-length, -1 none
+const HS2_OUT: i64 = 8;                  // a text to send, or 0
+const HS2_FILE: i64 = 9;                 // or a file
+const HS2_FROM: i64 = 10;                // what is left of it
+const HS2_TO: i64 = 11;
+const HS2_DONE: i64 = 12;                // nothing more to do with it, 2 the
+                                         // peer took it back
+
+const H2_BIG: i64 = 1048576;             // the room we give for bodies
+
+// ------------------------------------------------------------ the bytes ---
+
+fn h2_get(c: i64, f: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(c + f); }
+    return v;
+}
+
+fn h2_set(c: i64, f: i64, v: i64) -> i64 {
+    raw { poke(c + f, v); }
+    return v;
+}
+
+fn h2_poll(s: i64, write: i64, ms: i64) -> i64 {
+    var f: [i64; 2];
+    var r: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            f[0] = s;
+            f[1] = 768;
+            if write { f[1] = 16; }
+            r = net_int(call p_poll(&f[0], 1, ms));
+        } else {
+            f[0] = (s & 0xFFFFFFFF) | ((1 + write * 3) << 32);
+            r = syscall(NET_SYS_POLL, &f[0], 1, ms);
+        }
+    }
+    return r;
+}
+
+// bytes in or out: how many, 0 when it would have to wait, -1 at the end
+fn h2_io(c: i64, p: i64, n: i64, write: i64) -> i64 {
+    var cn: i64 = h2_get(c, H2_CN);
+    var r: i64 = 0;
+    raw {
+        var s: i64 = peek(cn + SC_SOCK * 8);
+        var t: i64 = peek(cn + SC_TLS * 8);
+        if t != 0 { return sv_tls_try(t, p, n, write); }
+        if write {
+            r = net_sys_send(s, p, n);
+        } else {
+            if h2_poll(s, 0, 0) == 0 { return 0; }
+            r = net_sys_recv(s, p, n);
+        }
+    }
+    if r <= 0 { return -1; }
+    return r;
+}
+
+// everything that is there now; 1 when something was, 0 nothing, -1 the end
+fn h2_fill(c: i64) -> i64 {
+    var room: [u8; 16384];
+    var got: i64 = 0;
+    raw {
+        while got < 1048576 {
+            var r: i64 = h2_io(c, &room[0], 16384, 0);
+            if r < 0 {
+                if got == 0 { return -1; }
+                return 1;
+            }
+            if r == 0 { break; }
+            var part: i64 = text_from_bytes(&room[0], r);
+            text_add(peek(c + H2_IN), part);
+            text_free(part);
+            got = got + r;
+        }
+    }
+    return got > 0;
+}
+
+fn h2_out(c: i64, x: i64) -> i64 {
+    var at: i64 = 0;
+    var n: i64 = text_len(x);
+    var until: i64 = time_ms() + SV_IDLE;
+    raw {
+        var p: i64 = text_view(x);
+        while at < n && peek(c + H2_OVER) != 2 {
+            var r: i64 = h2_io(c, p + at, n - at, 1);
+            if r > 0 {
+                at = at + r;
+                until = time_ms() + SV_IDLE;
+            } else if r < 0 || time_ms() > until {
+                poke(c + H2_OVER, 2);
+            } else {
+                h2_poll(peek(peek(c + H2_CN) + SC_SOCK * 8), 1, 100);
+            }
+        }
+    }
+    return at == n;
+}
+
+// n bytes at p, at the end of t: at once, not one by one
+fn h2_bytes(t: i64, p: i64, n: i64) -> i64 {
+    lock_take(16);
+    tx_add_bytes(t, p, n);
+    hp_take_err();
+    lock_give(16);
+    return 1;
+}
+
+// a frame's nine bytes at the end of t
+fn h2_nine(t: i64, n: i64, kind: i64, flags: i64, id: i64) -> i64 {
+    var b: [i64; 2];
+    b[0] = (n >> 16) | (n & 0xFF00) | ((n & 255) << 16) | (kind << 24) | (flags << 32) | (((id >> 24) & 255) << 40) | (((id >> 16) & 255) << 48) | (((id >> 8) & 255) << 56);
+    b[1] = id & 255;
+    raw { h2_bytes(t, &b[0], 9); }
+    return 1;
+}
+
+fn h2_four(t: i64, v: i64) -> i64 {
+    var b: [i64; 1];
+    b[0] = ((v >> 24) & 255) | ((v >> 8) & 0xFF00) | ((v & 0xFF00) << 8) | ((v & 255) << 24);
+    raw { h2_bytes(t, &b[0], 4); }
+    return 1;
+}
+
+// a frame of one number: RST_STREAM 3, WINDOW_UPDATE 8
+fn h2_say(c: i64, kind: i64, id: i64, v: i64) -> i64 {
+    var t: i64 = text_new();
+    h2_nine(t, 4, kind, 0, id);
+    h2_four(t, v);
+    h2_out(c, t);
+    text_free(t);
+    return 1;
+}
+
+// the peer broke the rules: told which (GOAWAY), and the connection ends
+fn h2_wrong(c: i64, code: i64) -> i64 {
+    var t: i64 = text_new();
+    if h2_get(c, H2_OVER) != 2 {
+        h2_nine(t, 8, 7, 0, 0);
+        h2_four(t, h2_get(c, H2_LAST));
+        h2_four(t, code);
+        h2_out(c, t);
+    }
+    text_free(t);
+    h2_set(c, H2_OVER, 2);
+    return 0;
+}
+
+// ---------------------------------------------------------- the streams ---
+
+fn h2_stream(c: i64, id: i64) -> i64 {
+    var l: i64 = h2_get(c, H2_ALL);
+    var i: i64 = 0;
+    while i < list_len(l) {
+        if list_get(list_get(l, i), HS2_ID) == id { return list_get(l, i); }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn h2_new_stream(c: i64, id: i64) -> i64 {
+    var s: i64 = list_new();
+    var t: i64 = 0;
+    var i: i64 = 0;
+    list_add(s, id);
+    list_add(s, h2_get(c, H2_FIRST));
+    list_add(s, 0);
+    while i < 4 {
+        t = text_new();
+        list_add(s, t);
+        i = i + 1;
+    }
+    list_add(s, -1);
+    i = 0;
+    while i < 5 {
+        list_add(s, 0);
+        i = i + 1;
+    }
+    list_add(h2_get(c, H2_ALL), s);
+    return s;
+}
+
+fn h2_end_stream(c: i64, s: i64) -> i64 {
+    var i: i64 = HS2_METHOD;
+    h2_set(c, H2_HELD, h2_get(c, H2_HELD) - text_len(list_get(s, HS2_BODY)));
+    while i <= HS2_BODY {
+        text_free(list_get(s, i));
+        i = i + 1;
+    }
+    if list_get(s, HS2_OUT) != 0 { text_free(list_get(s, HS2_OUT)); }
+    if list_get(s, HS2_FILE) != 0 { file_close(list_get(s, HS2_FILE)); }
+    list_free(s);
+    return 0;
+}
+
+fn h2_reset(c: i64, id: i64, code: i64) -> i64 {
+    var s: i64 = h2_stream(c, id);
+    if s != 0 { list_set(s, HS2_DONE, 1); }
+    return h2_say(c, 3, id, code);
+}
+
+// ----------------------------------------------------------- what comes ---
+
+// 1 when x has a byte that no header's value may have
+fn h2_bad_value(x: i64) -> i64 {
+    var i: i64 = 0;
+    var n: i64 = text_len(x);
+    raw {
+        var p: i64 = text_view(x);
+        while i < n {
+            var b: i64 = peek8(p + i);
+            if (b < 32 && b != 9) || b == 127 { return 1; }
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+fn h2_bad_name(x: i64) -> i64 {
+    var i: i64 = 0;
+    var n: i64 = text_len(x);
+    if n == 0 { return 1; }
+    raw {
+        var p: i64 = text_view(x);
+        while i < n {
+            var b: i64 = peek8(p + i);
+            if b <= 32 || b >= 127 || (b >= 65 && b <= 90) || (b == 58 && i > 0) { return 1; }
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+// the headers of a request, names and values in l, into stream s; 0 when
+// they are malformed
+fn h2_request(s: i64, l: i64, trailers: i64) -> i64 {
+    var cookies: i64 = text_new();
+    var authority: i64 = text_new();
+    var r: i64 = h2_fields(s, l, trailers, cookies, authority);
+    text_free(cookies);
+    text_free(authority);
+    return r;
+}
+
+fn h2_fields(s: i64, l: i64, trailers: i64, cookies: i64, authority: i64) -> i64 {
+    var i: i64 = 0;
+    var plain: i64 = 0;                      // past those that start with :
+    var scheme: i64 = 0;
+    var host: i64 = 0;
+    var head: i64 = list_get(s, HS2_HEAD);
+    while i < list_len(l) {
+        var name: i64 = list_get(l, i);
+        var value: i64 = list_get(l, i + 1);
+        i = i + 2;
+        if h2_bad_name(name) || h2_bad_value(value) { return 0; }
+        if text_at(name, 0) == 58 {
+            if plain || trailers { return 0; }
+            if text_same(name, ":method") {
+                if text_len(list_get(s, HS2_METHOD)) > 0 { return 0; }
+                text_add(list_get(s, HS2_METHOD), value);
+            } else if text_same(name, ":path") {
+                if text_len(list_get(s, HS2_TARGET)) > 0 { return 0; }
+                text_add(list_get(s, HS2_TARGET), value);
+            } else if text_same(name, ":scheme") {
+                if scheme { return 0; }
+                scheme = 1;
+            } else if text_same(name, ":authority") {
+                if text_len(authority) > 0 { return 0; }
+                text_add(authority, value);
+            } else {
+                return 0;
+            }
+            continue;
+        }
+        plain = 1;
+        if text_same(name, "connection") || text_same(name, "keep-alive") || text_same(name, "proxy-connection") || text_same(name, "transfer-encoding") || text_same(name, "upgrade") { return 0; }
+        if text_same(name, "te") && text_same(value, "trailers") == 0 { return 0; }
+        if trailers { continue; }
+        if text_same(name, "content-length") {
+            if sv_digits(value) == 0 || list_get(s, HS2_NEED) >= 0 { return 0; }
+            list_set(s, HS2_NEED, text_to_int(value));
+        }
+        if text_same(name, "cookie") {
+            // may come in pieces
+            if text_len(cookies) > 0 { text_add(cookies, "; "); }
+            text_add(cookies, value);
+            continue;
+        }
+        if text_same(name, "host") { host = 1; }
+        h2_line(head, name, value);
+    }
+    if trailers { return 1; }
+    if text_len(cookies) > 0 { h2_line(head, "cookie", cookies); }
+    if host == 0 && text_len(authority) > 0 { h2_line(head, "host", authority); }
+    if scheme == 0 || text_len(list_get(s, HS2_METHOD)) == 0 || text_len(list_get(s, HS2_TARGET)) == 0 { return 0; }
+    if text_find(list_get(s, HS2_METHOD), " ") >= 0 { return 0; }
+    // * is the whole server's (OPTIONS): no path of ours
+    return text_at(list_get(s, HS2_TARGET), 0) == 47 || text_same(list_get(s, HS2_TARGET), "*");
+}
+
+fn h2_line(t: i64, name: i64, value: i64) -> i64 {
+    if text_len(t) > 0 { text_add(t, "\r\n"); }
+    text_add(t, name);
+    text_add(t, ": ");
+    text_add(t, value);
+    return 1;
+}
+
+// the body is whole; 0 when it is not as long as was said
+fn h2_whole(c: i64, s: i64) -> i64 {
+    var need: i64 = list_get(s, HS2_NEED);
+    if need >= 0 && need != text_len(list_get(s, HS2_BODY)) {
+        return h2_reset(c, list_get(s, HS2_ID), 1);
+    }
+    list_set(s, HS2_ASKED, 1);
+    return 1;
+}
+
+// a block of headers is whole
+fn h2_headers(c: i64) -> i64 {
+    var id: i64 = h2_get(c, H2_BLOCK_OF);
+    var end: i64 = h2_get(c, H2_BLOCK_END);
+    var l: i64 = list_new();
+    var r: i64 = hk_read(h2_get(c, H2_HPACK), h2_get(c, H2_BLOCK), l);
+    text_clear(h2_get(c, H2_BLOCK));
+    h2_set(c, H2_BLOCK_OF, 0);
+    if r == 0 {
+        list_free_texts(l);
+        return h2_wrong(c, 9);               // COMPRESSION_ERROR
+    }
+    if r < 0 {
+        list_free_texts(l);
+        return h2_wrong(c, 11);              // ENHANCE_YOUR_CALM
+    }
+    var s: i64 = h2_stream(c, id);
+    if s != 0 {
+        // after the body
+        if list_get(s, HS2_DONE) == 0 {
+            if end == 0 || h2_request(s, l, 1) == 0 { h2_reset(c, id, 1); } else { h2_whole(c, s); }
+        }
+    } else if id > h2_get(c, H2_LAST) {
+        h2_set(c, H2_LAST, id);
+        if h2_get(c, H2_OVER) || list_len(h2_get(c, H2_ALL)) >= 100 {
+            h2_say(c, 3, id, 7);             // REFUSED_STREAM
+        } else {
+            s = h2_new_stream(c, id);
+            if h2_request(s, l, 0) == 0 {
+                h2_reset(c, id, 1);
+            } else if list_get(s, HS2_NEED) > sv_body_max {
+                h2_too_long(c, s);
+            } else if end {
+                h2_whole(c, s);
+            }
+        }
+    }
+    list_free_texts(l);
+    return 1;
+}
+
+fn h2_too_long(c: i64, s: i64) -> i64 {
+    var t: i64 = text_new();
+    var b: i64 = text_new();
+    hk_status(b, 413);
+    h2_nine(t, text_len(b), 1, 5, list_get(s, HS2_ID));
+    text_add(t, b);
+    h2_out(c, t);
+    text_free(t);
+    text_free(b);
+    return h2_reset(c, list_get(s, HS2_ID), 0);
+}
+
+// n bytes at i of x: a number of the network's
+fn h2_num(x: i64, i: i64, n: i64) -> i64 {
+    var v: i64 = 0;
+    var k: i64 = 0;
+    raw {
+        var p: i64 = text_view(x) + i;       // who asks knows they are there
+        while k < n {
+            v = (v << 8) | peek8(p + k);
+            k = k + 1;
+        }
+    }
+    return v;
+}
+
+fn h2_settings(c: i64, x: i64, at: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        var id: i64 = h2_num(x, at + i, 2);
+        var v: i64 = h2_num(x, at + i + 2, 4);
+        if id == 2 && v > 1 { return h2_wrong(c, 1); }
+        if id == 4 {
+            if v > 0x7FFFFFFF { return h2_wrong(c, 3); }
+            var more: i64 = v - h2_get(c, H2_FIRST);
+            var l: i64 = h2_get(c, H2_ALL);
+            var k: i64 = 0;
+            while k < list_len(l) {
+                var w: i64 = list_get(list_get(l, k), HS2_WINDOW) + more;
+                if w > 0x7FFFFFFF { return h2_wrong(c, 3); }
+                list_set(list_get(l, k), HS2_WINDOW, w);
+                k = k + 1;
+            }
+            h2_set(c, H2_FIRST, v);
+        }
+        if id == 5 {
+            if v < 16384 || v > 16777215 { return h2_wrong(c, 1); }
+            h2_set(c, H2_FRAME, v);
+        }
+        i = i + 6;
+    }
+    var t: i64 = text_new();
+    h2_nine(t, 0, 4, 1, 0);
+    h2_out(c, t);
+    text_free(t);
+    return 1;
+}
+
+// n bytes of a body, at `at` of x; room bytes of the windows were used
+fn h2_data(c: i64, id: i64, x: i64, at: i64, n: i64, room: i64, end: i64) -> i64 {
+    var s: i64 = h2_stream(c, id);
+    var gone: i64 = 1;
+    if s != 0 { gone = list_get(s, HS2_DONE); }
+    if id > h2_get(c, H2_LAST) { return h2_wrong(c, 1); }
+    if s == 0 || gone == 2 {
+        h2_say(c, 3, id, 5);
+    } else if list_get(s, HS2_ASKED) != 0 {
+        h2_reset(c, id, 5);                  // it had ended
+        gone = 1;
+    }
+    // the room is made again at once: what it is for is counted by HELD
+    if room > 0 { h2_say(c, 8, 0, room); }
+    if gone { return 1; }
+    if n > 0 {
+        text_add(list_get(s, HS2_BODY), text_part(x, at, n));
+        h2_set(c, H2_HELD, h2_get(c, H2_HELD) + n);
+    }
+    if text_len(list_get(s, HS2_BODY)) > sv_body_max { return h2_too_long(c, s); }
+    if h2_get(c, H2_HELD) > sv_body_max + 16777216 { return h2_reset(c, id, 11); }
+    if end { return h2_whole(c, s); }
+    if room > 0 { h2_say(c, 8, id, room); }
+    return 1;
+}
+
+// The next frame out of what arrived: 1 when there was one, 0 when more
+// bytes are needed (or the connection is over).
+fn h2_frame(c: i64) -> i64 {
+    var x: i64 = h2_get(c, H2_IN);
+    var at: i64 = h2_get(c, H2_AT);
+    if text_len(x) - at < 9 { return 0; }
+    var n: i64 = h2_num(x, at, 3);
+    var kind: i64 = text_at(x, at + 3);
+    var flags: i64 = text_at(x, at + 4);
+    var id: i64 = h2_num(x, at + 5, 4) & 0x7FFFFFFF;
+    if n > 16384 { return h2_wrong(c, 6); }              // FRAME_SIZE_ERROR
+    if text_len(x) - at < 9 + n { return 0; }
+    at = at + 9;
+    h2_take(c, x, at, n, kind, flags, id);
+    at = at + n;
+    if at == text_len(x) {
+        text_clear(x);
+        at = 0;
+    } else if at > 262144 {
+        var rest: i64 = text_part(x, at, text_len(x) - at);
+        text_clear(x);
+        text_add(x, rest);
+        text_free(rest);
+        at = 0;
+    }
+    h2_set(c, H2_AT, at);
+    return h2_get(c, H2_OVER) != 2;
+}
+
+fn h2_take(c: i64, x: i64, start: i64, size: i64, kind: i64, flags: i64, id: i64) -> i64 {
+    var at: i64 = start;
+    var n: i64 = size;
+    var s: i64 = 0;
+    if h2_get(c, H2_HELLO) == 0 {
+        if kind != 4 || (flags & 1) { return h2_wrong(c, 1); }
+        h2_set(c, H2_HELLO, 1);
+    }
+    // nothing comes between the pieces of one block of headers
+    if h2_get(c, H2_BLOCK_OF) != 0 && (kind != 9 || id != h2_get(c, H2_BLOCK_OF)) { return h2_wrong(c, 1); }
+    if kind <= 1 && (flags & 8) {
+        // padded
+        if n < 1 { return h2_wrong(c, 6); }
+        var pad: i64 = text_at(x, at);
+        if pad >= n { return h2_wrong(c, 1); }
+        at = at + 1;
+        n = n - 1 - pad;
+    }
+    switch kind {
+        case 0: {
+            if id == 0 { return h2_wrong(c, 1); }
+            return h2_data(c, id, x, at, n, size, flags & 1);
+        }
+        case 1: {
+            if id == 0 || (id & 1) == 0 { return h2_wrong(c, 1); }
+            if flags & 32 {
+                if n < 5 { return h2_wrong(c, 6); }
+                if (h2_num(x, at, 4) & 0x7FFFFFFF) == id { return h2_wrong(c, 1); }
+                at = at + 5;
+                n = n - 5;
+            }
+            s = h2_stream(c, id);
+            if s == 0 && id <= h2_get(c, H2_LAST) { return h2_wrong(c, 5); }
+            if s != 0 {
+                if list_get(s, HS2_DONE) == 2 || list_get(s, HS2_ASKED) != 0 { return h2_wrong(c, 5); }
+            }
+            h2_set(c, H2_BLOCK_OF, id);
+            h2_set(c, H2_BLOCK_END, flags & 1);
+            text_add(h2_get(c, H2_BLOCK), text_part(x, at, n));
+            if flags & 4 { return h2_headers(c); }
+            return 1;
+        }
+        case 2: {
+            if id == 0 { return h2_wrong(c, 1); }
+            if n != 5 { return h2_reset(c, id, 6); }
+            if (h2_num(x, at, 4) & 0x7FFFFFFF) == id { return h2_reset(c, id, 1); }
+            return 1;                        // who goes first is ours to say
+        }
+        case 3: {
+            if id == 0 || id > h2_get(c, H2_LAST) { return h2_wrong(c, 1); }
+            if n != 4 { return h2_wrong(c, 6); }
+            s = h2_stream(c, id);
+            if s != 0 {
+                list_set(s, HS2_DONE, 2);
+                // asking and taking it back, over and over, is an attack
+                if h2_set(c, H2_RESETS, h2_get(c, H2_RESETS) + 1) > 1000 { return h2_wrong(c, 11); }
+            }
+            return 1;
+        }
+        case 4: {
+            if id != 0 { return h2_wrong(c, 1); }
+            if flags & 1 {
+                if n != 0 { return h2_wrong(c, 6); }
+                return 1;
+            }
+            if n % 6 != 0 { return h2_wrong(c, 6); }
+            return h2_settings(c, x, at, n);
+        }
+        case 5: { return h2_wrong(c, 1); }   // PUSH_PROMISE is a server's
+        case 6: {
+            if id != 0 { return h2_wrong(c, 1); }
+            if n != 8 { return h2_wrong(c, 6); }
+            if flags & 1 { return 1; }
+            var t: i64 = text_new();
+            h2_nine(t, 8, 6, 1, 0);
+            text_add(t, text_part(x, at, 8));
+            h2_out(c, t);
+            text_free(t);
+            return 1;
+        }
+        case 7: {
+            if id != 0 { return h2_wrong(c, 1); }
+            if h2_get(c, H2_OVER) == 0 { h2_set(c, H2_OVER, 1); }
+            return 1;
+        }
+        case 8: {
+            if n != 4 { return h2_wrong(c, 6); }
+            var more: i64 = h2_num(x, at, 4) & 0x7FFFFFFF;
+            if id == 0 {
+                if more == 0 { return h2_wrong(c, 1); }
+                if h2_set(c, H2_WINDOW, h2_get(c, H2_WINDOW) + more) > 0x7FFFFFFF { return h2_wrong(c, 3); }
+                return 1;
+            }
+            if id > h2_get(c, H2_LAST) { return h2_wrong(c, 1); }
+            s = h2_stream(c, id);
+            if s == 0 { return 1; }
+            if more == 0 { return h2_reset(c, id, 1); }
+            list_set(s, HS2_WINDOW, list_get(s, HS2_WINDOW) + more);
+            if list_get(s, HS2_WINDOW) > 0x7FFFFFFF { return h2_reset(c, id, 3); }
+            return 1;
+        }
+        case 9: {
+            if h2_get(c, H2_BLOCK_OF) == 0 { return h2_wrong(c, 1); }
+            text_add(h2_get(c, H2_BLOCK), text_part(x, at, n));
+            if text_len(h2_get(c, H2_BLOCK)) > HK_MOST { return h2_wrong(c, 11); }
+            if flags & 4 { return h2_headers(c); }
+            return 1;
+        }
+    }
+    return 1;                                // a kind we do not know: nothing
+}
+
+// -------------------------------------------------------------- answers ---
+
+// std_server's answer to request q: its head as HTTP/1.1 writes it, then a
+// body (0 for none), or the bytes from..to of a file: both are ours to free
+fn h2_answer(q: i64, head: i64, body: i64, f: i64, from_at: i64, to: i64) -> i64 {
+    var cn: i64 = list_get(q, SQ_CONN);
+    var c: i64 = 0;
+    raw { c = peek(cn + SC_H2 * 8); }
+    var s: i64 = h2_stream(c, list_get(q, SQ_STREAM));
+    var b: i64 = text_new();
+    var t: i64 = text_new();
+    var l: i64 = text_lines(head);
+    var i: i64 = 1;
+    var none: i64 = f == 0;
+    if body != 0 {
+        if text_len(body) > 0 { none = 0; }
+    }
+    hk_status(b, text_to_int(text_part(head, 9, 3)));
+    while i < list_len(l) {
+        var line: i64 = list_get(l, i);
+        var e: i64 = text_find(line, ": ");
+        if e > 0 {
+            var name: text = text_part(line, 0, e);
+            if text_same(name, "Connection") == 0 { hk_write(b, name, text_part(line, e + 2, text_len(line) - e - 2)); }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    // in pieces when it is longer than a frame
+    var at: i64 = 0;
+    var kind: i64 = 1;
+    var most: i64 = 16384;
+    while at < text_len(b) {
+        var n: i64 = text_len(b) - at;
+        var flags: i64 = 4;
+        if n > most {
+            n = most;
+            flags = 0;
+        }
+        if kind == 1 && none { flags = flags | 1; }
+        h2_nine(t, n, kind, flags, list_get(q, SQ_STREAM));
+        text_add(t, text_part(b, at, n));
+        kind = 9;
+        at = at + n;
+    }
+    if list_get(s, HS2_DONE) == 0 { h2_out(c, t); }
+    text_free(b);
+    text_free(t);
+    if none || list_get(s, HS2_DONE) {
+        list_set(s, HS2_DONE, 1);
+        if f != 0 { file_close(f); }
+        if body != 0 { text_free(body); }
+        return 1;
+    }
+    if f != 0 {
+        list_set(s, HS2_FILE, f);
+        list_set(s, HS2_FROM, from_at);
+        list_set(s, HS2_TO, to);
+    } else {
+        list_set(s, HS2_OUT, body);
+        list_set(s, HS2_TO, text_len(body));
+    }
+    return 1;
+}
+
+// a piece of what s has to send, as far as there is room; 1 when some went
+fn h2_push(c: i64, s: i64) -> i64 {
+    var room: [u8; 16384];
+    var left: i64 = list_get(s, HS2_TO) - list_get(s, HS2_FROM);
+    var n: i64 = left;
+    if list_get(s, HS2_DONE) || (list_get(s, HS2_OUT) == 0 && list_get(s, HS2_FILE) == 0) { return 0; }
+    if n > 16384 { n = 16384; }
+    if n > h2_get(c, H2_WINDOW) { n = h2_get(c, H2_WINDOW); }
+    if n > list_get(s, HS2_WINDOW) { n = list_get(s, HS2_WINDOW); }
+    if n <= 0 && left > 0 { return 0; }
+    var t: i64 = text_new();
+    var part: i64 = 0;
+    if list_get(s, HS2_FILE) != 0 {
+        raw {
+            var got: i64 = file_read_at(list_get(s, HS2_FILE), list_get(s, HS2_FROM), &room[0], n);
+            if failed() || got < n {
+                // shorter than when it was measured
+                text_free(t);
+                return h2_reset(c, list_get(s, HS2_ID), 2);
+            }
+            part = text_from_bytes(&room[0], n);
+        }
+    } else {
+        part = text_part(list_get(s, HS2_OUT), list_get(s, HS2_FROM), n);
+    }
+    h2_nine(t, n, 0, n == left, list_get(s, HS2_ID));
+    text_add(t, part);
+    text_free(part);
+    h2_out(c, t);
+    text_free(t);
+    list_set(s, HS2_FROM, list_get(s, HS2_FROM) + n);
+    list_set(s, HS2_WINDOW, list_get(s, HS2_WINDOW) - n);
+    h2_set(c, H2_WINDOW, h2_get(c, H2_WINDOW) - n);
+    if n == left { list_set(s, HS2_DONE, 1); }
+    return 1;
+}
+
+// ------------------------------------------------------- the connection ---
+
+// what is done goes, those that ask are answered (for 5 ms, then what came
+// meanwhile is looked at), everybody who can sends a piece: 1 when any of it
+// happened
+fn h2_turn(c: i64) -> i64 {
+    var l: i64 = h2_get(c, H2_ALL);
+    var did: i64 = 0;
+    var i: i64 = 0;
+    var began: i64 = time_ms();
+    while i < list_len(l) {
+        if list_get(list_get(l, i), HS2_DONE) {
+            h2_end_stream(c, list_remove(l, i));
+        } else {
+            i = i + 1;
+        }
+    }
+    i = 0;
+    while i < list_len(l) {
+        var s: i64 = list_get(l, i);
+        i = i + 1;
+        if list_get(s, HS2_ASKED) == 1 {
+            list_set(s, HS2_ASKED, 2);
+            sv_ask(h2_get(c, H2_CN), list_get(s, HS2_METHOD), list_get(s, HS2_TARGET), list_get(s, HS2_HEAD), list_get(s, HS2_BODY), 1, list_get(s, HS2_ID));
+            h2_push(c, s);
+            did = 1;
+            if h2_get(c, H2_OVER) == 2 || time_ms() - began > 5 { break; }
+        }
+    }
+    i = 0;
+    while i < list_len(l) && h2_get(c, H2_OVER) != 2 {
+        did = did | h2_push(c, list_get(l, i));
+        i = i + 1;
+    }
+    return did;
+}
+
+// a connection that starts with buf, up to its end
+fn h2_serve(cn: i64, buf: i64) -> i64 {
+    var c: i64 = df_mem(H2_SIZE);
+    var hello: text = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    var idle: i64 = 0;
+    var s: i64 = 0;
+    if c == 0 { return 0; }
+    raw {
+        poke(cn + SC_H2 * 8, c);
+        s = peek(cn + SC_SOCK * 8);
+        if peek(cn + SC_TLS * 8) != 0 { net_nonblocking(s, 1); }
+    }
+    h2_set(c, H2_CN, cn);
+    h2_set(c, H2_IN, buf);
+    h2_set(c, H2_HPACK, hk_new());
+    h2_set(c, H2_WINDOW, 65535);
+    h2_set(c, H2_FIRST, 65535);
+    h2_set(c, H2_FRAME, 16384);
+    h2_set(c, H2_ALL, list_new());
+    h2_set(c, H2_BLOCK, text_new());
+    // ours first: 100 streams at once, room for bodies, headers of 64 KB at
+    // the most; and as much room for all of them together
+    var t: i64 = text_new();
+    h2_nine(t, 18, 4, 0, 0);
+    ht_byte(t, 0);
+    ht_byte(t, 3);
+    h2_four(t, 100);
+    ht_byte(t, 0);
+    ht_byte(t, 4);
+    h2_four(t, H2_BIG);
+    ht_byte(t, 0);
+    ht_byte(t, 6);
+    h2_four(t, HK_MOST);
+    h2_nine(t, 4, 8, 0, 0);
+    h2_four(t, H2_BIG * 4 - 65535);
+    h2_out(c, t);
+    text_free(t);
+    var began: i64 = 0;
+    while h2_get(c, H2_OVER) != 2 {
+        var r: i64 = h2_fill(c);
+        if r < 0 { break; }
+        if began == 0 && text_len(buf) >= 24 {
+            if text_find(buf, hello) != 0 {
+                h2_wrong(c, 1);
+                break;
+            }
+            h2_set(c, H2_AT, 24);
+            began = 1;
+        }
+        if began { while h2_frame(c) { r = 1; } }
+        if h2_get(c, H2_OVER) == 2 { break; }
+        if h2_turn(c) { r = 1; }
+        var busy: i64 = list_len(h2_get(c, H2_ALL)) > 0;
+        if sv_on == 0 && h2_get(c, H2_OVER) == 0 {
+            h2_wrong(c, 0);                  // no more; what there is, yes
+            h2_set(c, H2_OVER, 1);
+        }
+        if h2_get(c, H2_OVER) == 1 && busy == 0 { break; }
+        if r > 0 {
+            idle = 0;
+        } else {
+            // nothing to do until something comes
+            if h2_poll(s, 0, 500) <= 0 { idle = idle + 500; }
+            if idle >= SV_IDLE * (3 - busy * 2) {
+                h2_wrong(c, 0);
+            }
+        }
+    }
+    var l: i64 = h2_get(c, H2_ALL);
+    var i: i64 = 0;
+    while i < list_len(l) {
+        h2_end_stream(c, list_get(l, i));
+        i = i + 1;
+    }
+    list_free(l);
+    hk_free(h2_get(c, H2_HPACK));
+    text_free(h2_get(c, H2_BLOCK));
+    raw { poke(cn + SC_BROKEN * 8, 1); }
+    net_finish(s);
+    h2_drain(c);
+    df_drop(c);
+    return 0;
+}
+
+// what still comes is read for a moment: closing on it would take back our
+// last words
+fn h2_drain(c: i64) -> i64 {
+    var room: [u8; 4096];
+    var until: i64 = time_ms() + 300;
+    raw {
+        var s: i64 = peek(peek(c + H2_CN) + SC_SOCK * 8);
+        while time_ms() < until {
+            var r: i64 = h2_io(c, &room[0], 4096, 0);
+            if r < 0 { return 0; }
+            if r == 0 { h2_poll(s, 0, 50); }
+        }
+    }
+    return 0;
+}
+
+fn server_http2() -> i64 {
+    hk_start_up();
+    sv_h2 = h2_serve;
+    sv_h2_answer = h2_answer;
+    sv_h2_on = 1;
+    return 1;
+}

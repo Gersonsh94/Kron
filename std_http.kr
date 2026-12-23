@@ -3,6 +3,7 @@ kron_domain std_http;
 kron_imports
 acquire_domain "std_file.kr";
 acquire_domain "std_http_text.kr";
+acquire_domain "std_http_own.kr";
 kron_definitions
 
 // =========================================================================
@@ -57,8 +58,11 @@ kron_definitions
 // and one to another host does not take Authorization or Cookie along.
 //
 // Each call waits for its answer: in a program with a window, call it from
-// a thread. Any thread may ask. Not on phones yet: there every request
-// fails with that hint.
+// a thread. Any thread may ask.
+//
+// On phones the requests are Kron's own (std_http_own.kr, HTTP/1.1) over the
+// system's TLS: Java's on Android, whose app needs the INTERNET permission,
+// CFStream on iOS.
 //
 // On a web page the browser asks: another site answers only if it allows
 // the page (CORS), redirects are the browser's, and some headers (Cookie,
@@ -123,7 +127,7 @@ extern "/usr/lib/libcurl.4.dylib", "libcurl.so.4", "libcurl-gnutls.so.4" {
 
 fn ht_fail(e: i64) -> i64 {
     switch e {
-        case 1: { fail "HTTP is not available here" hint "Linux needs libcurl (Debian, Ubuntu: apt install libcurl4); phone apps cannot make requests from Kron yet"; }
+        case 1: { fail "HTTP is not available here" hint "Linux needs libcurl (Debian, Ubuntu: apt install libcurl4)"; }
         case 2: { fail "the server's name was not found" hint "check the address, and that the computer is on the network"; }
         case 3: { fail "could not connect to the server" hint "nothing answers at that address and port, or a firewall is in the way"; }
         case 4: { fail "no secure connection: the server's certificate is not valid, or its TLS is too old" hint "a certificate may be expired, for another name, or signed by nobody this system trusts; check the computer's date too"; }
@@ -457,6 +461,35 @@ fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
     return 0;
 }
 
+// ------------------------------------------------------------ our own ---
+
+fn ht_own(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
+    var at: i64 = ht_host_at(url);
+    var end: i64 = ht_host_end(url);
+    var port: i64 = 80 + (at == 8) * 363;
+    var host: i64 = text_part(url, at, end - at);
+    var colon: i64 = text_find(host, ":");
+    var r: i64 = -3;
+    if colon >= 0 {
+        port = text_to_int_or(text_part(host, colon + 1, text_len(host) - colon - 1), 0);
+        text_free(host);
+        host = text_part(url, at, colon);
+    }
+    var path: i64 = text_part(url, end, text_len(url) - end);
+    if text_starts(path, "/") == 0 {
+        text_free(path);
+        path = text("/");
+        text_add(path, text_part(url, end, text_len(url) - end));
+    }
+    if port > 0 && port < 65536 {
+        raw { r = ho_ask(method, at == 8, host, port, path, headers, body, ht_timeout, peek(st + HS_HEAD * 8), ht_take, st); }
+    }
+    text_free(host);
+    text_free(path);
+    if r < 0 { return 0 - r; }
+    return 0;
+}
+
 // ------------------------------------------------------------- the web ---
 
 fn ht_is_web() -> i64 {
@@ -581,6 +614,8 @@ fn ht_win_open() -> i64 {
                     opt[0] = 2048;           // a Windows without 1.3
                     WinHttpSetOption(s, 84, &opt[0], 4);
                 }
+                opt[0] = 1;                  // HTTP/2 where it is spoken
+                WinHttpSetOption(s, 133, &opt[0], 4);     // (Windows 10 on)
             }
         }
         ht_session = s;
@@ -791,7 +826,12 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, e: i64) -> i64
                 } else if ht_is_web() {
                     why = ht_web(verb, now, send, sent, &st[0]);
                 } else {
-                    why = ht_curl(verb, now, send, sent, &st[0]);
+                    why = HE_LIB;
+                    if java_vm == 0 { why = ht_curl(verb, now, send, sent, &st[0]); }
+                    // a phone; or a Linux without libcurl, for http alone
+                    if why == HE_LIB && (pn_can() || ht_host_at(now) == 7) {
+                        why = ht_own(verb, now, send, sent, &st[0]);
+                    }
                 }
             }
             if st[HS_ERR] != 0 { why = st[HS_ERR]; }

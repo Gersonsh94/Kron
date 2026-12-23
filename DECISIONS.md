@@ -2495,3 +2495,42 @@ and handshakes, wrong ones most of them (also ARM64 under qemu and Windows
 under wine); 3000 sockets in a room, 20 messages to all in 0.35 s; memory the
 same after 6000 connections; bad certificates refused on both systems;
 Chromium; inflate against zlib on 600 inputs, half of them damaged.
+
+# TLS on every system, HTTP/2, the network on phones (23-12-2026)
+
+- **No cryptography of ours.** TLS is always the system's: OpenSSL,
+  LibreSSL, Schannel, Java's, Apple's. What Kron writes is what goes over it.
+- **A server on Windows** (std_tls_win): Schannel takes a key only from a key
+  store, so the PEM one is put in the user's, by CNG (RSA and elliptic) or
+  else by the older CryptoAPI (RSA), under a name made from the key: the same
+  key does not pile up. The certificates that sign it go to the user's
+  intermediate ones, or Schannel would not send them.
+- **HTTP/2 is one worker's per connection**: it reads, calls the app for one
+  request after another and sends the answers in turns, 16 KB of each, as the
+  windows allow. An answer is HTTP/1.1's head turned into HPACK, so app,
+  std_server and server_file did not change. Bodies and headers have limits,
+  and so do requests taken back (a known attack) and blocks of headers that
+  never end.
+- **HPACK written plainly**: the fixed table for the status, no Huffman and
+  nothing remembered. Read, all of it is understood.
+- **WebSockets stay on HTTP/1.1**: a browser opens its own connection for
+  them when the server does not offer them in HTTP/2, and they are looked
+  after by std_server_ws's threads instead of holding a worker.
+- **Phones: a thread between.** Neither Java's nor Apple's TLS gives a socket
+  to wait on. A thread holds the connection and copies to and from a pair of
+  sockets; std_websocket's and std_http_own's end is a socket like any other.
+- **Java looks at stacks.** A thread whose stack pointer is outside the stack
+  the system knows gets a StackOverflowError at once. Kron code called by C
+  moves to a stack of its own, so pn_thread makes threads whose stack, as the
+  system sees it, is already laid out as Kron's, with a mark; __lib_stack
+  sees the mark and stays.
+- **HTTP/3 is not here**: QUIC needs its own transport and TLS's insides,
+  which the systems' libraries do not give in one way.
+
+Tests: `test_http2` (RFC 7541's examples; a server spoken to by hand),
+`test_tls` (RSA and elliptic; under wine the elliptic key is refused, since
+wine's CNG has no PKCS#8). By hand: h2spec (generic, HTTP/2 and HPACK, with
+--strict) on Linux and Windows; h2load; Chromium over HTTP/2 with a WebSocket
+beside it; std_http and std_websocket inside a desktop Java
+(tests/net/java), 700 connections, -Xcheck:jni. CFStream (iOS) and macOS's
+OpenSSL are only compiled: there is no Mac here.

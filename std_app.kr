@@ -2,6 +2,7 @@ kron_program
 kron_domain std_app;
 kron_imports
 acquire_domain "std_window.kr";
+acquire_domain "std_java.kr";
 kron_definitions
 
 // =========================================================================
@@ -123,6 +124,7 @@ fn export ANativeActivity_onCreate(activity: i64, saved: i64, saved_size: u64) {
         poke(cb + 96, c_fn(app_on_queue_destroyed));
     }
     app_activity = activity;
+    raw { java_vm = peek(activity + 8); }    // for the network
     app_mode = 1;
     app_begin();
 }

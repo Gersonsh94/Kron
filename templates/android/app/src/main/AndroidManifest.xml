@@ -2,6 +2,8 @@
 <!-- A Kron app: Android's NativeActivity runs it, with no Java code.
      lib_name is the library's name without "lib" and ".so": libkronapp.so. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- std_http, std_websocket, std_net -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="@string/app_name"
         android:hasCode="false"

@@ -1,0 +1,521 @@
+kron_program
+kron_domain std_phone_net;
+kron_imports
+acquire_domain "std_java.kr";
+acquire_domain "std_net.kr";
+acquire_domain "std_text.kr";
+acquire_domain "std_time.kr";
+acquire_domain "std_deflate.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- TLS on phones, for std_http and std_websocket.
+//
+//   pn_can()                       1 where this module can connect
+//   pn_connect(host, port, ms, e)  a socket on which plain bytes go to and
+//                                  come from host over TLS; -1 with why at
+//                                  e: 2 the name, 3 no connection, 4 the
+//                                  certificate, 5 too slow, 8 it broke
+//
+// Phones have no TLS that C code may call the way computers do. Android's
+// is Java's (SSLSocket), called through JNI; Apple's is behind CFStream. In
+// both the system checks the certificate and the name. A thread holds the
+// connection and carries bytes between it and one end of a pair of sockets;
+// the program has the other end, which it reads and waits for like any
+// other.
+//
+// Java refuses to run on a stack that is not the one the system says the
+// thread has, and Kron code called by C moves to one of its own. So these
+// threads get theirs from pn_thread: a megabyte laid out as Kron wants it,
+// given to the system as the thread's, and marked, so that Kron stays there.
+//
+// Programs do not call this module. An Android app needs
+// <uses-permission android:name="android.permission.INTERNET"/>.
+// =========================================================================
+
+extern "libc.so.6", "libc.so", "/usr/lib/libSystem.B.dylib" {
+    fn pthread_create(out: i64, attr: i64, f: i64, arg: i64) -> i32;
+    fn pthread_join(t: i64, out: i64) -> i32;
+    fn pthread_attr_init(a: i64) -> i32;
+    fn pthread_attr_setstack(a: i64, low: i64, n: i64) -> i32;
+}
+extern "/usr/lib/libSystem.B.dylib" {
+    fn dlsym(lib: i64, name: i64) -> i64;
+}
+extern "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation" {
+    fn CFStringCreateWithCString(a: i64, s: i64, encoding: u32) -> i64;
+    fn CFRelease(x: i64);
+    fn CFReadStreamSetProperty(r: i64, key: i64, value: i64) -> u8;
+    fn CFWriteStreamSetProperty(w: i64, key: i64, value: i64) -> u8;
+    fn CFReadStreamOpen(r: i64) -> u8;
+    fn CFWriteStreamOpen(w: i64) -> u8;
+    fn CFReadStreamClose(r: i64);
+    fn CFWriteStreamClose(w: i64);
+    fn CFReadStreamGetStatus(r: i64) -> i64;
+    fn CFWriteStreamGetStatus(w: i64) -> i64;
+    fn CFReadStreamHasBytesAvailable(r: i64) -> u8;
+    fn CFWriteStreamCanAcceptBytes(w: i64) -> u8;
+    fn CFReadStreamRead(r: i64, p: i64, n: i64) -> i64;
+    fn CFWriteStreamWrite(w: i64, p: i64, n: i64) -> i64;
+    fn CFWriteStreamCopyError(w: i64) -> i64;
+    fn CFReadStreamCopyError(r: i64) -> i64;
+    fn CFErrorGetCode(e: i64) -> i64;
+    fn CFStreamCreatePairWithSocketToHost(a: i64, host: i64, port: u32, r: i64, w: i64);
+}
+
+// a connection's block, the carrying thread's to free
+const PN_FD: i64 = 0;                    // the thread's end of the pair
+const PN_PORT: i64 = 8;
+const PN_MS: i64 = 16;
+const PN_OUT: i64 = 24;                  // Java: the socket's OutputStream
+const PN_SOCK: i64 = 32;                 // Java: the SSLSocket
+const PN_HOST: i64 = 40;                 // 300 bytes, and a 0
+const PN_OVER: i64 = 344;                // Java: pn_java_out is done with this
+const PN_SIZE: i64 = 352;
+
+// a thread's megabyte, from its start: what Kron keeps of a thread, then at
+const PT_ID: i64 = 0xFFE8;               // the system's number for it
+const PT_STATE: i64 = 0xFFF0;            // 0 free, 1 running, 2 has ended
+const PT_MARK: i64 = 0xFFF8;             // "KRONSTK1", for __lib_stack
+const PT_LOW: i64 = 0x10000;             // the stack, from here to the end
+
+shared var pt_all: [i64; 512];
+shared var pt_n: i64;
+
+// f (an export, by c_fn) run with arg by a thread Java can work with: its
+// megabyte, 0 when there can be none
+fn pn_thread(f: i64, arg: i64) -> i64 {
+    var attr: [i64; 32];
+    var t: [i64; 1];
+    var a: i64 = 0;
+    var i: i64 = 0;
+    lock_take(28);
+    raw {
+        while i < pt_n && a == 0 {
+            a = pt_all[i];
+            if peek(a + PT_STATE) == 2 {
+                pthread_join(peek(a + PT_ID), 0);
+                poke(a + PT_STATE, 0);
+            }
+            if peek(a + PT_STATE) != 0 { a = 0; }
+            i = i + 1;
+        }
+        if a == 0 && pt_n < 512 {
+            var m: i64 = hp_os_alloc(0x200000);
+            if m != 0 {
+                a = (m + 0xFFFFF) & (0 - 0x100000);
+                pt_all[pt_n] = a;
+                pt_n = pt_n + 1;
+            }
+        }
+        if a != 0 {
+            hp_zero(a, 256);
+            poke(a + 104, a);
+            poke(a + PT_MARK, 0x4B524F4E53544B31);
+            poke(a + PT_STATE, 1);
+            pthread_attr_init(&attr[0]);
+            i = pthread_attr_setstack(&attr[0], a + PT_LOW, 0x100000 - PT_LOW);
+            if i == 0 { i = pthread_create(&t[0], &attr[0], f, arg); }
+            if failed() || i != 0 {
+                poke(a + PT_STATE, 0);
+                a = 0;
+            } else {
+                poke(a + PT_ID, t[0]);
+            }
+        }
+    }
+    lock_give(28);
+    return a;
+}
+
+// the last thing such a thread does: its megabyte can be another's, once
+// whoever takes it has waited for the thread to be gone
+fn pn_ended() -> i64 {
+    var here: [i64; 1];
+    raw {
+        var a: i64 = &here[0];
+        poke((a & (0 - 0x100000)) + PT_STATE, 2);
+    }
+    return 0;
+}
+
+fn pn_apple() -> i64 {
+    var r: i64 = 0;
+    if target_os() == 2 {
+        raw { r = syscall(1100); }           // 1 macOS and iOS, 2 the web
+    }
+    return r == 1;
+}
+
+fn pn_can() -> i64 {
+    return java_vm != 0 || pn_apple();
+}
+
+// all the n bytes at p into fd; 0 when the program closed its end
+fn pn_give(fd: i64, p: i64, n: i64) -> i64 {
+    var at: i64 = 0;
+    while at < n {
+        var r: i64 = net_sys_send(fd, p + at, n - at);
+        if r <= 0 { return 0; }
+        at = at + r;
+    }
+    return 1;
+}
+
+// the first byte the program reads: how the opening went
+fn pn_tell(fd: i64, e: i64) -> i64 {
+    var b: [i64; 1];
+    var r: i64 = 0;
+    b[0] = e;
+    raw { r = pn_give(fd, &b[0], 1); }
+    return r;
+}
+
+// ---------------------------------------------------------------- Java ---
+
+// a function of the environment, by its place in JNI's table
+fn jn(env: i64, k: i64, a: i64, b: i64, c: i64) -> i64 {
+    var r: i64 = 0;
+    raw { r = c_call(peek(peek(env) + k * 8), env, a, b, c); }
+    return r;
+}
+
+fn jn_int(x: i64) -> i64 {
+    return (x << 32) >> 32;
+}
+
+fn jn_failed(env: i64) -> i64 {
+    return jn(env, 228, 0, 0, 0) & 255;      // ExceptionCheck
+}
+
+fn jn_class(env: i64, name: i64) -> i64 {
+    if jn_failed(env) { return 0; }
+    return jn(env, 6, name, 0, 0);
+}
+
+// a method called with the arguments at args (jvalues): an object's when
+// obj is one, else class cls's own (kind 36 Object, 51 int, 63 void, 116 an
+// Object from a class). Nothing is done once something was thrown.
+fn jn_do(env: i64, kind: i64, obj: i64, cls: i64, name: i64, sig: i64, args: i64) -> i64 {
+    var find: i64 = 33;
+    var on: i64 = obj;
+    if jn_failed(env) { return 0; }
+    if kind == 116 {
+        find = 113;
+        on = cls;
+    }
+    var m: i64 = jn(env, find, cls, name, sig);
+    if m == 0 || jn_failed(env) { return 0; }
+    return jn(env, kind, on, m, args);
+}
+
+// what was thrown, as this module's number; and it is thrown no more
+fn jn_why(env: i64) -> i64 {
+    var x: i64 = jn(env, 15, 0, 0, 0);
+    jn(env, 17, 0, 0, 0);
+    if x == 0 { return 0; }
+    if jn(env, 32, x, jn_class(env, "java/net/UnknownHostException"), 0) & 255 { return 2; }
+    if jn(env, 32, x, jn_class(env, "java/net/SocketTimeoutException"), 0) & 255 { return 5; }
+    if jn(env, 32, x, jn_class(env, "javax/net/ssl/SSLException"), 0) & 255 { return 4; }
+    if jn(env, 32, x, jn_class(env, "java/net/ConnectException"), 0) & 255 { return 3; }
+    if jn(env, 32, x, jn_class(env, "java/net/NoRouteToHostException"), 0) & 255 { return 3; }
+    if jn(env, 32, x, jn_class(env, "java/lang/SecurityException"), 0) & 255 { return 3; }
+    return 8;
+}
+
+fn jn_attach() -> i64 {
+    var env: [i64; 1];
+    env[0] = 0;
+    raw { c_call(peek(peek(java_vm) + 7 * 8), java_vm, &env[0], 0); }
+    return env[0];
+}
+
+fn jn_detach() -> i64 {
+    raw { c_call(peek(peek(java_vm) + 5 * 8), java_vm); }
+    return 0;
+}
+
+// The connection: an SSLSocket over a Socket, the name checked as HTTPS
+// does. Its global reference, 0 when something was thrown.
+fn jn_open(env: i64, c: i64) -> i64 {
+    var a: [i64; 4];
+    var sock: i64 = jn_class(env, "java/net/Socket");
+    var addr: i64 = jn_class(env, "java/net/InetSocketAddress");
+    var fac: i64 = jn_class(env, "javax/net/ssl/SSLSocketFactory");
+    var ssl: i64 = jn_class(env, "javax/net/ssl/SSLSocket");
+    var par: i64 = jn_class(env, "javax/net/ssl/SSLParameters");
+    raw {
+        var host: i64 = jn(env, 167, c + PN_HOST, 0, 0);
+        a[0] = host;
+        a[1] = peek(c + PN_PORT);
+        // NewObjectA
+        var to: i64 = jn(env, 30, addr, jn(env, 33, addr, "<init>", "(Ljava/lang/String;I)V"), &a[0]);
+        if jn_failed(env) { return 0; }
+        var s: i64 = jn(env, 30, sock, jn(env, 33, sock, "<init>", "()V"), &a[0]);
+        a[0] = to;
+        a[1] = peek(c + PN_MS);
+        jn_do(env, 63, s, sock, "connect", "(Ljava/net/SocketAddress;I)V", &a[0]);
+        a[0] = 1;
+        jn_do(env, 63, s, sock, "setTcpNoDelay", "(Z)V", &a[0]);
+        var f: i64 = jn_do(env, 116, 0, fac, "getDefault", "()Ljavax/net/SocketFactory;", &a[0]);
+        a[0] = s;
+        a[1] = host;
+        a[2] = peek(c + PN_PORT);
+        a[3] = 1;
+        var t: i64 = jn_do(env, 36, f, fac, "createSocket", "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;", &a[0]);
+        // without this an SSLSocket takes any name's certificate
+        var p: i64 = jn_do(env, 36, t, ssl, "getSSLParameters", "()Ljavax/net/ssl/SSLParameters;", &a[0]);
+        if jn_failed(env) { return 0; }
+        a[0] = jn(env, 167, "HTTPS", 0, 0);
+        jn_do(env, 63, p, par, "setEndpointIdentificationAlgorithm", "(Ljava/lang/String;)V", &a[0]);
+        a[0] = p;
+        jn_do(env, 63, t, ssl, "setSSLParameters", "(Ljavax/net/ssl/SSLParameters;)V", &a[0]);
+        a[0] = peek(c + PN_MS);
+        jn_do(env, 63, t, sock, "setSoTimeout", "(I)V", &a[0]);
+        jn_do(env, 63, t, ssl, "startHandshake", "()V", &a[0]);
+        a[0] = 0;
+        jn_do(env, 63, t, sock, "setSoTimeout", "(I)V", &a[0]);
+        if jn_failed(env) { return 0; }
+        return jn(env, 21, t, 0, 0);         // NewGlobalRef
+    }
+    return 0;
+}
+
+// what the program sends, until it closes its end; then the connection
+fn export pn_java_out(c: i64) -> i64 {
+    var room: [u8; 16384];
+    var a: [i64; 3];
+    var env: i64 = jn_attach();
+    var cls: i64 = jn_class(env, "java/io/OutputStream");
+    var arr: i64 = jn(env, 176, 16384, 0, 0);          // NewByteArray
+    raw {
+        var write: i64 = jn(env, 33, cls, "write", "([BII)V");
+        while 1 {
+            var n: i64 = net_sys_recv(peek(c + PN_FD), &room[0], 16384);
+            if n <= 0 { break; }
+            c_call(peek(peek(env) + 208 * 8), env, arr, 0, n, &room[0]);     // SetByteArrayRegion
+            a[0] = arr;
+            a[1] = 0;
+            a[2] = n;
+            jn(env, 63, peek(c + PN_OUT), write, &a[0]);
+            if jn_failed(env) { break; }
+        }
+        jn(env, 17, 0, 0, 0);
+        jn_do(env, 63, peek(c + PN_SOCK), jn_class(env, "java/net/Socket"), "close", "()V", &a[0]);
+        jn(env, 17, 0, 0, 0);
+        poke(c + PN_OVER, 1);
+    }
+    jn_detach();
+    pn_ended();
+    return 0;
+}
+
+fn export pn_java(c: i64) -> i64 {
+    var room: [u8; 16384];
+    var a: [i64; 3];
+    var env: i64 = jn_attach();
+    var fd: i64 = 0;
+    raw {
+        fd = peek(c + PN_FD);
+        if env == 0 {
+            pn_tell(fd, 8);
+            net_sys_close(fd);
+            df_drop(c);
+            return 0;
+        }
+        var s: i64 = jn_open(env, c);
+        var sock: i64 = jn_class(env, "java/net/Socket");
+        var in_cls: i64 = jn_class(env, "java/io/InputStream");
+        var in_s: i64 = jn_do(env, 36, s, sock, "getInputStream", "()Ljava/io/InputStream;", &a[0]);
+        var out_s: i64 = jn_do(env, 36, s, sock, "getOutputStream", "()Ljava/io/OutputStream;", &a[0]);
+        var e: i64 = 0;
+        if jn_failed(env) { e = jn_why(env); }
+        if s == 0 && e == 0 { e = 8; }
+        if e != 0 {
+            if s != 0 { jn(env, 22, s, 0, 0); }
+        } else {
+            poke(c + PN_SOCK, s);
+            out_s = jn(env, 21, out_s, 0, 0);
+            poke(c + PN_OUT, out_s);
+            if pn_thread(c_fn(pn_java_out), c) == 0 { e = 8; }
+        }
+        pn_tell(fd, e);
+        if e == 0 {
+            var arr: i64 = jn(env, 176, 16384, 0, 0);
+            var read: i64 = jn(env, 33, in_cls, "read", "([B)I");
+            a[0] = arr;
+            while 1 {
+                var n: i64 = jn_int(jn(env, 51, in_s, read, &a[0]));
+                if jn_failed(env) || n <= 0 { break; }
+                c_call(peek(peek(env) + 200 * 8), env, arr, 0, n, &room[0]);     // GetByteArrayRegion
+                if pn_give(fd, &room[0], n) == 0 { break; }
+            }
+            jn(env, 17, 0, 0, 0);
+            // the program reads the end; when it closes, the other ends too
+            net_finish(fd);
+            while peek(c + PN_OVER) == 0 { time_sleep(2); }
+            jn(env, 22, s, 0, 0);            // DeleteGlobalRef
+            jn(env, 22, out_s, 0, 0);
+        }
+        net_sys_close(fd);
+        df_drop(c);
+    }
+    jn_detach();
+    pn_ended();
+    return 0;
+}
+
+// --------------------------------------------------------------- Apple ---
+
+// a constant of the system's frameworks, by its name
+fn pn_constant(name: i64) -> i64 {
+    var p: i64 = 0;
+    raw {
+        p = dlsym(-2, name);
+        if p != 0 { p = peek(p); }
+    }
+    return p;
+}
+
+fn pn_apple_why(r: i64, w: i64) -> i64 {
+    var x: i64 = 0;
+    var k: i64 = 0;
+    raw {
+        x = CFWriteStreamCopyError(w);
+        if x == 0 { x = CFReadStreamCopyError(r); }
+        if x == 0 { return 8; }
+        k = CFErrorGetCode(x);
+        CFRelease(x);
+    }
+    if k <= -9800 && k >= -9899 { return 4; }
+    if k == 1 || k == 2 || k == 8 { return 2; }
+    if k == 60 { return 5; }
+    if k == 61 || k == 51 || k == 65 { return 3; }
+    return 8;
+}
+
+fn pn_cf(c: i64) -> i64 {
+    var room: [u8; 16384];
+    var rw: [i64; 2];
+    var fd: i64 = 0;
+    var e: i64 = 0;
+    raw {
+        fd = peek(c + PN_FD);
+        var host: i64 = CFStringCreateWithCString(0, c + PN_HOST, 0x08000100);
+        CFStreamCreatePairWithSocketToHost(0, host, peek(c + PN_PORT), &rw[0], &rw[0] + 1);
+        CFRelease(host);
+        var r: i64 = rw[0];
+        var w: i64 = rw[1];
+        var level: i64 = pn_constant("kCFStreamPropertySocketSecurityLevel");
+        var tls: i64 = pn_constant("kCFStreamSocketSecurityLevelNegotiatedSSL");
+        var until: i64 = time_ms() + peek(c + PN_MS);
+        // no property, no TLS: then nothing is sent at all
+        if level == 0 || tls == 0 || r == 0 || w == 0 {
+            e = 8;
+        } else if CFReadStreamSetProperty(r, level, tls) == 0 || CFWriteStreamSetProperty(w, level, tls) == 0 {
+            e = 8;
+        } else if CFReadStreamOpen(r) == 0 || CFWriteStreamOpen(w) == 0 {
+            e = pn_apple_why(r, w);
+        }
+        while e == 0 && CFWriteStreamCanAcceptBytes(w) == 0 {
+            if CFWriteStreamGetStatus(w) == 7 || CFReadStreamGetStatus(r) == 7 { e = pn_apple_why(r, w); }
+            if e == 0 && time_ms() > until { e = 5; }
+            if e == 0 { time_sleep(5); }
+        }
+        if e == 0 && CFWriteStreamGetStatus(w) == 7 { e = pn_apple_why(r, w); }
+        pn_tell(fd, e);
+        var there: i64 = 1;                  // more may come
+        while e == 0 {
+            var idle: i64 = 1;
+            var n: i64 = 0;
+            if there && CFReadStreamHasBytesAvailable(r) != 0 {
+                n = CFReadStreamRead(r, &room[0], 16384);
+                if n <= 0 {
+                    there = 0;
+                    net_finish(fd);
+                } else if pn_give(fd, &room[0], n) == 0 {
+                    break;
+                }
+                idle = 0;
+            } else if there {
+                n = CFReadStreamGetStatus(r);
+                if n >= 5 {
+                    there = 0;
+                    net_finish(fd);
+                }
+            }
+            var wait: i64 = 0;
+            if idle { wait = 4; }
+            if net_sys_poll(fd, wait) > 0 {
+                n = net_sys_recv(fd, &room[0], 16384);
+                if n <= 0 { break; }
+                var at: i64 = 0;
+                while at < n {
+                    var k: i64 = CFWriteStreamWrite(w, &room[0] + at, n - at);
+                    if k <= 0 { break; }
+                    at = at + k;
+                }
+                if at < n { break; }
+            }
+        }
+        if r != 0 { CFReadStreamClose(r); CFRelease(r); }
+        if w != 0 { CFWriteStreamClose(w); CFRelease(w); }
+        net_sys_close(fd);
+        df_drop(c);
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------- connecting ---
+
+fn pn_connect(host: i64, port: i64, ms: i64, e: i64) -> i64 {
+    var two: [i64; 1];
+    var one: [i64; 1];
+    var n: i64 = text_len(host);
+    var c: i64 = df_mem(PN_SIZE);
+    var r: i64 = 0;
+    raw {
+        poke(e, 8);
+        if c == 0 { return -1; }
+        if n > 299 {
+            poke(e, 2);
+            df_drop(c);
+            return -1;
+        }
+        // socketpair(AF_UNIX, SOCK_STREAM): two numbers of 32 bits
+        if syscall(53, 1, 1, 0, &two[0]) < 0 {
+            df_drop(c);
+            return -1;
+        }
+        var mine: i64 = two[0] & 0xFFFFFFFF;
+        var its: i64 = (two[0] >> 32) & 0xFFFFFFFF;
+        if pn_apple() {
+            one[0] = 1;                      // SO_NOSIGPIPE, as a socket's
+            syscall(NET_SYS_SETSOCKOPT, mine, 0xFFFF, 0x1022, &one[0], 4);
+            syscall(NET_SYS_SETSOCKOPT, its, 0xFFFF, 0x1022, &one[0], 4);
+        }
+        poke(c + PN_FD, its);
+        poke(c + PN_PORT, port);
+        poke(c + PN_MS, ms);
+        hp_copy(c + PN_HOST, text_view(host), n);
+        if java_vm != 0 {
+            r = pn_thread(c_fn(pn_java), c);
+        } else {
+            r = thread_start(&pn_cf, c);
+        }
+        if failed() || r == 0 {
+            net_sys_close(mine);
+            net_sys_close(its);
+            df_drop(c);
+            return -1;
+        }
+        one[0] = 0;
+        r = 0;
+        if net_sys_poll(mine, ms + 1000) > 0 { r = net_sys_recv(mine, &one[0], 1); }
+        if r == 1 && one[0] == 0 { return mine; }
+        poke(e, 5);
+        if r == 1 { poke(e, one[0]); }
+        net_sys_close(mine);
+    }
+    return -1;
+}

@@ -2,10 +2,12 @@ kron_program
 kron_domain std_tls;
 kron_imports
 acquire_domain "std_server.kr";
+acquire_domain "std_http2.kr";
+acquire_domain "std_tls_win.kr";
 kron_definitions
 
 // =========================================================================
-// Kron standard library -- HTTPS for std_server, on Linux.
+// Kron standard library -- HTTPS for std_server.
 //
 //     server_tls("fullchain.pem", "privkey.pem");
 //     server_run(443, app);
@@ -15,16 +17,19 @@ kron_definitions
 //                                  that sign it, in that order) and its key
 //                                  in PEM files, as certbot leaves them
 //
-// The encryption is the system's OpenSSL (libssl.so.3 or 1.1), TLS 1.2 or
-// newer. On Windows and macOS server_tls fails: there, and wherever
-// certificates should renew by themselves, put Caddy or nginx in front and
-// use server_run_local. The files are read once: after renewing them, start
-// the server again.
+// The encryption is the system's, TLS 1.2 or newer: OpenSSL on Linux
+// (libssl.so.3 or 1.1) and macOS (Homebrew's openssl@3, or else the
+// system's own LibreSSL), Schannel on Windows, which keeps a copy of the key
+// in this user's key store (std_tls_win.kr). The files are read once: after
+// renewing them, start the server again. Where certificates should renew by
+// themselves, Caddy or nginx in front of server_run_local do that.
+//
+// HTTP/2 comes with it (std_http2.kr), for those who ask for it.
 //
 // This is the server's side. Asking an https address is std_http's.
 // =========================================================================
 
-extern "libssl.so.3", "libssl.so.1.1" {
+extern "libssl.so.3", "libssl.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib", "/usr/lib/libssl.48.dylib" {
     fn TLS_server_method() -> i64;
     fn SSL_CTX_new(method: i64) -> i64;
     fn SSL_CTX_free(ctx: i64);
@@ -40,15 +45,57 @@ extern "libssl.so.3", "libssl.so.1.1" {
     fn SSL_get_error(ssl: i64, r: i32) -> i32;
     fn SSL_shutdown(ssl: i64) -> i32;
     fn SSL_free(ssl: i64);
+    fn SSL_CTX_set_alpn_select_cb(ctx: i64, f: i64, arg: i64);
+    fn SSL_get0_alpn_selected(ssl: i64, p: i64, n: i64);
 }
-extern "libcrypto.so.3", "libcrypto.so.1.1" {
+extern "libcrypto.so.3", "libcrypto.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/lib/libcrypto.46.dylib" {
     fn ERR_clear_error();
 }
-extern "libc.so.6" {
+extern "libc.so.6", "/usr/lib/libSystem.B.dylib" {
     fn signal(n: i32, what: i64) -> i64;
 }
 
 shared var tl_ctx: i64;
+
+// of the protocols a client offers (a length and a name each), HTTP/2 if it
+// is there, else HTTP/1.1
+fn export kron_tls_alpn(ssl: i64, out: i64, out_n: i64, offered: i64, n: u32, arg: i64) -> i32 {
+    var i: i64 = 0;
+    var one: i64 = 0;
+    raw {
+        while i < n {
+            var l: i64 = peek8(offered + i);
+            var p: i64 = offered + i + 1;
+            if i + 1 + l > n { break; }
+            if l == 2 && peek8(p) == 104 && peek8(p + 1) == 50 {
+                poke(out, p);
+                poke8(out_n, 2);
+                return 0;
+            }
+            if l == 8 && peek(p) == 0x312E312F70747468 { one = p; }
+            i = i + 1 + l;
+        }
+        if one != 0 {
+            poke(out, one);
+            poke8(out_n, 8);
+            return 0;
+        }
+    }
+    return 3;                                // SSL_TLSEXT_ERR_NOACK
+}
+
+fn tl_h2(ssl: i64) -> i64 {
+    var p: [i64; 1];
+    var n: [i64; 1];
+    p[0] = 0;
+    n[0] = 0;
+    raw {
+        SSL_get0_alpn_selected(ssl, &p[0], &n[0]);
+        if (n[0] & 0xFFFFFFFF) != 2 { return 0; }
+        return peek8(p[0]) == 104 && peek8(p[0] + 1) == 50;
+    }
+    return 0;
+}
 
 fn tl_open(s: i64) -> i64 {
     var ssl: i64 = 0;
@@ -118,20 +165,79 @@ fn tl_try(ssl: i64, p: i64, n: i64, what: i64) -> i64 {
     return -1;
 }
 
+// ------------------------------------------------------------ Windows ---
+
+fn tl_win_open(s: i64) -> i64 {
+    var why: [i64; 1];
+    var c: i64 = 0;
+    net_nonblocking(s, 1);
+    if failed() { return 0; }
+    raw { c = sc_accept(s, &tw_cred[0], SV_IDLE, &why[0]); }
+    return c;
+}
+
+// one try after another, until the network has let nothing by for SV_IDLE
+fn tl_win_go(c: i64, p: i64, n: i64, what: i64) -> i64 {
+    var f: [i64; 2];
+    var r: i64 = 0;
+    var until: i64 = time_ms() + SV_IDLE;
+    while 1 {
+        r = sc_try(c, p, n, what);
+        if r > 0 { return r; }
+        if r < 0 || time_ms() > until { return 0; }
+        raw {
+            f[0] = peek(c + SH_SOCK);
+            f[1] = 768;
+            if what == 1 { f[1] = 16; }
+            net_int(call p_poll(&f[0], 1, 200));
+        }
+    }
+    return 0;
+}
+
+fn tl_win_read(c: i64, p: i64, n: i64) -> i64 { return tl_win_go(c, p, n, 0); }
+fn tl_win_write(c: i64, p: i64, n: i64) -> i64 { return tl_win_go(c, p, n, 1); }
+
+fn tl_win_close(c: i64) -> i64 {
+    sc_try(c, 0, 0, 3);
+    return sc_try(c, 0, 0, 2);
+}
+
+fn tl_win(cert: i64, key: i64) -> i64 {
+    if tw_open(cert, key) == 0 {
+        switch tw_why {
+            case 1: { fail "the certificate could not be read" hint "a PEM file, the server's certificate first"; }
+            case 2: { fail "the key could not be read" hint "a PEM file without a password, that this user may read, and of this certificate"; }
+        }
+        fail "Windows did not take the certificate" hint "are the certificate and the key the two files made together?";
+    }
+    sv_tls_open = tl_win_open;
+    sv_tls_read = tl_win_read;
+    sv_tls_write = tl_win_write;
+    sv_tls_close = tl_win_close;
+    sv_tls_try = sc_try;
+    sv_tls_h2 = sc_is_h2;
+    sc_h2 = 1;
+    server_http2();
+    sv_secure = 1;
+    return 1;
+}
+
 fn server_tls(cert: i64, key: i64) -> i64 {
     var ctx: i64 = 0;
     var under: i64 = 0;
     if target_os() == 2 {
         raw { under = syscall(1100); }       // 1 macOS, 2 the web
     }
-    if target_os() != 2 || under == 1 || under == 2 {
-        fail "https for a server is on Linux only" hint "put Caddy or nginx in front, and use server_run_local";
+    if under == 2 {
+        fail "a web page cannot be a server" hint "build it for Windows, Linux or macOS";
     }
+    if target_os() == 1 { return tl_win(cert, key); }
     raw {
         ctx = SSL_CTX_new(TLS_server_method());
     }
     if failed() || ctx == 0 {
-        fail "OpenSSL is not on this system" hint "install it (Debian, Ubuntu: apt install libssl3)";
+        fail "OpenSSL is not on this system" hint "install it (Debian, Ubuntu: apt install libssl3; macOS: brew install openssl@3)";
     }
     raw {
         SSL_CTX_ctrl(ctx, 123, 0x0303, 0);   // the least: TLS 1.2
@@ -148,6 +254,7 @@ fn server_tls(cert: i64, key: i64) -> i64 {
             SSL_CTX_free(ctx);
             fail "the key is not this certificate's" hint "use the two files made together";
         }
+        SSL_CTX_set_alpn_select_cb(ctx, c_fn(kron_tls_alpn), 0);
         signal(13, 1);                       // a peer that leaves is an error
     }                                        // to SSL_write, not SIGPIPE
     tl_ctx = ctx;
@@ -156,6 +263,8 @@ fn server_tls(cert: i64, key: i64) -> i64 {
     sv_tls_write = tl_write;
     sv_tls_close = tl_close;
     sv_tls_try = tl_try;
+    sv_tls_h2 = tl_h2;
+    server_http2();
     sv_secure = 1;
     return 1;
 }

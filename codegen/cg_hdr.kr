@@ -3136,6 +3136,25 @@ fn cg_emit_hdrlib_elf() -> i64 {
     emit_cstr("    mov rax, 186\n");
     emit_cstr("    syscall\n");
     emit_cstr("    mov r12, rax\n");
+    // A thread whose own stack was laid out as one of ours (std_phone_net:
+    // Java looks where its threads' stacks are) stays on it: a mark at 0xFFF8
+    // of its megabyte. That place may not be memory, so it is the system that
+    // looks first: rt_sigprocmask with no such "how" answers EINVAL once it
+    // has read the set, EFAULT when it cannot.
+    emit_cstr("    mov rsi, rsp\n");
+    emit_cstr("    shr rsi, 20\n");
+    emit_cstr("    shl rsi, 20\n");
+    emit_cstr("    add rsi, 0xFFF8\n");
+    emit_cstr("    mov rax, 14\n");
+    emit_cstr("    mov rdi, 99\n");
+    emit_cstr("    xor rdx, rdx\n");
+    emit_cstr("    mov r10, 8\n");
+    emit_cstr("    syscall\n");
+    emit_cstr("    cmp rax, -22\n");
+    emit_cstr("    jne .ls_lock\n");
+    emit_cstr("    mov rax, 0x4B524F4E53544B31\n");
+    emit_cstr("    cmp rax, [rsi]\n");
+    emit_cstr("    je .ls_stay\n");
     emit_cstr(".ls_lock:\n");
     emit_cstr("    lea rdi, [rel __lib_lock]\n");
     emit_cstr("    mov eax, 1\n");

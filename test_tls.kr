@@ -1,0 +1,58 @@
+kron_program
+kron_domain test_tls;
+kron_imports
+acquire_domain "std_tls.kr";
+acquire_domain "std_http.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: a server's https (std_tls) and what a client thinks of it
+//
+// Two servers, one with an RSA key, one with an elliptic one, whose
+// certificates are signed by nobody: the handshake gets as far as the
+// certificate, and std_http has to refuse it, saying so. Files that are not
+// there, that are no certificate, and two that are not a pair.
+//
+// Run from the repository's folder. Expected output:
+// tests/expected/test_tls.txt
+// =========================================================================
+
+const PORT: i64 = 47163;
+
+fn app(q: i64) -> i64 {
+    return server_text(q, 200, "hello\n");
+}
+
+fn serve(k: i64) -> i64 {
+    server_run_local(PORT + k, app);
+    if failed() { print_fail(); }
+    return k;
+}
+
+fn try_one(name: text, k: i64) -> i64 {
+    server_tls("tests/tls/" + name + ".crt", "tests/tls/" + name + ".key");
+    if failed() { print_fail(); return 0; }
+    say(name + ": taken");
+    var h: i64 = thread_start(&serve, k);
+    time_sleep(300);
+    var r: i64 = http_get("https://localhost:" + text_from_int(PORT + k) + "/");
+    if failed() { print_fail(); } else { say("it was let through"); }
+    server_stop();
+    thread_wait(h);
+    return r;
+}
+
+fn main() -> i64 {
+    try_one("rsa", 0);
+    try_one("ec", 1);
+    // 1 each time: refused
+    server_tls("tests/tls/none.crt", "tests/tls/rsa.key");
+    print(failed());
+    server_tls("tests/tls/rsa.key", "tests/tls/rsa.key");
+    print(failed());
+    server_tls("tests/tls/rsa.crt", "tests/tls/none.key");
+    print(failed());
+    server_tls("tests/tls/rsa.crt", "tests/tls/ec.key");
+    print(failed());
+    return 0;
+}

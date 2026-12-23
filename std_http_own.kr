@@ -1,0 +1,215 @@
+kron_program
+kron_domain std_http_own;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_dns.kr";
+acquire_domain "std_http_text.kr";
+acquire_domain "std_time.kr";
+acquire_domain "std_phone_net.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- HTTP/1.1 in Kron itself, for std_http where the
+// system has no library that does it: on phones.
+//
+//   ho_ask(method, secure, host, port, path, headers, body, ms, head, take, st)
+//        one request, its connection its own. The status, or under 0 a
+//        number of std_http's (-HE_). The headers go to the text head, the
+//        body's bytes to take(st, address, n), which gives 0 to stop it
+//
+// Programs do not call this module.
+// =========================================================================
+
+// more bytes at the end of buf: how many, 0 at the end, -5 too slow
+fn ho_more(s: i64, buf: i64, ms: i64) -> i64 {
+    var room: [u8; 16384];
+    var n: i64 = 0;
+    if net_sys_poll(s, ms) <= 0 { return -5; }
+    raw {
+        n = net_sys_recv(s, &room[0], 16384);
+        if n <= 0 { return 0; }
+        var part: i64 = text_from_bytes(&room[0], n);
+        text_add(buf, part);
+        text_free(part);
+    }
+    return n;
+}
+
+fn ho_send(s: i64, x: i64) -> i64 {
+    var at: i64 = 0;
+    var n: i64 = text_len(x);
+    var p: i64 = 0;
+    raw { p = text_view(x); }
+    while at < n {
+        var r: i64 = net_sys_send(s, p + at, n - at);
+        if r <= 0 { return 0; }
+        at = at + r;
+    }
+    return 1;
+}
+
+// the first n bytes of buf to take, and out of it
+fn ho_hand(buf: i64, n: i64, take: fn(i64, i64, i64) -> i64, st: i64) -> i64 {
+    var ok: i64 = 1;
+    if n > 0 {
+        raw { ok = take(st, text_view(buf), n); }
+    }
+    ho_drop(buf, n);
+    return ok;
+}
+
+fn ho_drop(buf: i64, n: i64) -> i64 {
+    var rest: i64 = text_part(buf, n, text_len(buf) - n);
+    text_clear(buf);
+    text_add(buf, rest);
+    text_free(rest);
+    return 0;
+}
+
+// the number a chunk starts with, in hexadecimal; -1 when it is none
+fn ho_hex(x: i64) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < text_len(x) {
+        var c: i64 = text_at(x, i);
+        if c == 59 || c == 32 { break; }     // an extension
+        if c >= 97 { c = c - 32; }
+        if c >= 65 && c <= 70 { c = c - 7; }
+        c = c - 48;
+        if c < 0 || c > 15 || i > 14 { return -1; }
+        n = n * 16 + c;
+        i = i + 1;
+    }
+    if i == 0 { return -1; }
+    return n;
+}
+
+fn ho_body(s: i64, buf: i64, left: i64, ms: i64, take: fn(i64, i64, i64) -> i64, st: i64) -> i64 {
+    var need: i64 = left;
+    while need != 0 {
+        var n: i64 = text_len(buf);
+        if need > 0 && n > need { n = need; }
+        if n > 0 {
+            if ho_hand(buf, n, take, st) == 0 { return -8; }
+            if need > 0 { need = need - n; }
+        } else {
+            n = ho_more(s, buf, ms);
+            if n < 0 { return n; }
+            if n == 0 {
+                if need < 0 { return 0; }    // no length: to the end
+                return -8;
+            }
+        }
+    }
+    return 0;
+}
+
+fn ho_chunks(s: i64, buf: i64, ms: i64, take: fn(i64, i64, i64) -> i64, st: i64) -> i64 {
+    var size: i64 = 1;
+    var r: i64 = 0;
+    while size > 0 {
+        var e: i64 = text_find(buf, "\r\n");
+        while e < 0 {
+            if text_len(buf) > 8192 { return -8; }
+            r = ho_more(s, buf, ms);
+            if r < 0 { return r; }
+            if r == 0 { return -8; }
+            e = text_find(buf, "\r\n");
+        }
+        size = ho_hex(text_part(buf, 0, e));
+        if size < 0 { return -8; }
+        ho_drop(buf, e + 2);
+        if size > 0 {
+            r = ho_body(s, buf, size, ms, take, st);
+            if r < 0 { return r; }
+            while text_len(buf) < 2 {
+                r = ho_more(s, buf, ms);
+                if r < 0 { return r; }
+                if r == 0 { return -8; }
+            }
+            if text_find(buf, "\r\n") != 0 { return -8; }
+            ho_drop(buf, 2);
+        }
+    }
+    return 0;                                // what may follow is not wanted
+}
+
+fn ho_ask(method: i64, secure: i64, host: i64, port: i64, path: i64, headers: i64, body: i64, ms: i64, head: i64, take: fn(i64, i64, i64) -> i64, st: i64) -> i64 {
+    var e: [i64; 1];
+    var s: i64 = 0;
+    e[0] = 0;
+    if secure {
+        raw { s = pn_connect(host, port, ms, &e[0]); }
+        if s < 0 { return 0 - e[0]; }
+    } else {
+        s = net_connect_to(host, port);
+        if failed() {
+            var ip: i64 = net_lookup(host);
+            if failed() { return -2; }
+            text_free(ip);
+            return -3;
+        }
+    }
+    var t: i64 = text(method);
+    text_add(t, " ");
+    text_add(t, path);
+    text_add(t, " HTTP/1.1\r\nHost: ");
+    text_add(t, host);
+    if port != 80 + secure * 363 {
+        text_add(t, ":");
+        text_add_int(t, port);
+    }
+    text_add(t, "\r\nConnection: close\r\nUser-Agent: Kron\r\n");
+    if text_len(body) > 0 || text_same(method, "POST") || text_same(method, "PUT") {
+        text_add(t, "Content-Length: ");
+        text_add_int(t, text_len(body));
+        text_add(t, "\r\n");
+    }
+    text_add(t, text_replace(headers, "\n", "\r\n"));
+    text_add(t, "\r\n");
+    text_add(t, body);
+    var buf: i64 = text_new();
+    var r: i64 = -8;
+    if ho_send(s, t) { r = ho_answer(s, buf, text_same(method, "HEAD"), ms, head, take, st); }
+    text_free(t);
+    text_free(buf);
+    net_sys_close(s);
+    return r;
+}
+
+fn ho_answer(s: i64, buf: i64, bare: i64, ms: i64, head: i64, take: fn(i64, i64, i64) -> i64, st: i64) -> i64 {
+    var status: i64 = 0;
+    var r: i64 = 0;
+    // 100 Continue and the like come before the answer
+    while status < 200 {
+        var e: i64 = text_find(buf, "\r\n\r\n");
+        while e < 0 {
+            if text_len(buf) > 262144 { return -8; }
+            r = ho_more(s, buf, ms);
+            if r < 0 { return r; }
+            if r == 0 { return -8; }
+            e = text_find(buf, "\r\n\r\n");
+        }
+        var eol: i64 = text_find(buf, "\r\n");
+        var line: text = text_part(buf, 0, eol);
+        if text_starts(line, "HTTP/1.") == 0 || eol < 12 { return -8; }
+        status = text_to_int_or(text_part(line, 9, 3), 0);
+        if status < 100 { return -8; }
+        text_clear(head);
+        if e > eol {
+            text_add(head, text_replace(text_part(buf, eol + 2, e - eol - 2), "\r\n", "\n"));
+            text_add(head, "\n");
+        }
+        ho_drop(buf, e + 4);
+    }
+    raw { poke(st + 32, status); }           // HS_STATUS: ht_take looks at it
+    if bare || status == 204 || status == 304 { return status; }
+    if text_contains(text_lower(http_find_header(head, "transfer-encoding")), "chunked") {
+        r = ho_chunks(s, buf, ms, take, st);
+    } else {
+        // no length: up to the end of the connection
+        r = ho_body(s, buf, text_to_int_or(http_find_header(head, "content-length"), -1), ms, take, st);
+    }
+    if r < 0 { return r; }
+    return status;
+}

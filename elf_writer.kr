@@ -873,7 +873,17 @@ fn el_write_so(out: i64, arm: i64) -> i64 {
     el_p64(ph + 88, 224);
     el_p64(ph + 96, 224);
     el_p64(ph + 104, 8);
-    el_p64(out + 56, nph);               // the total, as the assembly had it
+    // PT_GNU_STACK, read and write: without it the loader takes the library
+    // for one that runs code on the stack, which newer systems refuse
+    el_p64(ph + 112, 0x000000066474E551);
+    k = 0;
+    while k < 5 {
+        el_p64(ph + 120 + k * 8, 0);
+        k = k + 1;
+    }
+    el_p64(ph + 160, 16);
+    nph = nph + 1;
+    el_p64(out + 56, nph);               // how many
     // the section headers, at the file's end: the tools read them, and
     // Android's loader insists on .dynamic and its strings
     el_sections(out);

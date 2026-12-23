@@ -1,0 +1,21 @@
+kron_program
+kron_domain std_java;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- the Java machine a Kron library was loaded into
+// (Android's, or any other), for the modules that need something of it.
+//
+//   java_vm        its address (a JavaVM *), 0 when there is none
+//
+// It is set by JNI_OnLoad, which the machine calls when System.loadLibrary
+// loads the library, and by std_app for a NativeActivity.
+// =========================================================================
+
+shared var java_vm: i64;
+
+fn export JNI_OnLoad(vm: i64, reserved: i64) -> i32 {
+    java_vm = vm;
+    return 65542;                            // JNI 1.6
+}

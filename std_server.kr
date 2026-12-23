@@ -33,7 +33,7 @@ kron_definitions
 //                                  hand are finished
 //   server_workers(n)              answer n at a time (32), before it runs
 //   server_max_body(bytes)         refuse a longer body (10 MB)
-//   HTTPS: server_tls(cert, key), in std_tls.kr
+//   HTTPS: server_tls(cert, key), in std_tls.kr, and HTTP/2 with it
 //   WebSockets: ws_accept(q, handler), in std_server_ws.kr
 // What was asked (texts q owns: copy with text(x) what outlives app)
 //   server_method(q)  server_path(q)       "GET", "/a b" (%20 decoded)
@@ -83,12 +83,14 @@ const SQ_BODY: i64 = 5;
 const SQ_EXTRA: i64 = 6;                 // headers of the answer
 const SQ_SENT: i64 = 7;                  // 1 once answered
 const SQ_KEEP: i64 = 8;                  // the connection goes on after it
+const SQ_STREAM: i64 = 9;                // which of HTTP/2's, 0 for HTTP/1.1
 
 // a connection: where its bytes come from and go
 const SC_SOCK: i64 = 0;
 const SC_TLS: i64 = 1;                   // std_tls's number, 0 for plain
 const SC_BROKEN: i64 = 2;
 const SC_TAKEN: i64 = 3;                 // whose it is now, 0 the server's
+const SC_H2: i64 = 4;                    // std_http2's block, 0 for HTTP/1.1
 
 shared var sv_app: fn(i64) -> i64;
 shared var sv_listener: i64;
@@ -106,6 +108,12 @@ shared var sv_tls_close: fn(i64) -> i64;
 // the same without waiting: number, address, room, 0 read 1 write 2 close
 // 3 nothing more is sent
 shared var sv_tls_try: fn(i64, i64, i64, i64) -> i64;
+
+// what std_http2 puts here; sv_h2_on 1 when it did
+shared var sv_h2_on: i64;
+shared var sv_h2: fn(i64, i64) -> i64;               // a connection, bytes read
+shared var sv_h2_answer: fn(i64, i64, i64, i64, i64, i64) -> i64;
+shared var sv_tls_h2: fn(i64) -> i64;                // did both sides choose it
 
 // what std_server_ws puts here; sv_sockets 1 when it did
 shared var sv_sockets: i64;
@@ -217,7 +225,7 @@ fn sv_send_limit(s: i64) -> i64 {
 }
 
 fn sv_serve(s: i64) -> i64 {
-    var cn: [i64; 4];
+    var cn: [i64; 8];
     cn[SC_SOCK] = s;
     cn[SC_TLS] = 0;
     cn[SC_BROKEN] = 0;
@@ -232,6 +240,12 @@ fn sv_serve(s: i64) -> i64 {
     }
     var buf: i64 = text_new();
     var go: i64 = 1;
+    if sv_h2_on && cn[SC_TLS] != 0 {
+        if sv_tls_h2(cn[SC_TLS]) {
+            raw { sv_h2(&cn[0], buf); }
+            go = 0;
+        }
+    }
     while go {
         raw { go = sv_one(&cn[0], buf); }
         if cn[SC_BROKEN] || sv_on == 0 { go = 0; }
@@ -350,6 +364,12 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
         e = text_find(buf, "\r\n\r\n");
     }
     if e > SV_HEAD_MAX { return sv_refuse(cn, 431); }
+    if sv_h2_on && e == 14 {
+        if text_find(buf, "PRI * HTTP/2.0") == 0 {
+            sv_h2(cn, buf);
+            return 0;
+        }
+    }
     // METHOD target HTTP/1.x
     var eol: i64 = text_find(buf, "\r\n");
     var line: text = text_part(buf, 0, eol);
@@ -383,14 +403,30 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
     var keep: i64 = 1;
     var says: text = text_lower(http_find_header(head, "connection"));
     if text_contains(says, "close") || text_ends(line, "HTTP/1.0") { keep = 0; }
-    // the request: its texts are its own until sv_done
+    var verb: text = text_part(line, 0, a);
     var target: text = text_part(line, a + 1, b - a - 1);
+    var body: text = text_part(buf, e + 4, need);
+    // what came after this request is the next one's
+    if text_len(buf) == end {
+        text_clear(buf);
+    } else {
+        var rest: text = text_part(buf, end, text_len(buf) - end);
+        text_clear(buf);
+        text_add(buf, rest);
+    }
+    return sv_ask(cn, verb, target, head, body, keep, 0);
+}
+
+// gives a request to app and sees that it is answered; 1 when the connection
+// goes on
+fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, stream: i64) -> i64 {
+    var keep: i64 = keep_it;
     var m: i64 = text_find(target, "?");
     if m < 0 { m = text_len(target); }
     var q: i64 = list_new();
     var part: i64 = 0;
     list_add(q, cn);
-    part = text_part(line, 0, a);
+    part = text(verb);
     list_add(q, part);
     part = http_decode_path(text_part(target, 0, m));
     list_add(q, part);
@@ -401,20 +437,13 @@ fn sv_one(cn: i64, buf: i64) -> i64 {
     list_add(q, part);
     part = text(head);
     list_add(q, part);
-    part = text_part(buf, e + 4, need);
+    part = text(body);
     list_add(q, part);
     part = text_new();
     list_add(q, part);
     list_add(q, 0);
     list_add(q, keep);
-    // what came after this request is the next one's
-    if text_len(buf) == end {
-        text_clear(buf);
-    } else {
-        var rest: text = text_part(buf, end, text_len(buf) - end);
-        text_clear(buf);
-        text_add(buf, rest);
-    }
+    list_add(q, stream);
     if text_find(list_get(q, SQ_PATH), text_nul()) >= 0 {
         server_text(q, 400, "bad path\n");
     } else {
@@ -591,10 +620,17 @@ fn server_reply(q: i64, status: i64, content_type: i64, body: i64) -> i64 {
     var t: i64 = text_new();
     var ok: i64 = sv_head(q, t, status, content_type, text_len(body));
     if ok {
-        if status != 204 && status != 304 && text_same(list_get(q, SQ_METHOD), "HEAD") == 0 {
-            text_add(t, body);               // one send for both
+        var none: i64 = status == 204 || status == 304 || text_same(list_get(q, SQ_METHOD), "HEAD");
+        if list_get(q, SQ_STREAM) != 0 {
+            // a copy, which goes with the answer: the caller's own is freed
+            // by who made it
+            var copy: i64 = text_new();
+            if none == 0 { text_add(copy, body); }
+            sv_h2_answer(q, t, copy, 0, 0, 0);
+        } else {
+            if none == 0 { text_add(t, body); }      // one send for both
+            sv_write_text(list_get(q, SQ_CONN), t);
         }
-        sv_write_text(list_get(q, SQ_CONN), t);
     }
     text_free(t);
     return ok;
@@ -766,7 +802,15 @@ fn sv_file(q: i64, path: i64, file: i64) -> i64 {
     }
     var head: i64 = text_new();
     var ok: i64 = sv_head(q, head, status, sv_kind(file), rg[1] - rg[0] + 1);
-    if ok {
+    if ok && list_get(q, SQ_STREAM) != 0 {
+        if text_same(list_get(q, SQ_METHOD), "HEAD") || rg[1] < rg[0] {
+            sv_h2_answer(q, head, 0, 0, 0, 0);
+        } else {
+            sv_h2_answer(q, head, 0, f, rg[0], rg[1] + 1);
+            text_free(head);
+            return 1;                        // the file is closed there
+        }
+    } else if ok {
         ok = sv_write_text(list_get(q, SQ_CONN), head);
         if text_same(list_get(q, SQ_METHOD), "HEAD") == 0 && ok {
             sv_send_part(q, f, rg[0], rg[1] + 1);
