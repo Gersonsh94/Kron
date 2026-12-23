@@ -35,3 +35,5 @@ parser/*.exe
 semantic/*.exe
 codegen/*.exe
 recovery-codes.txt
+# written beside a .wasm by --target=web (the source is web/kron_web.js)
+/kron_web.js
