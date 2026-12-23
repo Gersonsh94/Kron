@@ -1,0 +1,181 @@
+kron_program
+kron_domain web_harbor;
+kron_imports
+acquire_domain "std_web.kr";
+acquire_domain "std_server.kr";
+acquire_domain "std_server_events.kr";
+acquire_domain "std_os.kr";
+kron_definitions
+
+// =========================================================================
+// EXAMPLE: a site of glass (std_web) with its server, in one file.
+//
+//     kronc web_harbor.kr
+//     web_harbor.exe                  then http://localhost:8080
+//
+// A harbor's page: numbers, a table, a form whose notices everybody who has
+// the page open sees at once, tabs and a dialog. The scenes are at the
+// bottom: /?scene=1 to 4, and /?glass=2 for hammered glass.
+// =========================================================================
+
+shared var notices: i64;                 // a list of texts, under lock 1
+shared var people: i64;
+
+fn one_of(q: i64, name: text, most: i64) -> i64 {
+    var n: i64 = text_to_int_or(server_query(q, name), 0);
+    if n < 0 || n > most { return 0; }
+    return n;
+}
+
+fn boat(p: i64, row: text) -> i64 {
+    var l: list<text> = text_split(row, "|");
+    web_record(p, l);
+    return list_free_texts(l);
+}
+
+fn home(q: i64) -> i64 {
+    var p: i64 = web_page("Puerto Kron");
+    web_describe(p, "Weather, berths and arrivals of a small harbor.");
+    web_scene(p, one_of(q, "scene", 4));
+    web_glass(p, one_of(q, "glass", 2));
+    web_tone(p, one_of(q, "tone", 2));
+    web_live(p, "/news");
+
+    web_bar(p, "Puerto Kron", "/");
+        web_bar_link(p, "Today", "/", 1);
+        web_bar_link(p, "Notices", "/#notices", 0);
+    web_end(p);
+
+    web_panel(p, "");
+        web_title(p, "Calm water until six");
+        web_text(p, "Wind from the west at 9 knots, turning north after sunset. Small boats can leave without a pilot.");
+        web_row(p);
+            web_opens(p, "Book a berth", "berth");
+            web_button_quiet(p, "Read the notices", "#notices");
+        web_end(p);
+    web_end(p);
+
+    web_grid(p, 300);
+        web_panel(p, "In port");
+            web_number(p, "Boats at anchor", "42", "7 more than yesterday");
+            web_meter(p, "Berths taken", 42, 60);
+            web_meter(p, "Fuel left", 9, 10);
+            web_row(p);
+                web_tag(p, "Fuel dock open", WEB_GOOD);
+                web_tag(p, "Fog at dawn", WEB_WARN);
+                web_tag(p, "Pier 3 closed", WEB_BAD);
+            web_end(p);
+        web_end(p);
+        web_panel(p, "Arrivals");
+            web_table(p, "Boat|From|Due");
+                boat(p, "Santa Lucía|Ensenada|14:20");
+                boat(p, "Marlin|La Paz|15:05");
+                boat(p, "Aurora|San Blas|17:40");
+            web_end(p);
+            web_notice(p, "The Aurora is running 20 minutes late.", WEB_WARN);
+        web_end(p);
+    web_end(p);
+
+    web_grid(p, 320);
+        web_panel(p, "Tell the harbor master");
+            web_form(p, "/notice");
+                web_input(p, "boat", "Boat name", "");
+                web_choose(p, "length", "Length", "Up to 8 m|8 to 15 m|Over 15 m", 1);
+                web_slider(p, "people", "People on board", 4, 1, 12);
+                web_switch(p, "water", "Needs water", 1);
+                web_check(p, "power", "Needs power", 0);
+                web_submit(p, "Send notice");
+            web_end(p);
+        web_end(p);
+        web_html(p, "<div id=\"notices\">");
+        web_panel(p, "Notices");
+            web_text(p, "The newest, as it comes:");
+            web_html(p, "<p><b>");
+            web_live_text(p, "notice", "none since you opened the page");
+            web_html(p, "</b></p>");
+            web_html(p, "<p class=\"soft\">People aboard so far: ");
+            web_live_text(p, "people", text_from_int(people));
+            web_html(p, "</p>");
+            lock_take(1);
+            web_items(p, notices);
+            lock_give(1);
+            web_tabs(p, "Radio|Lights|Papers");
+            web_tab(p);
+                web_text(p, "Channel 16 for distress, channel 12 for the harbor.");
+            web_end(p);
+            web_tab(p);
+                web_text(p, "Coming in, green is on your right.");
+            web_end(p);
+            web_tab(p);
+                web_text(p, "Bring the boat's license and its insurance.");
+            web_end(p);
+            web_fold(p, "What does a yellow flag mean?");
+                web_soft(p, "Wind over 20 knots is expected within three hours.");
+            web_end(p);
+        web_end(p);
+        web_html(p, "</div>");
+    web_end(p);
+
+    web_dialog(p, "berth", "Book a berth");
+        web_form(p, "/notice");
+            web_input(p, "boat", "Boat name", "");
+            web_input_as(p, "date", "day", "Arriving", "");
+            web_submit(p, "Book berth");
+        web_end(p);
+    web_end(p);
+
+    web_row(p);
+        web_button_quiet(p, "Harbor", "/");
+        web_button_quiet(p, "Orchard", "/?scene=1");
+        web_button_quiet(p, "City", "/?scene=2");
+        web_button_quiet(p, "Reef", "/?scene=3");
+        web_button_quiet(p, "Poster", "/?scene=4");
+        web_button_quiet(p, "Hammered glass", "/?scene=4&glass=2");
+    web_end(p);
+    return server_html(q, 200, web_done(p));
+}
+
+fn notice(q: i64) -> i64 {
+    var name: text = text_trim(server_form(q, "boat"));
+    if text_len(name) == 0 || text_len(name) > 60 {
+        var p: i64 = web_page("Puerto Kron");
+        web_panel(p, "The notice was not sent");
+            web_text(p, "It needs the boat's name, of 60 letters at most.");
+            web_row(p);
+                web_button(p, "Go back", "/");
+            web_end(p);
+        web_end(p);
+        return server_html(q, 400, web_done(p));
+    }
+    var said: text = name + ", " + text_from_int(text_to_int_or(server_form(q, "people"), 1)) + " aboard";
+    if text_same(server_form(q, "water"), "1") { said = said + ", needs water"; }
+    lock_take(1);
+    list_add(notices, text(said));
+    if list_len(notices) > 5 { text_free(list_remove(notices, 0)); }
+    people = people + text_to_int_or(server_form(q, "people"), 1);
+    lock_give(1);
+    event_send_room("news", "notice", said);
+    event_send_room("news", "people", text_from_int(people));
+    return server_redirect(q, "/#notices");
+}
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/") { return home(q); }
+    if server_is(q, "POST", "/notice") { return notice(q); }
+    if server_is(q, "GET", "/news") {
+        event_join(server_events(q), "news");
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var port: i64 = 8080;
+    if arg_count() > 1 { port = text_to_int_or(arg_get(1), 8080); }
+    lock_init(1);
+    notices = list_new();
+    say("http://localhost:" + text_from_int(port));
+    server_run_local(port, app);
+    if failed() { print_fail(); }
+    return 0;
+}

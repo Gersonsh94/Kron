@@ -797,6 +797,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
 | `std_server_events.kr` | events to pages that are open: `server_events` `event_send` `event_send_id` `event_join` `event_leave` `event_send_room` `event_send_all` `event_close` `event_open` `event_count`; below |
 | `std_http_events.kr` | events from a server: `http_events` `http_events_follow`; below |
+| `std_web.kr` | web pages of glass: `web_page` `web_panel` `web_grid` `web_title` `web_button` `web_form` `web_input` `web_table` `web_tabs` `web_dialog` `web_live_text` `web_end` `web_done` `web_save`, and more; below |
 | `std_secure.kr` | TLS for any protocol, client and server: `secure_connect` `secure_start` `secure_trust` `secure_certificate` `secure_accept` `secure_send` `secure_recv` `secure_send_text` `secure_recv_text` `secure_recv_line` `secure_wait` `secure_close`; below |
 | `std_gzip.kr` | `gzip` `gunzip` `gzip_is` `crc32`: .gz files and data |
 | `std_multipart.kr` | files sent by a page's form: `upload_name` `upload_type` `upload_size` `upload_data` `upload_save` `upload_save_in`; std_server brings it; below |
@@ -883,6 +884,54 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+### Pages of glass
+
+std_web writes web pages from Kron, with no HTML or CSS to know: panels of
+frosted glass over a scene, light or dark as the visitor's system is.
+
+```
+fn home(q: i64) -> i64 {
+    var p: i64 = web_page("My shop");
+    web_scene(p, WEB_ORCHARD);
+    web_bar(p, "My shop", "/");
+        web_bar_link(p, "Today", "/", 1);
+        web_bar_link(p, "Orders", "/orders", 0);
+    web_end(p);
+    web_grid(p, 280);                          // side by side when they fit
+        web_panel(p, "Sold this week");
+            web_number(p, "Orders", "1,204", "68 more than last week");
+            web_meter(p, "Stock left", 30, 80);
+        web_end(p);
+        web_panel(p, "New order");
+            web_form(p, "/new");
+                web_input(p, "who", "Customer", "");
+                web_choose(p, "size", "Size", "Small|Large", 0);
+                web_submit(p, "Add order");
+            web_end(p);
+        web_end(p);
+    web_end(p);
+    return server_html(q, 200, web_done(p));
+}
+```
+
+What holds others (`web_bar` `web_panel` `web_grid` `web_row` `web_form`
+`web_table` `web_tab` `web_fold` `web_dialog`) is open until its `web_end(p)`.
+`web_done` gives the page and frees it; `web_save(p, "page.html")` writes it to
+a file, which opens by itself: a page asks nothing from anywhere else.
+
+Five scenes: `WEB_HARBOR` `WEB_ORCHARD` `WEB_CITY` `WEB_REEF` `WEB_POSTER`, or a
+picture of yours with `web_photo(p, url)`; three glasses: `WEB_FROSTED`
+`WEB_CLEAR` `WEB_HAMMERED`; and `web_accent(p, "#ff7a45")` for the color of the
+buttons, whose letters turn black or white as is read best.
+
+Texts are shown as they are written: what a visitor typed cannot become part of
+the page. Only `web_html`, `web_css` and `web_script` go in as they are.
+
+With std_server_events, `web_live(p, "/news")` and `web_live_text(p, "price",
+"12.50")` make a text that changes in every open page when the server sends
+`event_send_room("news", "price", "12.75")`. The whole of it, in one file:
+web_harbor.kr.
 
 ### TLS for any protocol
 

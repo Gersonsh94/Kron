@@ -1,0 +1,988 @@
+kron_program
+kron_domain std_web;
+kron_imports
+acquire_domain "std_text.kr";
+acquire_domain "std_list.kr";
+acquire_domain "std_file.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- web pages of glass, written in Kron.
+//
+//     fn home(q: i64) -> i64 {
+//         var p: i64 = web_page("My shop");
+//         web_bar(p, "My shop", "/");
+//             web_bar_link(p, "Orders", "/orders", 0);
+//         web_end(p);
+//         web_title(p, "Three orders today");
+//         web_grid(p, 260);
+//             web_panel(p, "Sold");
+//                 web_number(p, "This week", "1,204", "68 more than last week");
+//             web_end(p);
+//         web_end(p);
+//         return server_html(q, 200, web_done(p));
+//     }
+//
+// Panels are glass: what is behind shows through them, blurred, with light
+// on their edges. So that there is something behind, a page has a scene. A
+// page is one text, with nothing to fetch from anywhere: it goes out with
+// std_server, or into a file with web_save.
+//
+// A page
+//   web_page(title)                p, a page being written
+//   web_done(p)                    its HTML, a new text; p is no more
+//   web_save(p, path)              the same into a file
+//   web_scene(p, scene)            WEB_HARBOR (at the start) WEB_ORCHARD
+//                                  WEB_CITY WEB_REEF WEB_POSTER
+//   web_photo(p, url)              a picture of yours behind, instead
+//   web_tone(p, tone)              WEB_AUTO: light or dark as the visitor's
+//                                  system is; WEB_LIGHT, WEB_DARK
+//   web_accent(p, "#ff7a45")       the color of what is pressed; its letters
+//                                  turn black or white, whichever is read
+//   web_glass(p, kind)             WEB_FROSTED (at the start), WEB_CLEAR,
+//                                  WEB_HAMMERED: uneven, in Chrome and Edge;
+//                                  frosted in the others
+//   web_font(p, "Georgia, serif")  names as in CSS
+//   web_language(p, "es")          for readers aloud; "en" at the start
+//   web_describe(p, x)             what search engines show
+//   web_icon(p, url)
+// Holding others, each until its web_end(p)
+//   web_bar(p, name, url)          the bar at the top, with these inside:
+//   web_bar_link(p, x, url, here)  here 1: the page that is open
+//   web_panel(p, title)            a sheet of glass; "" without a title
+//   web_grid(p, least)             side by side, each least pixels wide or
+//                                  more, as many as fit
+//   web_row(p)                     side by side, as wide as each is
+//   web_fold(p, title)             closed until it is pressed
+//   web_tabs(p, "One|Two")         and a web_tab(p) for each, in order
+//   web_dialog(p, id, title)       hidden until web_opens(p, x, id), a button
+// Words
+//   web_title(p, x)  web_heading(p, x)  web_text(p, x)  web_soft(p, x)
+//   web_link(p, x, url)  web_code(p, x)  web_line(p)
+//   web_items(p, list)             a list of texts
+//   web_image(p, url, says)        says: for who does not see it
+// To look at
+//   web_number(p, label, value, note)
+//   web_meter(p, label, value, total)      a bar that fills
+//   web_tag(p, x, mood)  web_notice(p, x, mood)
+//                                  WEB_PLAIN WEB_GOOD WEB_WARN WEB_BAD
+//   web_table(p, "Name|Age")       until web_end, and for each row
+//   web_record(p, list)            its texts
+// To press and fill in
+//   web_button(p, x, url)  web_button_quiet(p, x, url)
+//   web_form(p, url)               posted to url, until web_end: read it with
+//                                  server_form(q, name)
+//   web_form_files(p, url)         one with files: server_upload(q, name)
+//   web_input(p, name, label, value)
+//   web_input_as(p, kind, name, label, value)      "email" "password"
+//                                  "number" "date" "search" "tel" "url"...
+//   web_area(p, name, label, value)
+//   web_choose(p, name, label, "Small|Large", chosen)      0 the first
+//   web_check(p, name, label, on)  web_switch(p, name, label, on)
+//                                  sent as "1" when on, not at all when off
+//   web_slider(p, name, label, value, low, high)
+//   web_file(p, name, label, kinds)        "image/*", "" any
+//   web_hidden(p, name, value)
+//   web_submit(p, x)
+// Alive, with std_server_events
+//   web_live(p, url)               the page listens to the events of url
+//   web_live_text(p, name, now)    a text that each event of that name
+//                                  replaces
+// Your own
+//   web_html(p, x)                 as it is: never what a visitor wrote
+//   web_css(p, x)  web_script(p, x)
+//   web_escape(x)                  x as HTML shows it, a new text
+//
+// Every other text is shown as it is written, whatever is in it: "<b>" is
+// those three letters, and an address that would run a script goes nowhere.
+//
+// The glass gives way by itself: solid where the browser cannot blur, and for
+// who asks the system for less transparency or more contrast; nothing moves
+// for who asks for less motion. The letters are read on every scene, in both
+// tones (at least 4.5 to 1); over web_photo that is yours to look at.
+// =========================================================================
+
+const WEB_HARBOR: i64 = 0;
+const WEB_ORCHARD: i64 = 1;
+const WEB_CITY: i64 = 2;
+const WEB_REEF: i64 = 3;
+const WEB_POSTER: i64 = 4;
+const WEB_AUTO: i64 = 0;
+const WEB_LIGHT: i64 = 1;
+const WEB_DARK: i64 = 2;
+const WEB_FROSTED: i64 = 0;
+const WEB_CLEAR: i64 = 1;
+const WEB_HAMMERED: i64 = 2;
+const WEB_PLAIN: i64 = 0;
+const WEB_GOOD: i64 = 1;
+const WEB_WARN: i64 = 2;
+const WEB_BAD: i64 = 3;
+
+// a page is a list
+const WP_TITLE: i64 = 0;                 // texts:
+const WP_LANG: i64 = 1;
+const WP_SAYS: i64 = 2;
+const WP_ICON: i64 = 3;
+const WP_ACCENT: i64 = 4;
+const WP_FACE: i64 = 5;
+const WP_PHOTO: i64 = 6;
+const WP_CSS: i64 = 7;
+const WP_SCRIPT: i64 = 8;
+const WP_TOP: i64 = 9;                   // the bar, which is before main
+const WP_BODY: i64 = 10;
+const WP_ENDS: i64 = 11;                 // what each open one ends with, a list
+const WP_SCENE: i64 = 12;                // numbers:
+const WP_TONE: i64 = 13;
+const WP_GLASS: i64 = 14;
+const WP_IN_TOP: i64 = 15;               // 1 while the bar is open
+const WP_IDS: i64 = 16;                  // given so far
+const WP_TABS: i64 = 17;                 // the first id of the tabs that are
+const WP_TAB: i64 = 18;                  // open, and which comes next
+const WP_LIVE: i64 = 19;                 // a text, or 0
+
+// ------------------------------------------------------------- scenes ---
+
+// the six colors of a scene, light and dark, and its shapes on 1600 x 1000
+fn wb_scene(t: i64, kind: i64, what: i64) -> i64 {
+    switch kind {
+        case 0: {                            // the sea at the end of the day
+            if what == 0 { text_add(t, "--s1:#a9cfe0;--s2:#f3d9b8;--s3:#f07f45;--s4:#4c93ad;--s5:#22607f;--s6:#7f6a8c;"); }
+            if what == 1 { text_add(t, "--s1:#1a2750;--s2:#6a3a63;--s3:#ff7a45;--s4:#175674;--s5:#0a2a42;--s6:#2c1f47;"); }
+            if what == 2 { text_add(t, "<path class='c2' d='M0 330h1600v320H0z'/><circle class='c3' cx='1090' cy='470' r='230'/><path class='c6' d='M0 560l210-150 170 90 230-190 260 210 150-70 190 130H0z'/><path class='c4' d='M0 580h1600v420H0z'/><path class='c5' d='M0 760h1600v240H0z'/><path class='c3' d='M860 620h460v26H860zM930 684h320v24H930zM820 742h300v22H820zM1010 806h260v24h-260zM900 868h200v22H900z'/><path class='c2' d='M300 700h170l-34 60H344zM372 540l10 150H270zM394 570l86 120h-86z'/>"); }
+        }
+        case 1: {                            // oranges between leaves
+            if what == 0 { text_add(t, "--s1:#dfe9c2;--s2:#f59a2f;--s3:#e5522d;--s4:#6fa457;--s5:#2f7655;--s6:#fbe39d;"); }
+            if what == 1 { text_add(t, "--s1:#10261d;--s2:#e88a25;--s3:#c9452a;--s4:#2f6b45;--s5:#1b4a38;--s6:#e9c46a;"); }
+            if what == 2 { text_add(t, "<path class='c4' d='M-60 420C180 60 520 40 760 210 560 480 240 580-60 420z'/><path class='c5' d='M1660 180C1400-60 1090-10 930 230c230 200 520 180 730-50z'/><path class='c5' d='M120 1060C160 760 400 600 700 640c-20 270-270 460-580 420z'/><circle class='c2' cx='860' cy='520' r='215'/><circle class='c3' cx='1330' cy='690' r='260'/><circle class='c6' cx='1330' cy='690' r='222'/><path class='c2' d='M1330 690l-70-190a205 205 0 0 1 140 0zM1330 690l98-178a205 205 0 0 1 84 112zM1330 690l194-54a205 205 0 0 1-12 138zM1330 690l172 108a205 205 0 0 1-114 78zM1330 690l34 200a205 205 0 0 1-138-24zM1330 690l-126 158a205 205 0 0 1-72-120zM1330 690l-202 16a205 205 0 0 1 40-132z'/><circle class='c2' cx='250' cy='760' r='150'/><path class='c4' d='M760 1040c40-190 200-300 420-280-20 190-190 320-420 280z'/>"); }
+        }
+        case 2: {                            // windows at night
+            if what == 0 { text_add(t, "--s1:#c4d3e2;--s2:#8fa9c4;--s3:#5b7a9d;--s4:#f6c453;--s5:#e9785a;--s6:#dfe8f0;"); }
+            if what == 1 { text_add(t, "--s1:#0f1630;--s2:#1f2c55;--s3:#33467c;--s4:#ffc857;--s5:#f2694b;--s6:#0a0f22;"); }
+            if what == 2 { text_add(t, "<path class='c2' d='M0 380h180V210h210v170h120V130h250v390h140V300h260v220h120V180h320v820H0z'/><path class='c3' d='M80 560h260v440H80zM430 470h220v530H430zM740 620h300v380H740zM1130 430h230v570h-230zM1430 640h170v360h-170z'/><path class='c4' d='M120 610h44v56h-44zM250 610h44v56h-44zM120 720h44v56h-44zM250 830h44v56h-44zM470 520h40v60h-40zM570 520h40v60h-40zM570 640h40v60h-40zM470 760h40v60h-40zM790 670h60v50h-60zM930 670h60v50h-60zM790 780h60v50h-60zM1170 480h46v64h-46zM1270 600h46v64h-46zM1170 720h46v64h-46zM1270 840h46v64h-46zM1470 700h40v50h-40zM230 250h34v44h-34zM310 320h34v44h-34zM560 180h40v52h-40zM660 280h40v52h-40zM1340 240h44v54h-44zM1460 330h44v54h-44z'/><path class='c5' d='M470 640h40v60h-40zM930 780h60v50h-60zM120 830h44v56h-44zM1170 600h46v64h-46zM1530 700h40v50h-40zM560 280h40v52h-40zM1460 240h44v54h-44z'/><circle class='c4' cx='1010' cy='170' r='74'/>"); }
+        }
+        case 3: {                            // coral under shallow water
+            if what == 0 { text_add(t, "--s1:#a5dcd6;--s2:#f2706a;--s3:#f8b79e;--s4:#2a9ba1;--s5:#12606f;--s6:#f7e4b3;"); }
+            if what == 1 { text_add(t, "--s1:#083746;--s2:#ee6a64;--s3:#c9584f;--s4:#157b85;--s5:#04222e;--s6:#f2c98a;"); }
+            if what == 2 { text_add(t, "<path class='c4' d='M0 640c220-90 420 60 640-10s380-150 960-20v390H0z'/><path class='c5' d='M0 820c300-70 520 40 800-20s520-60 800 10v190H0z'/><path class='c2' d='M210 900c-20-180-120-230-110-360 6-70 90-70 96 0 4 60 30 90 54 110-6-120-20-220 20-330 26-70 106-50 96 24-14 100-30 180-20 290 40-40 60-90 64-150 8-70 92-62 92 8-2 150-120 210-126 408z'/><path class='c3' d='M1090 960c0-150-90-170-90-280 0-64 78-62 84-2 4 40 20 64 40 80 0-110 0-190 40-280 28-62 104-36 90 28-18 90-22 160-20 236 40-30 56-70 66-120 14-62 90-44 80 18-20 130-120 160-124 320z'/><circle class='c6' cx='760' cy='300' r='150'/><circle class='c3' cx='1420' cy='220' r='96'/><circle class='c2' cx='600' cy='160' r='44'/><circle class='c6' cx='1190' cy='150' r='34'/><path class='c6' d='M620 560c90-70 210-60 280 0-70 60-190 70-280 0l-70 50v-100z'/>"); }
+        }
+        case 4: {                            // cut paper, large and flat
+            if what == 0 { text_add(t, "--s1:#e6eaf2;--s2:#2f55d4;--s3:#f3c02c;--s4:#e2453a;--s5:#86c2ad;--s6:#2b3c66;"); }
+            if what == 1 { text_add(t, "--s1:#121830;--s2:#3f66ee;--s3:#e0a91c;--s4:#d9443a;--s5:#3c8f78;--s6:#070b1a;"); }
+            if what == 2 { text_add(t, "<path class='c2' d='M-40 120l760-160 150 640-760 170z'/><circle class='c3' cx='1120' cy='330' r='270'/><path class='c4' d='M980 560l560-190 200 590-560 190z'/><path class='c5' d='M260 700l470-70 60 420-470 70z'/><path class='c6' d='M700 560l210-60 50 190-210 60z'/><circle class='c1' cx='1120' cy='330' r='110'/>"); }
+        }
+    }
+    return 1;
+}
+
+// --------------------------------------------------------------- looks ---
+
+fn wb_colors(t: i64, dark: i64) -> i64 {
+    if dark {
+        text_add(t, "--ink:#f3f6fb;--soft:#e2e8f1;--hi:rgba(18,26,44,.5);--lo:rgba(10,16,30,.6);--well:rgba(4,8,18,.42);--welledge:rgba(255,255,255,.42);--rim:rgba(255,255,255,.62);--rim2:rgba(255,255,255,.08);--shade:rgba(0,0,0,.6);--line:rgba(255,255,255,.16);--solid:#141c2e;--good:#7fe0ae;--warn:#ffcf70;--bad:#ffa59d;color-scheme:dark;");
+    } else {
+        text_add(t, "--ink:#0f1b2b;--soft:#1d2c41;--hi:rgba(255,255,255,.66);--lo:rgba(255,255,255,.5);--well:rgba(255,255,255,.6);--welledge:rgba(15,27,43,.38);--rim:rgba(255,255,255,.95);--rim2:rgba(255,255,255,.25);--shade:rgba(16,32,56,.42);--line:rgba(15,27,43,.16);--solid:#eef2f7;--good:#07502e;--warn:#5e3800;--bad:#8a1512;color-scheme:light;");
+    }
+    return 1;
+}
+
+fn wb_css(t: i64) -> i64 {
+    text_add(t, "*,*::before,*::after{box-sizing:border-box}\n");
+    text_add(t, "html{-webkit-text-size-adjust:100%}\n");
+    text_add(t, "body{margin:0;min-height:100vh;color:var(--ink);background:var(--s1);font:400 1.0625rem/1.55 var(--face);font-kerning:normal;overflow-wrap:break-word}\n");
+    text_add(t, ".scene{position:fixed;inset:0;width:100%;height:100%;z-index:-1}\n");
+    text_add(t, ".scene img{width:100%;height:100%;object-fit:cover}\n");
+    text_add(t, "main{max-width:70rem;margin:0 auto;padding:clamp(1.5rem,5vw,4rem) clamp(1rem,4vw,2rem) 5rem;display:grid;gap:clamp(1.25rem,3vw,2rem);grid-template-columns:minmax(0,1fr)}\n");
+    text_add(t, ".glass{position:relative;border-radius:1.5rem;background:linear-gradient(150deg,var(--hi),var(--lo));-webkit-backdrop-filter:blur(var(--blur)) saturate(1.7);backdrop-filter:blur(var(--blur)) saturate(1.7);box-shadow:0 1.6rem 2.6rem -1.4rem var(--shade)}\n");
+    text_add(t, ".glass::before{content:'';position:absolute;inset:0;border-radius:inherit;padding:1.5px;pointer-events:none;background:linear-gradient(140deg,var(--rim),var(--rim2) 32%,transparent 58%,var(--rim));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}\n");
+    text_add(t, ".hammered .glass{-webkit-backdrop-filter:url(#hammer) blur(5px) saturate(1.6);backdrop-filter:url(#hammer) blur(5px) saturate(1.6)}\n");
+    text_add(t, ".panel{padding:clamp(1.25rem,3vw,1.9rem);display:grid;gap:1rem;align-content:start;grid-template-columns:minmax(0,1fr)}\n");
+    text_add(t, ".panel>*,main>*,.row>*{margin:0;min-width:0}\n");
+    text_add(t, "h1{font-size:clamp(2.4rem,7vw,4.6rem);line-height:1.02;font-weight:300;letter-spacing:-.035em;margin:0;max-width:14em;text-wrap:balance}\n");
+    text_add(t, "h2{font-size:1.35rem;line-height:1.25;font-weight:600;letter-spacing:-.012em;margin:0;text-wrap:balance}\n");
+    text_add(t, "p{margin:0;max-width:68ch}\n");
+    text_add(t, ".soft{color:var(--soft)}\n");
+    text_add(t, "a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.2em}\n");
+    text_add(t, "a:hover{text-decoration-thickness:2px}\n");
+    text_add(t, "ul.list{margin:0;padding-left:1.2em;display:grid;gap:.35rem}\n");
+    text_add(t, "hr{border:0;border-top:1px solid var(--line);width:100%;margin:.25rem 0}\n");
+    text_add(t, "pre{margin:0;padding:1rem;overflow:auto;border-radius:.8rem;background:var(--well);font:400 .92rem/1.5 ui-monospace,'Cascadia Code',Consolas,Menlo,monospace;tab-size:4}\n");
+    text_add(t, "img.pic{display:block;max-width:100%;height:auto;border-radius:.9rem}\n");
+    text_add(t, ".row{display:flex;flex-wrap:wrap;gap:.75rem 1rem;align-items:center}\n");
+    text_add(t, ".grid{display:grid;gap:clamp(1rem,2.4vw,1.6rem);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--least)),1fr))}\n");
+    text_add(t, ".bar{position:sticky;top:.75rem;z-index:5;border-radius:1.1rem;margin:.75rem auto 0;max-width:calc(70rem - 2rem);width:calc(100% - 1.5rem);padding:.55rem .6rem .55rem 1.15rem;display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}\n");
+    text_add(t, ".bar .name{font-weight:650;letter-spacing:-.01em;text-decoration:none;margin-right:auto;padding:.35rem 0}\n");
+    text_add(t, ".bar .to{text-decoration:none;padding:.5rem .85rem;border-radius:.7rem}\n");
+    text_add(t, ".bar .to:hover{background:var(--well)}\n");
+    text_add(t, ".bar .to[aria-current]{background:var(--well);font-weight:600}\n");
+    text_add(t, ".press{font:inherit;font-weight:600;border:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:2.9rem;padding:.6rem 1.35rem;border-radius:.95rem;text-decoration:none;color:var(--on);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 84%,#fff),var(--accent) 45%);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.18),0 .7rem 1.1rem -.7rem var(--shade)}\n");
+    text_add(t, ".press:hover{filter:brightness(1.07)}\n");
+    text_add(t, ".press:active{box-shadow:inset 0 2px 6px rgba(0,0,0,.3);transform:translateY(1px)}\n");
+    text_add(t, ".quiet{color:var(--ink);background:var(--well);box-shadow:inset 0 0 0 1px var(--line),inset 0 1px 0 var(--rim2)}\n");
+    text_add(t, ":focus-visible{outline:3px solid var(--ink);outline-offset:3px}\n");
+    text_add(t, "form{display:grid;gap:1.1rem;margin:0;grid-template-columns:minmax(0,1fr)}\n");
+    text_add(t, ".field{display:grid;gap:.4rem}\n");
+    text_add(t, ".field>span{font-weight:550}\n");
+    text_add(t, ".well{font:inherit;color:inherit;width:100%;min-height:2.9rem;padding:.6rem .9rem;border:1px solid var(--welledge);border-radius:.8rem;background:var(--well);box-shadow:inset 0 2px 5px -2px var(--shade)}\n");
+    text_add(t, "textarea.well{min-height:7rem;resize:vertical}\n");
+    text_add(t, "select.well{appearance:none;-webkit-appearance:none;padding-right:2.4rem;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:.42rem .42rem;background-position:right 1.32rem center,right .95rem center;background-repeat:no-repeat}\n");
+    text_add(t, "select.well option{color:#111;background:#fff}\n");
+    text_add(t, "input[type=file].well{padding:.45rem}\n");
+    text_add(t, "input::file-selector-button{font:inherit;font-weight:600;border:0;border-radius:.55rem;padding:.4rem .8rem;margin-right:.8rem;color:var(--on);background:var(--accent);cursor:pointer}\n");
+    text_add(t, "::placeholder{color:var(--soft);opacity:1}\n");
+    text_add(t, ".tick{display:flex;align-items:center;gap:.7rem;min-height:2.75rem;cursor:pointer}\n");
+    text_add(t, ".tick input{flex:none;margin:0;width:1.45rem;height:1.45rem;accent-color:var(--accent)}\n");
+    text_add(t, ".tick .switch{appearance:none;-webkit-appearance:none;width:3.3rem;height:1.95rem;border-radius:1rem;border:1px solid var(--welledge);background:var(--well);position:relative;cursor:pointer;box-shadow:inset 0 2px 5px -2px var(--shade);transition:background-color .16s}\n");
+    text_add(t, ".tick .switch::after{content:'';position:absolute;top:.18rem;left:.2rem;width:1.45rem;height:1.45rem;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.18),0 2px 5px rgba(0,0,0,.35);transition:left .16s}\n");
+    text_add(t, ".tick .switch:checked{background:var(--accent)}\n");
+    text_add(t, ".tick .switch:checked::after{left:1.5rem}\n");
+    text_add(t, "input[type=range]{width:100%;height:2.4rem;margin:0;accent-color:var(--accent);cursor:pointer}\n");
+    text_add(t, ".field output{float:right;font-variant-numeric:tabular-nums;font-weight:400}\n");
+    text_add(t, ".number{display:grid;gap:.1rem}\n");
+    text_add(t, ".number b{font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.1;font-weight:350;letter-spacing:-.03em;font-variant-numeric:tabular-nums}\n");
+    text_add(t, ".meter{display:grid;gap:.45rem}\n");
+    text_add(t, ".meter div{display:flex;justify-content:space-between;gap:1rem;font-variant-numeric:tabular-nums}\n");
+    text_add(t, ".meter i{display:block;height:.7rem;border-radius:.35rem;overflow:hidden;background:var(--well);box-shadow:inset 0 0 0 1px var(--line),inset 0 2px 4px -1px var(--shade)}\n");
+    text_add(t, ".meter i::before{content:'';display:block;height:100%;width:var(--part);border-radius:inherit;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 78%,#fff),var(--accent))}\n");
+    text_add(t, ".tag{display:inline-block;padding:.12rem .65rem;border-radius:.5rem;font-size:.92rem;font-weight:600;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}\n");
+    text_add(t, ".good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}\n");
+    text_add(t, ".notice{padding:.8rem 1.1rem;border-radius:.8rem;background:var(--well);border-left:.3rem solid currentColor;font-weight:550;max-width:none}\n");
+    text_add(t, ".hold{overflow-x:auto}\n");
+    text_add(t, "table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}\n");
+    text_add(t, "th{text-align:left;font-weight:600;color:var(--soft)}\n");
+    text_add(t, "th,td{padding:.7rem 1rem .7rem 0;border-bottom:1px solid var(--line);vertical-align:top}\n");
+    text_add(t, "tr:last-child td{border-bottom:0}\n");
+    text_add(t, "details{border-bottom:1px solid var(--line)}\n");
+    text_add(t, "summary{cursor:pointer;font-weight:600;padding:.8rem 0}\n");
+    text_add(t, "details>div{display:grid;gap:1rem;padding-bottom:1.1rem}\n");
+    text_add(t, ".tabs{display:flex;flex-wrap:wrap;gap:.25rem;padding:.3rem;border-radius:.95rem;background:var(--well);box-shadow:inset 0 0 0 1px var(--line);width:fit-content;max-width:100%}\n");
+    text_add(t, ".tabs button{font:inherit;font-weight:550;color:inherit;border:0;background:none;padding:.5rem 1rem;border-radius:.7rem;min-height:2.6rem;cursor:pointer}\n");
+    text_add(t, ".tabs button[aria-selected=true]{background:var(--accent);color:var(--on);box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}\n");
+    text_add(t, ".tab{display:grid;gap:1rem}.tab[hidden]{display:none}\n");
+    text_add(t, "dialog{color:inherit;border:0;max-width:min(34rem,calc(100% - 2rem));width:100%;margin:auto}\n");
+    text_add(t, "dialog:not([open]){display:none}\n");
+    text_add(t, "dialog::backdrop{background:rgba(6,12,24,.38);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}\n");
+    text_add(t, "dialog .top{display:flex;align-items:start;justify-content:space-between;gap:1rem}\n");
+    text_add(t, "@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass{background:var(--solid)}}\n");
+    text_add(t, "@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.glass,.hammered .glass{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}.well,.quiet,.tabs{background:var(--solid);border-color:var(--ink)}}\n");
+    text_add(t, "@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}\n");
+    text_add(t, "@media (forced-colors:active){.glass,.press,.tabs button{border:1px solid}}\n");
+    text_add(t, "@media print{.scene,.bar{display:none}body{background:#fff}.glass{background:#fff;box-shadow:none}}\n");
+    return 1;
+}
+
+// what a page needs a script for: tabs, dialogs, sliders, events
+fn wb_script(t: i64) -> i64 {
+    text_add(t, "document.addEventListener('click',e=>{const b=e.target.closest('[data-opens],[data-closes],[role=tab]');if(!b)return;");
+    text_add(t, "if(b.dataset.opens){const d=document.getElementById(b.dataset.opens);if(d)d.showModal()}");
+    text_add(t, "else if('closes' in b.dataset)b.closest('dialog').close();");
+    text_add(t, "else pick(b)});");
+    text_add(t, "function pick(b){for(const o of b.parentNode.children){const on=o===b;o.setAttribute('aria-selected',on);o.tabIndex=on?0:-1;const s=document.getElementById(o.getAttribute('aria-controls'));if(s)s.hidden=!on}}");
+    text_add(t, "document.addEventListener('keydown',e=>{const b=e.target;if(b.getAttribute('role')!=='tab')return;const l=[...b.parentNode.children],i=l.indexOf(b),n={ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:l.length-1}[e.key];if(n===undefined)return;e.preventDefault();const o=l[(n+l.length)%l.length];pick(o);o.focus()});");
+    text_add(t, "for(const d of document.querySelectorAll('dialog'))d.addEventListener('click',e=>{if(e.target!==d)return;const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()});");
+    text_add(t, "document.addEventListener('input',e=>{const o=e.target.type==='range'&&e.target.closest('.field').querySelector('output');if(o)o.value=e.target.value});");
+    text_add(t, "if(document.documentElement.classList.contains('hammered')&&!(navigator.userAgentData&&navigator.userAgentData.brands.some(b=>b.brand==='Chromium')))document.documentElement.classList.remove('hammered');");
+    text_add(t, "const live=document.body.dataset.live;if(live){const s=new EventSource(live);const names=new Set([...document.querySelectorAll('[data-hear]')].map(x=>x.dataset.hear));for(const n of names)s.addEventListener(n||'message',e=>{for(const x of document.querySelectorAll('[data-hear]'))if(x.dataset.hear===n)x.textContent=e.data})}");
+    return 1;
+}
+
+// --------------------------------------------------------- small things ---
+
+// x at the end of t as HTML shows it, in the text or inside "..."
+fn wb_put(t: i64, x: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var at: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = text_at(x, i);
+        if c == 38 || c == 60 || c == 62 || c == 34 || c == 39 || c == 0 {
+            if i > at { text_add(t, text_part(x, at, i - at)); }
+            switch c {
+                case 38: { text_add(t, "&amp;"); }
+                case 60: { text_add(t, "&lt;"); }
+                case 62: { text_add(t, "&gt;"); }
+                case 34: { text_add(t, "&quot;"); }
+                case 39: { text_add(t, "&#39;"); }
+            }
+            at = i + 1;
+        }
+        i = i + 1;
+    }
+    if at == 0 {
+        text_add(t, x);
+    } else if n > at {
+        text_add(t, text_part(x, at, n - at));
+    }
+    return n;
+}
+
+fn web_escape(x: i64) -> text {
+    var all: i64 = text_new();
+    wb_put(all, x);
+    var t: text = text(all);
+    text_free(all);
+    return t;
+}
+
+// 1 when url leads somewhere: to this site, or by http, mail or telephone.
+// Browsers leave out blanks and controls before a scheme and inside it, so
+// one that has any is no address
+fn wb_leads(url: i64) -> i64 {
+    var i: i64 = 0;
+    var n: i64 = text_len(url);
+    var colon: i64 = -1;
+    while i < n {
+        var c: i64 = text_at(url, i);
+        if c < 32 || c == 127 || (c == 32 && i == 0) { return 0; }
+        if c == 47 || c == 63 || c == 35 { i = n; }      // a path: no scheme
+        if c == 58 && colon < 0 && i < n {
+            colon = i;
+            i = n;
+        }
+        i = i + 1;
+    }
+    if colon < 0 { return 1; }
+    var kind: text = text_lower(text_part(url, 0, colon));
+    return text_same(kind, "https") || text_same(kind, "http") || text_same(kind, "mailto") || text_same(kind, "tel");
+}
+
+// an address, or "#" when it is none
+fn wb_url(t: i64, url: i64) -> i64 {
+    if wb_leads(url) { return wb_put(t, url); }
+    text_add(t, "#");
+    return 0;
+}
+
+// where what is written now goes: the bar or the page
+fn wb_at(p: i64) -> i64 {
+    if list_get(p, WP_IN_TOP) { return list_get(p, WP_TOP); }
+    return list_get(p, WP_BODY);
+}
+
+// <tag class="...">x</tag>
+fn wb_words(p: i64, open: i64, x: i64, close: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, open);
+    wb_put(t, x);
+    text_add(t, close);
+    return 1;
+}
+
+// the next web_end writes this
+fn wb_open(p: i64, end: i64) -> i64 {
+    var copy: i64 = text(end);
+    list_add(list_get(p, WP_ENDS), copy);
+    return 1;
+}
+
+fn wb_id(p: i64) -> i64 {
+    var n: i64 = list_get(p, WP_IDS) + 1;
+    list_set(p, WP_IDS, n);
+    return n;
+}
+
+fn wb_set(p: i64, what: i64, x: i64) -> i64 {
+    var t: i64 = list_get(p, what);
+    var copy: i64 = text(x);
+    text_clear(t);
+    text_add(t, copy);
+    text_free(copy);
+    return 1;
+}
+
+// what goes into a CSS value has nothing that could end it
+fn wb_css_ok(x: i64) -> i64 {
+    var i: i64 = 0;
+    while i < text_len(x) {
+        var c: i64 = text_at(x, i);
+        if c < 32 || c == 59 || c == 123 || c == 125 || c == 60 || c == 92 { return 0; }
+        i = i + 1;
+    }
+    return text_len(x) > 0;
+}
+
+// a color #rgb or #rrggbb as 0xRRGGBB, -1 when it is none
+fn wb_color(x: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var v: i64 = 0;
+    var i: i64 = 1;
+    if n != 4 && n != 7 { return -1; }
+    if text_at(x, 0) != 35 { return -1; }
+    while i < n {
+        var c: i64 = text_at(x, i) | 32;
+        var d: i64 = -1;
+        if c >= 48 && c <= 57 { d = c - 48; }
+        if c >= 97 && c <= 102 { d = c - 87; }
+        if d < 0 { return -1; }
+        v = (v << 4) | d;
+        if n == 4 { v = (v << 4) | d; }
+        i = i + 1;
+    }
+    return v;
+}
+
+// how much light it gives, 0 to 100000 (WCAG's, its curve as a square: near
+// enough to choose between black and white)
+fn wb_light(v: i64) -> i64 {
+    var r: i64 = (v >> 16) & 255;
+    var g: i64 = (v >> 8) & 255;
+    var b: i64 = v & 255;
+    return (r * r * 2126 + g * g * 7152 + b * b * 722) / 6502;
+}
+
+// ----------------------------------------------------------- the page ---
+
+fn web_page(title: i64) -> i64 {
+    var p: i64 = list_new();
+    var i: i64 = 0;
+    while i <= WP_BODY {
+        list_add(p, text_new());
+        i = i + 1;
+    }
+    list_add(p, list_new());
+    while i < WP_LIVE {
+        list_add(p, 0);
+        i = i + 1;
+    }
+    wb_set(p, WP_TITLE, title);
+    wb_set(p, WP_LANG, "en");
+    wb_set(p, WP_FACE, "'Avenir Next','Segoe UI Variable Text','Segoe UI',Inter,'Helvetica Neue',system-ui,sans-serif");
+    return p;
+}
+
+fn web_scene(p: i64, scene: i64) -> i64 {
+    if scene < WEB_HARBOR || scene > WEB_POSTER {
+        fail "there is no such scene" hint "WEB_HARBOR, WEB_ORCHARD, WEB_CITY, WEB_REEF or WEB_POSTER";
+    }
+    return list_set(p, WP_SCENE, scene);
+}
+
+fn web_photo(p: i64, url: i64) -> i64 { return wb_set(p, WP_PHOTO, url); }
+fn web_tone(p: i64, tone: i64) -> i64 { return list_set(p, WP_TONE, tone); }
+fn web_glass(p: i64, kind: i64) -> i64 { return list_set(p, WP_GLASS, kind); }
+fn web_language(p: i64, code: i64) -> i64 { return wb_set(p, WP_LANG, code); }
+fn web_describe(p: i64, x: i64) -> i64 { return wb_set(p, WP_SAYS, x); }
+fn web_icon(p: i64, url: i64) -> i64 { return wb_set(p, WP_ICON, url); }
+
+fn web_accent(p: i64, color: i64) -> i64 {
+    if wb_color(color) < 0 {
+        fail "that is not a color" hint "\"#ff7a45\", or \"#f74\"";
+    }
+    return wb_set(p, WP_ACCENT, color);
+}
+
+fn web_font(p: i64, names: i64) -> i64 {
+    if wb_css_ok(names) == 0 {
+        fail "those are not names of fonts" hint "\"Georgia, serif\"";
+    }
+    return wb_set(p, WP_FACE, names);
+}
+
+fn web_html(p: i64, x: i64) -> i64 {
+    text_add(wb_at(p), x);
+    return 1;
+}
+
+fn web_css(p: i64, x: i64) -> i64 {
+    var t: i64 = list_get(p, WP_CSS);
+    text_add(t, x);
+    text_add(t, "\n");
+    return 1;
+}
+
+fn web_script(p: i64, x: i64) -> i64 {
+    var t: i64 = list_get(p, WP_SCRIPT);
+    text_add(t, x);
+    text_add(t, "\n");
+    return 1;
+}
+
+fn web_end(p: i64) -> i64 {
+    var l: i64 = list_get(p, WP_ENDS);
+    if list_len(l) == 0 {
+        fail "nothing is open" hint "one web_end for each web_panel, web_grid, web_form...";
+    }
+    var end: i64 = list_pop(l);
+    text_add(wb_at(p), end);
+    if text_same(end, "</nav></header>") { list_set(p, WP_IN_TOP, 0); }
+    text_free(end);
+    return 1;
+}
+
+fn web_done(p: i64) -> text {
+    var all: i64 = text_new();
+    wb_write(p, all);
+    var t: text = text(all);                 // a text of its own: who asked
+    text_free(all);                          // for it has it freed
+    return t;
+}
+
+fn web_save(p: i64, path: i64) -> i64 {
+    var t: text = web_done(p);
+    var n: i64 = file_write_all(path, t);
+    if failed() {
+        fail "the page could not be written" hint "check the path, and that this user may write there";
+    }
+    return n;
+}
+
+// the page whole at the end of t, and p freed
+fn wb_write(p: i64, t: i64) -> i64 {
+    while list_len(list_get(p, WP_ENDS)) > 0 { web_end(p); }
+    var scene: i64 = list_get(p, WP_SCENE);
+    var tone: i64 = list_get(p, WP_TONE);
+    var glass: i64 = list_get(p, WP_GLASS);
+    var accent: i64 = wb_color(list_get(p, WP_ACCENT));
+    text_add(t, "<!DOCTYPE html>\n<html lang=\"");
+    wb_put(t, list_get(p, WP_LANG));
+    text_add(t, "\"");
+    if tone == WEB_LIGHT { text_add(t, " data-tone=\"light\""); }
+    if tone == WEB_DARK { text_add(t, " data-tone=\"dark\""); }
+    if glass == WEB_HAMMERED { text_add(t, " class=\"hammered\""); }
+    text_add(t, ">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>");
+    wb_put(t, list_get(p, WP_TITLE));
+    text_add(t, "</title>\n");
+    if text_len(list_get(p, WP_SAYS)) > 0 {
+        text_add(t, "<meta name=\"description\" content=\"");
+        wb_put(t, list_get(p, WP_SAYS));
+        text_add(t, "\">\n");
+    }
+    if text_len(list_get(p, WP_ICON)) > 0 {
+        text_add(t, "<link rel=\"icon\" href=\"");
+        wb_url(t, list_get(p, WP_ICON));
+        text_add(t, "\">\n");
+    }
+    // colors: the light ones, then the dark ones where the system or the
+    // page asks for them
+    text_add(t, "<style>\n:root{");
+    wb_colors(t, 0);
+    wb_scene(t, scene, 0);
+    text_add(t, "--face:");
+    text_add(t, list_get(p, WP_FACE));
+    text_add(t, ";--blur:");
+    if glass == WEB_CLEAR { text_add(t, "7px;"); } else { text_add(t, "20px;"); }
+    if accent >= 0 {
+        text_add(t, "--accent:");
+        text_add(t, list_get(p, WP_ACCENT));
+        // contrast with white 1.05 / (l + 0.05), with black (l + 0.05) / 0.05
+        if wb_light(accent) > 17900 { text_add(t, ";--on:#000;"); } else { text_add(t, ";--on:#fff;"); }
+    } else {
+        text_add(t, "--accent:#14406b;--on:#fff;");
+    }
+    text_add(t, "}\n@media (prefers-color-scheme:dark){:root:not([data-tone=light]){");
+    var k: i64 = 0;
+    while k < 2 {
+        wb_colors(t, 1);
+        wb_scene(t, scene, 1);
+        if accent < 0 { text_add(t, "--accent:#ffd08a;--on:#1b1206;"); }
+        if k == 0 { text_add(t, "}}\n:root[data-tone=dark]{"); }
+        k = k + 1;
+    }
+    text_add(t, "}\n");
+    if text_len(list_get(p, WP_PHOTO)) == 0 { text_add(t, ".c1{fill:var(--s1)}.c2{fill:var(--s2)}.c3{fill:var(--s3)}.c4{fill:var(--s4)}.c5{fill:var(--s5)}.c6{fill:var(--s6)}\n"); }
+    wb_css(t);
+    text_add(t, list_get(p, WP_CSS));
+    text_add(t, "</style>\n</head>\n");
+    text_add(t, "<body");
+    var body: i64 = list_get(p, WP_BODY);
+    var live: i64 = list_get(p, WP_LIVE);
+    if live != 0 {
+        text_add(t, " data-live=\"");
+        wb_url(t, live);
+        text_add(t, "\"");
+    }
+    text_add(t, ">\n<div class=\"scene\" aria-hidden=\"true\">");
+    if text_len(list_get(p, WP_PHOTO)) > 0 {
+        text_add(t, "<img alt=\"\" src=\"");
+        wb_url(t, list_get(p, WP_PHOTO));
+        text_add(t, "\">");
+    } else {
+        text_add(t, "<svg width=\"100%\" height=\"100%\" viewBox=\"0 0 1600 1000\" preserveAspectRatio=\"xMidYMid slice\"><rect class='c1' width='1600' height='1000'/>");
+        wb_scene(t, scene, 2);
+        text_add(t, "</svg>");
+    }
+    if glass == WEB_HAMMERED {
+        text_add(t, "<svg width=\"0\" height=\"0\" style=\"position:absolute\"><filter id=\"hammer\" x=\"0\" y=\"0\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\".011\" numOctaves=\"1\" seed=\"4\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"110\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter></svg>");
+    }
+    text_add(t, "</div>\n");
+    text_add(t, list_get(p, WP_TOP));
+    text_add(t, "<main>\n");
+    text_add(t, body);
+    text_add(t, "</main>\n<script>");
+    wb_script(t);
+    text_add(t, "\n");
+    text_add(t, list_get(p, WP_SCRIPT));
+    text_add(t, "</script>\n</body>\n</html>\n");
+    // done with p
+    k = 0;
+    while k <= WP_BODY {
+        text_free(list_get(p, k));
+        k = k + 1;
+    }
+    list_free_texts(list_get(p, WP_ENDS));
+    if live != 0 { text_free(live); }
+    list_free(p);
+    return 1;
+}
+
+// ------------------------------------------------------------- holding ---
+
+fn web_bar(p: i64, name: i64, url: i64) -> i64 {
+    list_set(p, WP_IN_TOP, 1);
+    var t: i64 = wb_at(p);
+    text_add(t, "<header class=\"glass bar\"><a class=\"name\" href=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    wb_put(t, name);
+    text_add(t, "</a><nav style=\"display:contents\">");
+    return wb_open(p, "</nav></header>");
+}
+
+fn web_bar_link(p: i64, x: i64, url: i64, here: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<a class=\"to\"");
+    if here { text_add(t, " aria-current=\"page\""); }
+    text_add(t, " href=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    wb_put(t, x);
+    text_add(t, "</a>");
+    return 1;
+}
+
+fn web_panel(p: i64, title: i64) -> i64 {
+    text_add(wb_at(p), "<section class=\"glass panel\">");
+    if text_len(title) > 0 { web_heading(p, title); }
+    return wb_open(p, "</section>\n");
+}
+
+fn web_grid(p: i64, least: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<div class=\"grid\" style=\"--least:");
+    text_add_int(t, least);
+    text_add(t, "px\">");
+    return wb_open(p, "</div>\n");
+}
+
+fn web_row(p: i64) -> i64 {
+    text_add(wb_at(p), "<div class=\"row\">");
+    return wb_open(p, "</div>\n");
+}
+
+fn web_fold(p: i64, title: i64) -> i64 {
+    wb_words(p, "<details><summary>", title, "</summary><div>");
+    return wb_open(p, "</div></details>\n");
+}
+
+fn web_tabs(p: i64, names: i64) -> i64 {
+    var l: i64 = text_split(names, "|");
+    var t: i64 = wb_at(p);
+    var first: i64 = list_get(p, WP_IDS) + 1;
+    var i: i64 = 0;
+    text_add(t, "<div class=\"tabs\" role=\"tablist\">");
+    while i < list_len(l) {
+        var id: i64 = wb_id(p);
+        text_add(t, "<button type=\"button\" role=\"tab\" id=\"t");
+        text_add_int(t, id);
+        text_add(t, "\" aria-controls=\"s");
+        text_add_int(t, id);
+        if i == 0 { text_add(t, "\" aria-selected=\"true\">"); } else { text_add(t, "\" aria-selected=\"false\" tabindex=\"-1\">"); }
+        wb_put(t, list_get(l, i));
+        text_add(t, "</button>");
+        i = i + 1;
+    }
+    text_add(t, "</div>");
+    list_free_texts(l);
+    list_set(p, WP_TABS, first);
+    list_set(p, WP_TAB, first);
+    return 1;
+}
+
+fn web_tab(p: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var id: i64 = list_get(p, WP_TAB);
+    if id == 0 {
+        fail "there are no tabs for it" hint "web_tabs(p, \"One|Two\") first";
+    }
+    text_add(t, "<div class=\"tab\" role=\"tabpanel\" id=\"s");
+    text_add_int(t, id);
+    text_add(t, "\" aria-labelledby=\"t");
+    text_add_int(t, id);
+    text_add(t, "\"");
+    if id != list_get(p, WP_TABS) { text_add(t, " hidden"); }
+    text_add(t, ">");
+    list_set(p, WP_TAB, id + 1);
+    return wb_open(p, "</div>\n");
+}
+
+fn web_dialog(p: i64, id: i64, title: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<dialog class=\"glass panel\" id=\"");
+    wb_put(t, id);
+    text_add(t, "\" aria-label=\"");
+    wb_put(t, title);
+    text_add(t, "\"><div class=\"top\"><h2>");
+    wb_put(t, title);
+    text_add(t, "</h2><button type=\"button\" class=\"press quiet\" data-closes aria-label=\"Close\">&#10005;</button></div>");
+    return wb_open(p, "</dialog>\n");
+}
+
+fn web_opens(p: i64, x: i64, id: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<button type=\"button\" class=\"press\" data-opens=\"");
+    wb_put(t, id);
+    text_add(t, "\">");
+    wb_put(t, x);
+    text_add(t, "</button>");
+    return 1;
+}
+
+// --------------------------------------------------------------- words ---
+
+fn web_title(p: i64, x: i64) -> i64 { return wb_words(p, "<h1>", x, "</h1>\n"); }
+fn web_heading(p: i64, x: i64) -> i64 { return wb_words(p, "<h2>", x, "</h2>"); }
+fn web_text(p: i64, x: i64) -> i64 { return wb_words(p, "<p>", x, "</p>"); }
+fn web_soft(p: i64, x: i64) -> i64 { return wb_words(p, "<p class=\"soft\">", x, "</p>"); }
+fn web_code(p: i64, x: i64) -> i64 { return wb_words(p, "<pre><code>", x, "</code></pre>"); }
+fn web_line(p: i64) -> i64 { return web_html(p, "<hr>"); }
+
+fn wb_link(p: i64, kind: i64, x: i64, url: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<a");
+    text_add(t, kind);
+    text_add(t, " href=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    wb_put(t, x);
+    text_add(t, "</a>");
+    return 1;
+}
+
+fn web_link(p: i64, x: i64, url: i64) -> i64 { return wb_link(p, "", x, url); }
+fn web_button(p: i64, x: i64, url: i64) -> i64 { return wb_link(p, " class=\"press\"", x, url); }
+fn web_button_quiet(p: i64, x: i64, url: i64) -> i64 { return wb_link(p, " class=\"press quiet\"", x, url); }
+
+fn web_items(p: i64, l: i64) -> i64 {
+    var i: i64 = 0;
+    text_add(wb_at(p), "<ul class=\"list\">");
+    while i < list_len(l) {
+        wb_words(p, "<li>", list_get(l, i), "</li>");
+        i = i + 1;
+    }
+    text_add(wb_at(p), "</ul>");
+    return i;
+}
+
+fn web_image(p: i64, url: i64, says: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<img class=\"pic\" loading=\"lazy\" src=\"");
+    wb_url(t, url);
+    text_add(t, "\" alt=\"");
+    wb_put(t, says);
+    text_add(t, "\">");
+    return 1;
+}
+
+// ---------------------------------------------------------- to look at ---
+
+fn wb_mood(mood: i64) -> i64 {
+    switch mood {
+        case 1: { return " good"; }
+        case 2: { return " warn"; }
+        case 3: { return " bad"; }
+    }
+    return "";
+}
+
+fn web_number(p: i64, label: i64, value: i64, note: i64) -> i64 {
+    wb_words(p, "<div class=\"number\"><span>", label, "</span>");
+    wb_words(p, "<b>", value, "</b>");
+    if text_len(note) > 0 { wb_words(p, "<span class=\"soft\">", note, "</span>"); }
+    return web_html(p, "</div>");
+}
+
+fn web_meter(p: i64, label: i64, value: i64, total: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var part: i64 = 0;
+    if total > 0 { part = value * 1000 / total; }
+    if part < 0 { part = 0; }
+    if part > 1000 { part = 1000; }
+    wb_words(p, "<div class=\"meter\"><div><span>", label, "</span><span>");
+    text_add_int(t, (part + 5) / 10);
+    text_add(t, "%</span></div><i role=\"meter\" aria-label=\"");
+    wb_put(t, label);
+    text_add(t, "\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-valuenow=\"");
+    text_add_int(t, (part + 5) / 10);
+    text_add(t, "\" style=\"--part:");
+    text_add_int(t, part / 10);
+    text_add(t, ".");
+    text_add_int(t, part % 10);
+    text_add(t, "%\"></i></div>");
+    return part;
+}
+
+fn web_tag(p: i64, x: i64, mood: i64) -> i64 {
+    text_add(wb_at(p), "<span class=\"tag");
+    text_add(wb_at(p), wb_mood(mood));
+    return wb_words(p, "\">", x, "</span>");
+}
+
+fn web_notice(p: i64, x: i64, mood: i64) -> i64 {
+    text_add(wb_at(p), "<p role=\"status\" class=\"notice");
+    text_add(wb_at(p), wb_mood(mood));
+    return wb_words(p, "\">", x, "</p>");
+}
+
+fn web_table(p: i64, heads: i64) -> i64 {
+    var l: i64 = text_split(heads, "|");
+    var i: i64 = 0;
+    text_add(wb_at(p), "<div class=\"hold\" tabindex=\"0\"><table><thead><tr>");
+    while i < list_len(l) {
+        wb_words(p, "<th scope=\"col\">", list_get(l, i), "</th>");
+        i = i + 1;
+    }
+    list_free_texts(l);
+    text_add(wb_at(p), "</tr></thead><tbody>");
+    return wb_open(p, "</tbody></table></div>\n");
+}
+
+fn web_record(p: i64, l: i64) -> i64 {
+    var i: i64 = 0;
+    text_add(wb_at(p), "<tr>");
+    while i < list_len(l) {
+        wb_words(p, "<td>", list_get(l, i), "</td>");
+        i = i + 1;
+    }
+    text_add(wb_at(p), "</tr>");
+    return i;
+}
+
+// --------------------------------------------------------- to fill in ---
+
+fn web_form(p: i64, url: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<form method=\"post\" action=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    return wb_open(p, "</form>\n");
+}
+
+fn web_form_files(p: i64, url: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<form method=\"post\" enctype=\"multipart/form-data\" action=\"");
+    wb_url(t, url);
+    text_add(t, "\">");
+    return wb_open(p, "</form>\n");
+}
+
+fn wb_attr(t: i64, name: i64, value: i64) -> i64 {
+    text_add(t, " ");
+    text_add(t, name);
+    text_add(t, "=\"");
+    wb_put(t, value);
+    text_add(t, "\"");
+    return 1;
+}
+
+fn web_input_as(p: i64, kind: i64, name: i64, label: i64, value: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    wb_words(p, "<label class=\"field\"><span>", label, "</span><input class=\"well\"");
+    wb_attr(t, "type", kind);
+    wb_attr(t, "name", name);
+    if text_len(value) > 0 { wb_attr(t, "value", value); }
+    text_add(t, "></label>");
+    return 1;
+}
+
+fn web_input(p: i64, name: i64, label: i64, value: i64) -> i64 { return web_input_as(p, "text", name, label, value); }
+
+fn web_area(p: i64, name: i64, label: i64, value: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    wb_words(p, "<label class=\"field\"><span>", label, "</span><textarea class=\"well\"");
+    wb_attr(t, "name", name);
+    // a line end right after the tag is left out by the browser
+    return wb_words(p, ">\n", value, "</textarea></label>");
+}
+
+fn web_choose(p: i64, name: i64, label: i64, items: i64, chosen: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    var l: i64 = text_split(items, "|");
+    var i: i64 = 0;
+    wb_words(p, "<label class=\"field\"><span>", label, "</span><select class=\"well\"");
+    wb_attr(t, "name", name);
+    text_add(t, ">");
+    while i < list_len(l) {
+        if i == chosen { text_add(t, "<option selected>"); } else { text_add(t, "<option>"); }
+        wb_put(t, list_get(l, i));
+        text_add(t, "</option>");
+        i = i + 1;
+    }
+    list_free_texts(l);
+    text_add(t, "</select></label>");
+    return i;
+}
+
+fn wb_tick(p: i64, name: i64, label: i64, on: i64, kind: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<label class=\"tick\"><input type=\"checkbox\" value=\"1\"");
+    text_add(t, kind);
+    wb_attr(t, "name", name);
+    if on { text_add(t, " checked"); }
+    return wb_words(p, "><span>", label, "</span></label>");
+}
+
+fn web_check(p: i64, name: i64, label: i64, on: i64) -> i64 { return wb_tick(p, name, label, on, ""); }
+fn web_switch(p: i64, name: i64, label: i64, on: i64) -> i64 { return wb_tick(p, name, label, on, " role=\"switch\" class=\"switch\""); }
+
+fn web_slider(p: i64, name: i64, label: i64, value: i64, low: i64, high: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    wb_words(p, "<label class=\"field\"><span>", label, " <output>");
+    text_add_int(t, value);
+    text_add(t, "</output></span><input type=\"range\"");
+    wb_attr(t, "name", name);
+    text_add(t, " min=\"");
+    text_add_int(t, low);
+    text_add(t, "\" max=\"");
+    text_add_int(t, high);
+    text_add(t, "\" value=\"");
+    text_add_int(t, value);
+    text_add(t, "\"></label>");
+    return 1;
+}
+
+fn web_file(p: i64, name: i64, label: i64, kinds: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    wb_words(p, "<label class=\"field\"><span>", label, "</span><input class=\"well\" type=\"file\"");
+    wb_attr(t, "name", name);
+    if text_len(kinds) > 0 { wb_attr(t, "accept", kinds); }
+    text_add(t, "></label>");
+    return 1;
+}
+
+fn web_hidden(p: i64, name: i64, value: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<input type=\"hidden\"");
+    wb_attr(t, "name", name);
+    wb_attr(t, "value", value);
+    text_add(t, ">");
+    return 1;
+}
+
+fn web_submit(p: i64, x: i64) -> i64 {
+    return wb_words(p, "<div class=\"row\"><button class=\"press\">", x, "</button></div>");
+}
+
+// --------------------------------------------------------------- alive ---
+
+fn web_live(p: i64, url: i64) -> i64 {
+    var old: i64 = list_get(p, WP_LIVE);
+    if old != 0 { text_free(old); }
+    var copy: i64 = text(url);
+    return list_set(p, WP_LIVE, copy);
+}
+
+fn web_live_text(p: i64, name: i64, now: i64) -> i64 {
+    var t: i64 = wb_at(p);
+    text_add(t, "<span aria-live=\"polite\"");
+    wb_attr(t, "data-hear", name);
+    return wb_words(p, ">", now, "</span>");
+}

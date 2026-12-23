@@ -1,0 +1,52 @@
+a &lt; b &amp;&amp; &quot;c&quot; &gt; &#39;d&#39; ñ
+<a href="/a?b=1&amp;c=&quot;2&quot;">here</a>
+<a href="https://example.com/x:y">here</a>
+<a href="mailto:ana@example.com">here</a>
+<a href="notes/today:3">here</a>
+<a href="#">here</a>
+<a href="#">here</a>
+<a href="#">here</a>
+<a href="#">here</a>
+<a href="#">here</a>
+#ffd08a #000;
+#14406b #fff;
+#777 #000;
+#ff7a45 #000;
+fail: that is not a color
+hint: "#ff7a45", or "#f74"
+  at web_accent (std_web.kr:468)
+  called from letters (test_web.kr:42)
+  called from main (test_web.kr:97)
+red;} #fff;
+Página 1
+"a &quot;page&quot;"
+<input class="well" type="text" name="who" value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;">
+<textarea class="well" name="what">
+&lt;/textarea&gt;</textarea>
+<select class="well" name="size"><option>Small</option><option selected>Large</option></select>
+<button type="button" role="tab" id="t1" aria-controls="s1" aria-selected="true">A</button><button type="button" role="tab" id="t2" aria-controls="s2" aria-selected="false" tabindex="-1">B&lt;</button>
+ aria-labelledby="t2" hidden
+<tr><td>Ana</td><td>&lt;31&gt;</td></tr></tbody></table></div>
+</section>
+
+33.3%
+ value="it&#39;s"
+1
+1
+1
+0
+fail: nothing is open
+hint: one web_end for each web_panel, web_grid, web_form...
+  at web_end (std_web.kr:502)
+  called from main (test_web.kr:116)
+fail: there is no such scene
+hint: WEB_HARBOR, WEB_ORCHARD, WEB_CITY, WEB_REEF or WEB_POSTER
+  at web_scene (std_web.kr:454)
+  called from main (test_web.kr:118)
+fail: those are not names of fonts
+hint: "Georgia, serif"
+  at web_font (std_web.kr:475)
+  called from main (test_web.kr:120)
+1
+300
+1

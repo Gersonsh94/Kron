@@ -2682,3 +2682,30 @@ without libcurl.
 Tests: `test_secure`. By hand: certificates that are expired, of another name,
 signed by nobody, and TLS 1.1, on Linux and wine with the same answers; a
 server on one and a client on the other. macOS is only compiled.
+
+# Web pages of glass (23-12-2026)
+
+- **std_web writes HTML, it does not draw.** std_ui draws every pixel, also on
+  the web target; a site wants text that is searched, copied, read aloud and
+  filled in by the browser. So the page is HTML and the browser does the glass
+  (backdrop-filter).
+- **Glass needs something behind it.** The usual soft gradient leaves nothing to
+  see through it; the scenes are large flat shapes with hard edges, so that the
+  blur is seen where an edge goes under a panel. They are drawn in the page
+  itself (SVG, 1 KB), in colors of their own for light and dark.
+- **One page is one text**: no fonts, scripts or styles from elsewhere. 17 KB, 6
+  compressed.
+- **Escaped unless its name says otherwise.** An address with a scheme other
+  than http, https, mailto and tel goes to "#", also with blanks before it.
+- **Only panels blur.** What is inside one (fields, tabs, tags) is a tint: a
+  blur inside a blur sees nothing and costs a layer each.
+- **Contrast is measured, not guessed**: every text of the example against the
+  pixels behind it, five scenes, both tones, two widths, while scrolling: 4.5 at
+  the least. Changing a scene or a tint wants it measured again.
+- **It gives way**: solid for prefers-reduced-transparency, prefers-contrast and
+  browsers without backdrop-filter. Hammered glass (an SVG filter behind the
+  panel) is Chromium's alone; the page's script takes it off elsewhere.
+- Seen in Chromium only: Safari and Firefox are to be tried.
+
+Tests: `test_web`. By hand: tabs, dialog, slider, form and live texts of
+web_harbor.kr in Chromium; 1800 pages a second, memory flat.

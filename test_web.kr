@@ -1,0 +1,137 @@
+kron_program
+kron_domain test_web;
+kron_imports
+acquire_domain "std_web.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: pages of glass (std_web)
+//
+// What a visitor may have written is shown and never obeyed, in words, in
+// attributes and in addresses; what is left open is closed; a button's
+// letters are black or white as its color needs; tabs and their sheets have
+// each other's names; mistakes are told; a page saved is the page; and
+// nothing stays in memory. How it looks was seen in a browser.
+//
+// Expected output: tests/expected/test_web.txt
+// =========================================================================
+
+fn between(x: text, a: text, b: text) -> text {
+    var i: i64 = text_find(x, a);
+    if i < 0 { return "(none)"; }
+    i = i + text_len(a);
+    var j: i64 = text_find_after(x, b, i);
+    if j < 0 { return "(no end)"; }
+    return text_part(x, i, j - i);
+}
+
+fn times(x: text, what: text) -> i64 {
+    print(text_count(x, what));
+    return 1;
+}
+
+fn goes(url: text) -> i64 {
+    var p: i64 = web_page("x");
+    web_link(p, "here", url);
+    say(between(web_done(p), "<main>\n", "</main>"));
+    return 1;
+}
+
+fn letters(color: text) -> i64 {
+    var p: i64 = web_page("x");
+    web_accent(p, color);
+    if failed() { print_fail(); }
+    say(color + " " + between(web_done(p), "--on:", "}"));
+    return 1;
+}
+
+fn page(n: i64) -> text {
+    var p: i64 = web_page("Página " + text_from_int(n));
+    web_scene(p, n % 5);
+    web_language(p, "es");
+    web_describe(p, "a \"page\"");
+    web_bar(p, "Site", "/");
+    web_bar_link(p, "One", "/one", 1);
+    web_end(p);
+    web_panel(p, "First & last");
+    web_tabs(p, "A|B<");
+    web_tab(p);
+    web_text(p, "in a");
+    web_end(p);
+    web_tab(p);
+    web_text(p, "in b");
+    web_end(p);
+    web_form_files(p, "/send");
+    web_input(p, "who", "Who", "\"><script>alert(1)</script>");
+    web_area(p, "what", "What", "</textarea>");
+    web_choose(p, "size", "Size", "Small|Large", 1);
+    web_switch(p, "on", "On", 1);
+    web_file(p, "f", "Picture", "image/*");
+    web_hidden(p, "key", "it's");
+    web_submit(p, "Send");
+    web_end(p);
+    web_meter(p, "Full", 1, 3);
+    web_table(p, "Name|Age");
+    var l: list<text> = text_split("Ana|<31>", "|");
+    web_record(p, l);
+    list_free_texts(l);
+    // the table and the panel are left open
+    return web_done(p);
+}
+
+fn main() -> i64 {
+    say(web_escape("a < b && \"c\" > 'd' ñ"));
+    goes("/a?b=1&c=\"2\"");
+    goes("https://example.com/x:y");
+    goes("mailto:ana@example.com");
+    goes("notes/today:3");
+    goes("javascript:alert(1)");
+    goes("JaVaScRiPt:alert(1)");
+    goes(" javascript:alert(1)");
+    goes("java\tscript:alert(1)");
+    goes("data:text/html,<script>");
+    letters("#ffd08a");
+    letters("#14406b");
+    letters("#777");
+    letters("#ff7a45");
+    letters("red;}");
+
+    var x: text = page(1);
+    say(between(x, "<title>", "</title>"));
+    say(between(x, "<meta name=\"description\" content=", ">"));
+    say(between(x, "Who</span>", "</label>"));
+    say(between(x, "What</span>", "</label>"));
+    say(between(x, "Size</span>", "</label>"));
+    say(between(x, "role=\"tablist\">", "</div>"));
+    say(between(x, "id=\"s2\"", ">"));
+    say(between(x, "<tbody>", "</main>"));
+    say(between(x, "--part:", "\""));
+    say(between(x, "\"key\"", ">"));
+    times(x, "<script>");                                          // 1: ours
+    times(x, "<section");
+    times(x, "</section>");
+    times(x, "https:");                                            // 0: nothing from elsewhere
+
+    var p: i64 = web_page("x");
+    web_end(p);
+    if failed() { print_fail(); }
+    web_scene(p, 9);
+    if failed() { print_fail(); }
+    web_font(p, "a}body{display:none");
+    if failed() { print_fail(); }
+    web_save(p, "tests/zz_web.html");
+    p = web_page("x");
+    print(text_same(file_read_all("tests/zz_web.html"), web_done(p)));             // 1
+    file_delete("tests/zz_web.html");
+
+    var i: i64 = 0;
+    var base: i64 = ob_count;
+    var n: i64 = 0;
+    while i < 300 {
+        n = n + (text_len(page(i)) > 9000);
+        i = i + 1;
+    }
+    print(n);                                                      // 300
+    print(ob_count - base < 8);                                    // 1
+    return 0;
+}
