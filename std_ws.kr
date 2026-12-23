@@ -1,0 +1,1150 @@
+kron_program
+kron_domain std_ws;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_text.kr";
+acquire_domain "std_list.kr";
+acquire_domain "std_time.kr";
+acquire_domain "std_http_text.kr";
+acquire_domain "std_deflate.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- WebSocket (RFC 6455), what both sides share.
+//
+// A program imports one of these, or both, and they bring this one:
+//   std_websocket.kr      the client: w = ws_open("wss://...")
+//   std_server_ws.kr      the server: ws_accept(q, handler), with std_server
+//
+// A WebSocket is a number, w. Any thread may use it.
+//   ws_send(w, x)                  x as a text message; it has to be UTF-8
+//   ws_send_bytes(w, x)            x as a binary message: any bytes, in a
+//                                  text (text_from_bytes)
+//                                  1 when it was taken to be sent, 0 when w
+//                                  is no longer open: that is no failure
+//   ws_close(w)                    says goodbye (1000)
+//   ws_close_with(w, code, reason) with a code of 1000 or 3000 to 4999, and
+//                                  a reason of 123 bytes at the most
+//   ws_is_open(w)                  1 while messages can be sent
+//   ws_code(w)  ws_reason(w)       once closed: 1000 all well, 1001 going
+//                                  away, 1006 the connection was lost, ...
+//   ws_protocol(w)                 the subprotocol agreed on, "" for none
+//   ws_queued(w)                   bytes not yet taken by the network
+//   ws_latency(w)                  milliseconds a ping took to come back,
+//                                  -1 before the first
+//   ws_set_tag(w, n)  ws_tag(w)    a number of the program's own, kept with w
+// Settings, for the whole program
+//   ws_set_max(bytes)              the longest message taken (16 MB); a
+//                                  longer one closes w with 1009
+//   ws_set_ping(ms)                ask a silent peer whether it is there
+//                                  after this long (30000), and give it up
+//                                  after as long again; 0 never
+//   ws_set_compress(least)         compress messages of this many bytes or
+//                                  more (256); 0 never compresses
+//
+// What a WebSocket gives the program: WS_TEXT, WS_BINARY, WS_CLOSED, and on
+// a server WS_OPEN; WS_NONE is nothing.
+//
+// Pings are answered, pieces joined and compressed messages opened here
+// (permessage-deflate, RFC 7692). Each message is compressed by itself, so
+// that one compressed for a room is the same for everybody in it.
+//
+// Lock 29 is this module's: held only to look at the table of sockets.
+// =========================================================================
+
+const WS_NONE: i64 = 0;
+const WS_TEXT: i64 = 1;
+const WS_BINARY: i64 = 2;
+const WS_CLOSED: i64 = 8;
+const WS_OPEN: i64 = 16;
+
+const WS_LOCK: i64 = 29;
+const WS_MAX: i64 = 65536;               // sockets at once
+const WS_QUEUE: i64 = 16777216;          // bytes waiting for a slow peer
+
+// a socket's block, in bytes from its start
+const WC_ID: i64 = 0;
+const WC_BUSY: i64 = 8;                  // a thread is using it
+const WC_KIND: i64 = 16;                 // the way its bytes go, WK_
+const WC_SOCK: i64 = 24;
+const WC_TLS: i64 = 32;
+const WC_SERVER: i64 = 40;               // 1 on the server's side
+const WC_STATE: i64 = 48;                // 1 open, 2 closing, 3 over
+const WC_IN: i64 = 56;                   // a text: what arrived
+const WC_IN_AT: i64 = 64;
+const WC_OUT: i64 = 72;                  // a text: what waits to go
+const WC_OUT_AT: i64 = 80;
+const WC_MSG: i64 = 88;                  // a text: the pieces so far
+const WC_MSG_KIND: i64 = 96;             // 1 or 2 while pieces come, | 64
+const WC_DEFLATE: i64 = 104;             // 1 when agreed
+const WC_WINDOW: i64 = 112;              // how far back our matches may reach
+const WC_WIN: i64 = 120;                 // a text: the peer's bytes before
+const WC_CODE: i64 = 128;
+const WC_REASON: i64 = 136;              // a text
+const WC_PROTO: i64 = 144;               // a text
+const WC_TAG: i64 = 152;
+const WC_HANDLER: i64 = 160;
+const WC_ROOMS: i64 = 168;               // a list of texts, 0 for none
+const WC_LAST: i64 = 176;                // when something last arrived
+const WC_PINGED: i64 = 184;              // when the ping in the air left
+const WC_TRIP: i64 = 192;
+const WC_DATA: i64 = 200;                // a text: the message just read
+const WC_CLOSE_AT: i64 = 208;            // when the closing started
+const WC_PEND: i64 = 216;                // bytes in OUT still to go
+const WC_HUB: i64 = 224;
+const WC_MORE: i64 = 232;                // more may be waiting unread
+const WC_BROKEN: i64 = 240;
+const WC_RING: i64 = 248;                // on the web, what the page writes
+const WC_DONE: i64 = 256;                // told the network nothing more goes
+const WC_SIZE: i64 = 264;
+
+const WK_PLAIN: i64 = 0;
+const WK_SERVER_TLS: i64 = 1;
+const WK_CLIENT_TLS: i64 = 2;
+const WK_WEB: i64 = 3;
+
+shared var ws_table: i64;                // per place: the block; then its turn
+shared var ws_free: i64;                 // the first free place + 1
+shared var ws_used: i64;                 // places ever used
+shared var ws_live: i64;
+shared var ws_max: i64 = 16777216;
+shared var ws_ping_ms: i64 = 30000;
+shared var ws_least: i64 = 256;
+shared var ws_rand: i64;                 // Windows: SystemFunction036
+
+// TLS, put here by who has it: (its number, address, room, 1 to write) ->
+// bytes, 0 when it would have to wait, -1 when it is over
+shared var ws_tls_server: fn(i64, i64, i64, i64) -> i64;
+shared var ws_tls_client: fn(i64, i64, i64, i64) -> i64;
+// thread n of those that look after a server's sockets has something to do
+shared var ws_wake: fn(i64) -> i64;
+
+// ------------------------------------------------------------ settings ---
+
+fn ws_set_max(bytes: i64) -> i64 {
+    if bytes < 1 || bytes > 2147483647 {
+        fail "the longest message has to be 1 byte to 2 GB" hint "ws_set_max(16777216) is what it starts with";
+    }
+    ws_max = bytes;
+    return bytes;
+}
+
+fn ws_set_ping(ms: i64) -> i64 {
+    if ms < 0 || (ms > 0 && ms < 100) {
+        fail "a ping goes every 100 ms or more" hint "ws_set_ping(30000) is what it starts with; 0 never pings";
+    }
+    ws_ping_ms = ms;
+    return ms;
+}
+
+fn ws_set_compress(least: i64) -> i64 {
+    if least < 0 {
+        fail "the least length to compress is 0 or more" hint "ws_set_compress(256) is what it starts with; 0 never compresses";
+    }
+    ws_least = least;
+    return least;
+}
+
+// ------------------------------------------------- small things needed ---
+
+// n bytes from p at the end of t
+fn ws_add_bytes(t: i64, p: i64, n: i64) -> i64 {
+    lock_take(16);
+    tx_add_bytes(t, p, n);
+    hp_take_err();
+    lock_give(16);
+    return n;
+}
+
+// n random bytes the peer cannot guess, at p
+fn ws_random(p: i64, n: i64) -> i64 {
+    raw {
+        if target_os() == 1 {
+            if ws_rand == 0 {
+                ws_rand = dll_proc(dll_load("advapi32.dll"), "SystemFunction036");
+            }
+            net_int(call ws_rand(p, n));
+        } else {
+            syscall(318, p, n, 0);
+        }
+    }
+    return n;
+}
+
+fn ws_rol(x: i64, n: i64) -> i64 {
+    return ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF;
+}
+
+// SHA-1 of x, its 20 bytes at out. Broken for signatures; here it only shows
+// that the server read the key.
+fn ws_sha1(x: i64, out: i64) -> i64 {
+    var h: [i64; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    var w: [i64; 80];
+    var m: text = text(x);
+    var n: i64 = text_len(m);
+    var i: i64 = 56;
+    ht_byte(m, 128);
+    while text_len(m) % 64 != 56 { ht_byte(m, 0); }
+    while i >= 0 {
+        ht_byte(m, ((n * 8) >> i) & 255);
+        i = i - 8;
+    }
+    var at: i64 = 0;
+    while at < text_len(m) {
+        i = 0;
+        while i < 16 {
+            w[i] = (text_at(m, at + i * 4) << 24) | (text_at(m, at + i * 4 + 1) << 16) | (text_at(m, at + i * 4 + 2) << 8) | text_at(m, at + i * 4 + 3);
+            i = i + 1;
+        }
+        while i < 80 {
+            w[i] = ws_rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+            i = i + 1;
+        }
+        var a: i64 = h[0];
+        var b: i64 = h[1];
+        var c: i64 = h[2];
+        var d: i64 = h[3];
+        var e: i64 = h[4];
+        i = 0;
+        while i < 80 {
+            var f: i64 = 0;
+            var k: i64 = 0;
+            if i < 20 {
+                f = (b & c) | ((b ^ 0xFFFFFFFF) & d);
+                k = 0x5A827999;
+            } else if i < 40 {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1;
+            } else if i < 60 {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDC;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6;
+            }
+            k = (ws_rol(a, 5) + f + e + k + w[i]) & 0xFFFFFFFF;
+            e = d;
+            d = c;
+            c = ws_rol(b, 30);
+            b = a;
+            a = k;
+            i = i + 1;
+        }
+        h[0] = (h[0] + a) & 0xFFFFFFFF;
+        h[1] = (h[1] + b) & 0xFFFFFFFF;
+        h[2] = (h[2] + c) & 0xFFFFFFFF;
+        h[3] = (h[3] + d) & 0xFFFFFFFF;
+        h[4] = (h[4] + e) & 0xFFFFFFFF;
+        at = at + 64;
+    }
+    i = 0;
+    while i < 20 {
+        raw { poke8(out + i, (h[i / 4] >> (24 - (i % 4) * 8)) & 255); }
+        i = i + 1;
+    }
+    return 20;
+}
+
+fn ws_base64(p: i64, n: i64) -> text {
+    var letters: text = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var t: text = text_new();
+    var i: i64 = 0;
+    while i < n {
+        var v: i64 = 0;
+        var k: i64 = 0;
+        while k < 3 {
+            v = v << 8;
+            raw { if i + k < n { v = v | peek8(p + i + k); } }
+            k = k + 1;
+        }
+        k = 0;
+        while k < 4 {
+            if i + k <= n {
+                ht_byte(t, text_at(letters, (v >> (18 - k * 6)) & 63));
+            } else {
+                text_add(t, "=");
+            }
+            k = k + 1;
+        }
+        i = i + 3;
+    }
+    return t;
+}
+
+// what a server answers to a key
+fn ws_accept_key(key: i64) -> text {
+    var sum: [u8; 24];
+    var whole: i64 = text(key);
+    var t: i64 = 0;
+    text_add(whole, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    raw {
+        ws_sha1(whole, &sum[0]);
+        t = ws_base64(&sum[0], 20);
+    }
+    text_free(whole);
+    return t;
+}
+
+// 1 when the n bytes at p are UTF-8
+fn ws_utf8(p: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < n {
+            var c: i64 = peek8(p + i);
+            if c < 128 {
+                i = i + 1;
+                while i + 8 <= n && (peek(p + i) & 0x8080808080808080) == 0 { i = i + 8; }
+                continue;
+            }
+            var more: i64 = 1;
+            var least: i64 = 128;            // for the byte after it
+            var most: i64 = 191;
+            if c < 194 || c > 244 { return 0; }
+            if c >= 224 { more = 2; }
+            if c >= 240 { more = 3; }
+            if c == 224 { least = 160; }
+            if c == 237 { most = 159; }
+            if c == 240 { least = 144; }
+            if c == 244 { most = 143; }
+            if i + more >= n { return 0; }
+            var k: i64 = 1;
+            while k <= more {
+                c = peek8(p + i + k);
+                if c < least || c > most { return 0; }
+                least = 128;
+                most = 191;
+                k = k + 1;
+            }
+            i = i + more + 1;
+        }
+    }
+    return 1;
+}
+
+// 1 when item is one of those a header lists: "a, b, c" in any case
+fn ws_lists(header: i64, item: i64) -> i64 {
+    var l: i64 = text_split(header, ",");
+    var i: i64 = 0;
+    var found: i64 = 0;
+    var want: text = text_lower(item);
+    while i < list_len(l) {
+        var one: text = text_lower(text_trim(list_get(l, i)));
+        if text_same(one, want) { found = 1; }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return found;
+}
+
+// ------------------------------------------------- the table of sockets ---
+
+// a new block and its number, held; 0 when there is no place
+fn ws_new() -> i64 {
+    var p: i64 = df_mem(WC_SIZE);
+    var i: i64 = -1;
+    if p == 0 { return 0; }
+    lock_take(WS_LOCK);
+    if ws_table == 0 { ws_table = df_mem(WS_MAX * 16); }
+    raw {
+        if ws_table != 0 {
+            if ws_free != 0 {
+                i = ws_free - 1;
+                ws_free = peek(ws_table + i * 16);
+            } else if ws_used < WS_MAX {
+                i = ws_used;
+                ws_used = ws_used + 1;
+            }
+        }
+        if i >= 0 {
+            // its number: the place, and how many times it was used
+            var turn: i64 = peek(ws_table + i * 16 + 8) + 1;
+            poke(ws_table + i * 16 + 8, turn);
+            poke(ws_table + i * 16, p);
+            poke(p + WC_ID, (turn << 16) | i);
+            poke(p + WC_BUSY, 1);
+            ws_live = ws_live + 1;
+        }
+    }
+    lock_give(WS_LOCK);
+    if i < 0 {
+        df_drop(p);
+        return 0;
+    }
+    raw {
+        poke(p + WC_STATE, 1);
+        poke(p + WC_IN, text_new());
+        poke(p + WC_OUT, text_new());
+        poke(p + WC_MSG, text_new());
+        poke(p + WC_REASON, text_new());
+        poke(p + WC_PROTO, text_new());
+        poke(p + WC_WINDOW, 32768);
+        poke(p + WC_TRIP, -1);
+        poke(p + WC_LAST, time_ms());
+    }
+    return p;
+}
+
+// the block of w for this thread alone, until ws_give; 0 when w is gone
+fn ws_hold(w: i64) -> i64 {
+    var i: i64 = w & 65535;
+    var p: i64 = 0;
+    var tries: i64 = 0;
+    if w <= 0 || ws_table == 0 { return 0; }
+    while 1 {
+        lock_take(WS_LOCK);
+        raw {
+            p = 0;
+            if i < ws_used && peek(ws_table + i * 16 + 8) == (w >> 16) { p = peek(ws_table + i * 16); }
+            // a free place holds the next one's number there, not a block
+            if p < 65537 { p = 0; }
+            if p != 0 {
+                if peek(p + WC_BUSY) == 0 {
+                    poke(p + WC_BUSY, 1);
+                    lock_give(WS_LOCK);
+                    return p;
+                }
+            }
+        }
+        lock_give(WS_LOCK);
+        if p == 0 { return 0; }
+        tries = tries + 1;
+        if tries < 50 { thread_yield(); } else { time_sleep(1); }
+    }
+    return 0;
+}
+
+fn ws_give(p: i64) -> i64 {
+    lock_take(WS_LOCK);
+    raw { poke(p + WC_BUSY, 0); }
+    lock_give(WS_LOCK);
+    return 0;
+}
+
+// the end of a block that is held, its connection closed already
+fn ws_forget(p: i64) -> i64 {
+    var i: i64 = 0;
+    lock_take(WS_LOCK);
+    raw {
+        i = peek(p + WC_ID) & 65535;
+        poke(ws_table + i * 16 + 8, peek(ws_table + i * 16 + 8) + 1);
+        poke(ws_table + i * 16, ws_free);
+    }
+    ws_free = i + 1;
+    ws_live = ws_live - 1;
+    lock_give(WS_LOCK);
+    raw {
+        text_drop(peek(p + WC_IN));
+        text_drop(peek(p + WC_OUT));
+        text_drop(peek(p + WC_MSG));
+        text_drop(peek(p + WC_REASON));
+        text_drop(peek(p + WC_PROTO));
+        if peek(p + WC_WIN) != 0 { text_drop(peek(p + WC_WIN)); }
+        if peek(p + WC_DATA) != 0 { text_drop(peek(p + WC_DATA)); }
+        if peek(p + WC_ROOMS) != 0 { list_free_texts(peek(p + WC_ROOMS)); }
+    }
+    df_drop(p);
+    return 0;
+}
+
+// ------------------------------------------------------------ the bytes ---
+
+// waits for s: 1 readable (or over), 2 writable, 0 after ms
+fn ws_poll(s: i64, write: i64, ms: i64) -> i64 {
+    var f: [i64; 2];
+    var r: i64 = 0;
+    raw {
+        ws_poll_set(&f[0], 0, s, write);
+        r = ws_poll_all(&f[0], 1, ms);
+        if r <= 0 { return 0; }
+        r = ws_poll_got(&f[0], 0);
+    }
+    return r;
+}
+
+// a list of sockets to wait for, 16 bytes each at f
+fn ws_poll_set(f: i64, i: i64, s: i64, write: i64) -> i64 {
+    raw {
+        if target_os() == 1 {
+            poke(f + i * 16, s);             // POLLIN 0x300, POLLWRNORM 0x10
+            poke(f + i * 16 + 8, 768 | ((write != 0) << 4));
+        } else {
+            poke(f + i * 8, (s & 0xFFFFFFFF) | ((1 | ((write != 0) << 2)) << 32));
+        }
+    }
+    return 0;
+}
+
+fn ws_poll_all(f: i64, n: i64, ms: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            r = net_int(call p_poll(f, n, ms));
+        } else {
+            r = syscall(NET_SYS_POLL, f, n, ms);
+        }
+    }
+    return r;
+}
+
+fn ws_poll_got(f: i64, i: i64) -> i64 {
+    var got: i64 = 0;
+    raw {
+        if target_os() == 1 {
+            got = (peek(f + i * 16 + 8) >> 16) & 65535;
+            if got == 16 { return 2; }
+        } else {
+            got = (peek(f + i * 8) >> 48) & 65535;
+            if got == 4 { return 2; }
+        }
+    }
+    return got != 0;
+}
+
+// bytes read into a (or written from it), without waiting: how many, 0 when
+// it would have to wait, -1 when the connection is over
+fn ws_io(p: i64, a: i64, n: i64, write: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        var s: i64 = peek(p + WC_SOCK);
+        var kind: i64 = peek(p + WC_KIND);
+        if kind == WK_SERVER_TLS { return ws_tls_server(peek(p + WC_TLS), a, n, write); }
+        if kind == WK_CLIENT_TLS { return ws_tls_client(peek(p + WC_TLS), a, n, write); }
+        if target_os() == 1 {
+            if write { r = net_int(call p_send(s, a, n, 0)); } else { r = net_int(call p_recv(s, a, n, 0)); }
+            if r < 0 && net_int(call p_lasterr()) == 10035 { return 0; }
+        } else {
+            // MSG_DONTWAIT, MSG_NOSIGNAL
+            if write { r = syscall(NET_SYS_SENDTO, s, a, n, 16448, 0, 0); } else { r = syscall(NET_SYS_RECVFROM, s, a, n, 64, 0, 0); }
+            if r == -11 || r == -4 { return 0; }
+        }
+    }
+    if r < 0 || (r == 0 && write == 0) { return -1; }
+    return r;
+}
+
+// sends what waits, as much as the network takes now
+fn ws_flush(p: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        var out: i64 = peek(p + WC_OUT);
+        var n: i64 = text_len(out);
+        var at: i64 = peek(p + WC_OUT_AT);
+        while at < n && peek(p + WC_BROKEN) == 0 {
+            var k: i64 = n - at;
+            if k > 65536 { k = 65536; }
+            r = ws_io(p, text_view(out) + at, k, 1);
+            if r == 0 { break; }
+            if r < 0 { poke(p + WC_BROKEN, 1); break; }
+            at = at + r;
+        }
+        if peek(p + WC_BROKEN) { at = n; }
+        if at == n {
+            if n > 65536 {
+                text_free(out);              // a big one's memory goes back
+                poke(p + WC_OUT, text_new());
+            } else if n > 0 {
+                text_clear(out);
+            }
+            at = 0;
+            n = 0;
+        } else if at > 1048576 {
+            var rest: i64 = text_part(out, at, n - at);
+            text_free(out);
+            poke(p + WC_OUT, rest);
+            n = n - at;
+            at = 0;
+        }
+        poke(p + WC_OUT_AT, at);
+        poke(p + WC_PEND, n - at);
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------- frames, out ---
+
+// the n bytes at a, each with the four of mask in turn
+fn ws_mask(a: i64, n: i64, mask: i64) -> i64 {
+    var i: i64 = 0;
+    var m: i64 = (mask & 0xFFFFFFFF) | (mask << 32);
+    raw {
+        while i + 8 <= n {
+            poke(a + i, peek(a + i) ^ m);
+            i = i + 8;
+        }
+        while i < n {
+            poke8(a + i, (peek8(a + i) ^ (m >> ((i & 7) * 8))) & 255);
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+// a frame: op with its first four bits, x; masked for a client's
+fn ws_frame(op: i64, x: i64, masked: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var t: i64 = text_new();
+    var bit: i64 = 0;
+    var i: i64 = 0;
+    if masked { bit = 128; }
+    ht_byte(t, op);
+    if n < 126 {
+        ht_byte(t, bit | n);
+    } else if n < 65536 {
+        ht_byte(t, bit | 126);
+        ht_byte(t, n >> 8);
+        ht_byte(t, n & 255);
+    } else {
+        ht_byte(t, bit | 127);
+        i = 56;
+        while i >= 0 {
+            ht_byte(t, (n >> i) & 255);
+            i = i - 8;
+        }
+    }
+    if masked {
+        var key: [i64; 1];
+        raw { ws_random(&key[0], 4); }
+        i = 0;
+        while i < 4 {
+            ht_byte(t, (key[0] >> (i * 8)) & 255);
+            i = i + 1;
+        }
+        var at: i64 = text_len(t);
+        text_add(t, x);
+        raw { ws_mask(text_view(t) + at, n, key[0]); }
+    } else {
+        text_add(t, x);
+    }
+    return t;
+}
+
+// the frame of a whole message, compressed when that was agreed and helps
+fn ws_message(op: i64, x: i64, masked: i64, squeeze: i64, window: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var t: i64 = 0;
+    if squeeze && ws_least > 0 && n >= ws_least {
+        var z: i64 = df_pack(x, window, 1);
+        if z != 0 {
+            if text_len(z) < n { t = ws_frame(128 | 64 | op, z, masked); }
+            text_free(z);
+        }
+    }
+    if t == 0 { t = ws_frame(128 | op, x, masked); }
+    return t;
+}
+
+// a frame of the protocol's own (ping, pong, close), into what waits
+fn ws_control(p: i64, op: i64, x: i64) -> i64 {
+    var masked: i64 = 0;
+    raw { masked = peek(p + WC_SERVER) == 0; }
+    var t: i64 = ws_frame(128 | op, x, masked);
+    raw { text_add(peek(p + WC_OUT), t); }
+    text_free(t);
+    return ws_flush(p);
+}
+
+fn ws_put_close(p: i64, code: i64, reason: i64) -> i64 {
+    var x: text = text_new();
+    if code != 0 {
+        ht_byte(x, code >> 8);
+        ht_byte(x, code & 255);
+        text_add(x, reason);
+    }
+    raw {
+        poke(p + WC_STATE, 2);
+        poke(p + WC_CLOSE_AT, time_ms());
+    }
+    return ws_control(p, 8, x);
+}
+
+// ----------------------------------------------------------- frames, in ---
+
+// the peer broke the rules (or the limits): told so, and over
+fn ws_wrong(p: i64, code: i64) -> i64 {
+    raw {
+        if peek(p + WC_STATE) == 1 { ws_put_close(p, code, ""); }
+        poke(p + WC_CODE, code);
+        poke(p + WC_STATE, 3);
+    }
+    return WS_CLOSED;
+}
+
+fn ws_lost(p: i64) -> i64 {
+    raw {
+        poke(p + WC_CODE, 1006);
+        poke(p + WC_STATE, 3);
+    }
+    return WS_CLOSED;
+}
+
+// the next frame out of what arrived. A whole message: its kind, with the
+// message in WC_DATA; WS_CLOSED; 0 when more bytes are needed; -1 when a
+// frame was dealt with and there may be another
+fn ws_next(p: i64) -> i64 {
+    raw {
+        var in_t: i64 = peek(p + WC_IN);
+        var at: i64 = peek(p + WC_IN_AT);
+        var n: i64 = text_len(in_t) - at;
+        var a: i64 = text_view(in_t) + at;
+        if n < 2 { return 0; }
+        var b0: i64 = peek8(a);
+        var b1: i64 = peek8(a + 1);
+        var op: i64 = b0 & 15;
+        var len: i64 = b1 & 127;
+        var h: i64 = 2;
+        var i: i64 = 0;
+        if len >= 126 {
+            var wide: i64 = 2;
+            if len == 127 { wide = 8; }
+            if n < 2 + wide { return 0; }
+            len = 0;
+            while i < wide {
+                len = (len << 8) | peek8(a + 2 + i);
+                i = i + 1;
+            }
+            h = 2 + wide;
+            if len < 0 || op >= 8 { return ws_wrong(p, 1002); }
+        }
+        // a client masks, a server does not; RSV1 marks a compressed message
+        if (b1 >> 7) != peek(p + WC_SERVER) { return ws_wrong(p, 1002); }
+        if (b0 & 48) != 0 { return ws_wrong(p, 1002); }
+        if (b0 & 64) != 0 && (peek(p + WC_DEFLATE) == 0 || op == 0 || op >= 8) { return ws_wrong(p, 1002); }
+        if op > 10 || (op > 2 && op < 8) { return ws_wrong(p, 1002); }
+        if op >= 8 && (b0 & 128) == 0 { return ws_wrong(p, 1002); }
+        var so_far: i64 = peek(p + WC_MSG_KIND);
+        if op == 0 && so_far == 0 { return ws_wrong(p, 1002); }
+        if (op == 1 || op == 2) && so_far != 0 { return ws_wrong(p, 1002); }
+        if op < 8 && text_len(peek(p + WC_MSG)) + len > ws_max { return ws_wrong(p, 1009); }
+        if b1 >= 128 { h = h + 4; }
+        if n < h + len { return 0; }
+        if b1 >= 128 { ws_mask(a + h, len, peek32(a + h - 4)); }
+        a = a + h;
+        var r: i64 = -1;
+        if op == 8 {
+            r = ws_closing(p, a, len);
+        } else if op == 9 {
+            if peek(p + WC_STATE) == 1 {
+                // at most so many answers wait for a peer that reads none
+                if peek(p + WC_PEND) > WS_QUEUE { return ws_lost(p); }
+                var same: i64 = text_from_bytes(a, len);
+                ws_control(p, 10, same);
+                text_free(same);
+            }
+        } else if op == 10 {
+            if peek(p + WC_PINGED) != 0 {
+                poke(p + WC_TRIP, time_ms() - peek(p + WC_PINGED));
+                poke(p + WC_PINGED, 0);
+            }
+        } else {
+            if op != 0 { so_far = op | (b0 & 64); }
+            if (b0 & 128) != 0 && op != 0 && so_far < 64 {
+                // whole, as most are
+                r = ws_whole(p, op, text_from_bytes(a, len));
+            } else {
+                ws_add_bytes(peek(p + WC_MSG), a, len);
+                poke(p + WC_MSG_KIND, so_far);
+                if b0 & 128 {
+                    var all: i64 = peek(p + WC_MSG);
+                    poke(p + WC_MSG, text_new());
+                    poke(p + WC_MSG_KIND, 0);
+                    r = ws_whole(p, so_far, all);
+                }
+            }
+        }
+        // what was read is taken out
+        at = at + h + len;
+        if at == text_len(in_t) {
+            if at > 65536 {
+                text_free(in_t);
+                poke(p + WC_IN, text_new());
+            } else {
+                text_clear(in_t);
+            }
+            at = 0;
+        } else if at > 1048576 || at * 2 > text_len(in_t) && at > 65536 {
+            var rest: i64 = text_part(in_t, at, text_len(in_t) - at);
+            text_free(in_t);
+            poke(p + WC_IN, rest);
+            at = 0;
+        }
+        poke(p + WC_IN_AT, at);
+        return r;
+    }
+    return 0;
+}
+
+// a whole message x of that kind (| 64 compressed), which is ours to free
+fn ws_whole(p: i64, kind: i64, x: i64) -> i64 {
+    var m: i64 = x;
+    var ok: i64 = 1;
+    raw {
+        if peek(p + WC_STATE) != 1 {
+            text_free(x);                    // we said goodbye already
+            return -1;
+        }
+        if kind & 64 {
+            m = df_unpack(x, peek(p + WC_WIN), ws_max, 1);
+            text_free(x);
+            if m == DF_LONG { return ws_wrong(p, 1009); }
+            if m == DF_MEMORY { return ws_wrong(p, 1011); }
+            if m == DF_BROKEN { return ws_wrong(p, 1007); }
+        }
+        if (kind & 15) == WS_TEXT { ok = ws_utf8(text_view(m), text_len(m)); }
+        if ok == 0 {
+            text_free(m);
+            return ws_wrong(p, 1007);
+        }
+        if peek(p + WC_DATA) != 0 { text_drop(peek(p + WC_DATA)); }
+        poke(p + WC_DATA, m);
+    }
+    return kind & 15;
+}
+
+fn ws_code_ok(c: i64) -> i64 {
+    if c >= 3000 && c <= 4999 { return 1; }
+    return c >= 1000 && c <= 1014 && c != 1004 && c != 1005 && c != 1006;
+}
+
+// a close frame, its n bytes at a
+fn ws_closing(p: i64, a: i64, n: i64) -> i64 {
+    var code: i64 = 1005;                    // it gave none
+    raw {
+        if n == 1 { return ws_wrong(p, 1002); }
+        if n >= 2 {
+            code = (peek8(a) << 8) | peek8(a + 1);
+            if ws_code_ok(code) == 0 { return ws_wrong(p, 1002); }
+            if ws_utf8(a + 2, n - 2) == 0 { return ws_wrong(p, 1007); }
+            ws_add_bytes(peek(p + WC_REASON), a + 2, n - 2);
+        }
+        if peek(p + WC_STATE) == 1 {
+            var same: i64 = code;
+            if code == 1005 { same = 0; }
+            ws_put_close(p, same, "");
+        }
+        poke(p + WC_CODE, code);
+        poke(p + WC_STATE, 3);
+    }
+    return WS_CLOSED;
+}
+
+// Goes on with a socket that is held, without waiting: sends, reads, answers
+// pings. A message's kind, WS_CLOSED (once), or 0 when there is nothing.
+fn ws_step(p: i64) -> i64 {
+    var room: [u8; 32768];
+    var r: i64 = -1;
+    raw {
+        if peek(p + WC_STATE) == 3 { return 0; }
+        if peek(p + WC_PEND) > 0 { ws_flush(p); }
+        while 1 {
+            r = -1;
+            while r == -1 { r = ws_next(p); }
+            if r != 0 { return r; }
+            r = ws_io(p, &room[0], 32768, 0);
+            if r < 0 { return ws_lost(p); }
+            if r == 0 { break; }
+            ws_add_bytes(peek(p + WC_IN), &room[0], r);
+            poke(p + WC_LAST, time_ms());
+        }
+        if peek(p + WC_BROKEN) { return ws_lost(p); }
+        var now: i64 = time_ms();
+        if peek(p + WC_STATE) == 2 {
+            // it does not say goodbye back
+            if now - peek(p + WC_CLOSE_AT) > 5000 { return ws_lost(p); }
+        } else if ws_ping_ms > 0 {
+            var quiet: i64 = now - peek(p + WC_LAST);
+            if peek(p + WC_PINGED) != 0 {
+                if quiet >= ws_ping_ms && now - peek(p + WC_PINGED) >= ws_ping_ms { return ws_lost(p); }
+            } else if quiet >= ws_ping_ms {
+                poke(p + WC_PINGED, now);
+                ws_control(p, 9, "");
+            }
+        }
+    }
+    return 0;
+}
+
+// on the web: until the page says something new (the word at ring + 12 is no
+// longer seen), ms at the most
+fn ws_web_sleep(ring: i64, seen: i64, ms: i64) -> i64 {
+    var t: [i64; 2];
+    t[0] = ms / 1000;
+    t[1] = (ms % 1000) * 1000000;
+    raw { syscall(202, ring + 12, 0, seen, &t[0]); }
+    return 0;
+}
+
+// the last frame gone, the other side is told that nothing more comes
+fn ws_finish(p: i64) -> i64 {
+    raw {
+        if peek(p + WC_DONE) || peek(p + WC_PEND) > 0 || peek(p + WC_KIND) > WK_SERVER_TLS { return 0; }
+        poke(p + WC_DONE, 1);
+        if peek(p + WC_KIND) == WK_SERVER_TLS { ws_tls_server(peek(p + WC_TLS), 0, 0, 3); }
+        net_finish(peek(p + WC_SOCK));
+    }
+    return 1;
+}
+
+// closes the connection itself
+fn ws_hang_up(p: i64) -> i64 {
+    raw {
+        if peek(p + WC_KIND) == WK_PLAIN { net_sys_close(peek(p + WC_SOCK)); }
+        if peek(p + WC_KIND) == WK_SERVER_TLS {
+            ws_tls_server(peek(p + WC_TLS), 0, 0, 2);
+            net_sys_close(peek(p + WC_SOCK));
+        }
+        if peek(p + WC_KIND) == WK_CLIENT_TLS { ws_tls_client(peek(p + WC_TLS), 0, 0, 2); }
+        if peek(p + WC_KIND) == WK_WEB {
+            // the page writes there until it has heard of the goodbye
+            var ring: i64 = peek(p + WC_RING);
+            var until: i64 = time_ms() + 5000;
+            while peek32(ring) != 2 && time_ms() < until { ws_web_sleep(ring, peek32(ring + 12), 100); }
+            if peek32(ring) == 2 { df_drop(ring); }
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------- what programs call: both ---
+
+fn ws_send(w: i64, x: i64) -> i64 {
+    return ws_put(w, WS_TEXT, x);
+}
+
+fn ws_send_bytes(w: i64, x: i64) -> i64 {
+    return ws_put(w, WS_BINARY, x);
+}
+
+fn ws_utf8_text(x: i64) -> i64 {
+    var copy: i64 = text(x);
+    var good: i64 = 0;
+    raw { good = ws_utf8(text_view(copy), text_len(copy)); }
+    text_free(copy);
+    return good;
+}
+
+// The bytes are read by address, which hides from the compiler that x is
+// only read: it goes by a copy, so that the caller's own is freed.
+fn ws_put(w: i64, op: i64, x: i64) -> i64 {
+    if op == WS_TEXT && ws_utf8_text(x) == 0 {
+        fail "a text message has to be UTF-8" hint "ws_send_bytes sends any bytes";
+    }
+    var copy: i64 = text(x);
+    var r: i64 = ws_put_own(w, op, copy);
+    text_free(copy);
+    return r;
+}
+
+fn ws_put_own(w: i64, op: i64, x: i64) -> i64 {
+    var good: i64 = 1;
+    var p: i64 = ws_hold(w);
+    if p == 0 { return 0; }
+    var server: i64 = 0;
+    var squeeze: i64 = 0;
+    var window: i64 = 0;
+    var web: i64 = 0;
+    raw {
+        good = peek(p + WC_STATE) == 1;
+        server = peek(p + WC_SERVER);
+        squeeze = peek(p + WC_DEFLATE);
+        window = peek(p + WC_WINDOW);
+        if peek(p + WC_KIND) == WK_WEB {
+            web = 1;
+            if good { good = syscall(1251, peek(p + WC_RING), text_view(x), text_len(x), op); }
+        }
+    }
+    ws_give(p);
+    if good == 0 || web { return good; }
+    // the work on the message is done while others may use the socket
+    var t: i64 = ws_message(op, x, server == 0, squeeze, window);
+    good = ws_queue(w, t);
+    text_free(t);
+    return good;
+}
+
+// a frame t to be sent on w, now or as the network takes it
+fn ws_queue(w: i64, t: i64) -> i64 {
+    var p: i64 = ws_hold(w);
+    var ok: i64 = 0;
+    var server: i64 = 0;
+    var pend: i64 = 0;
+    var s: i64 = 0;
+    var hub: i64 = 0;
+    if p == 0 { return 0; }
+    raw {
+        hub = peek(p + WC_HUB);
+        ok = peek(p + WC_STATE) == 1 && peek(p + WC_BROKEN) == 0;
+        server = peek(p + WC_SERVER);
+        s = peek(p + WC_SOCK);
+        if ok {
+            if server && peek(p + WC_PEND) > WS_QUEUE {
+                // it does not read: let go, before it takes all the memory
+                poke(p + WC_BROKEN, 1);
+                ok = 0;
+            } else {
+                text_add(peek(p + WC_OUT), t);
+                ws_flush(p);
+            }
+        }
+        pend = peek(p + WC_PEND);
+    }
+    ws_give(p);
+    if server {
+        if pend > 0 || ok == 0 { ws_wake(hub); }
+        return ok;
+    }
+    // a client that sends faster than the network waits here
+    var until: i64 = time_ms() + 30000;
+    while pend > 1048576 && ok {
+        ws_poll(s, 1, 100);
+        p = ws_hold(w);
+        if p == 0 { return 0; }
+        ws_flush(p);
+        raw {
+            pend = peek(p + WC_PEND);
+            if time_ms() > until { poke(p + WC_BROKEN, 1); }
+            if peek(p + WC_BROKEN) { ok = 0; }
+        }
+        ws_give(p);
+    }
+    return ok;
+}
+
+// says goodbye on a held socket that is open
+fn ws_say_goodbye(p: i64, code: i64, reason: i64) -> i64 {
+    raw {
+        if peek(p + WC_STATE) != 1 { return 0; }
+        if peek(p + WC_KIND) == WK_WEB {
+            poke(p + WC_STATE, 2);
+            poke(p + WC_CLOSE_AT, time_ms());
+            syscall(1252, peek(p + WC_RING), code, text_view(reason), text_len(reason));
+            return 1;
+        }
+        ws_put_close(p, code, reason);
+    }
+    return 1;
+}
+
+fn ws_close(w: i64) -> i64 {
+    return ws_close_with(w, 1000, "");
+}
+
+fn ws_close_with(w: i64, code: i64, reason: i64) -> i64 {
+    if code != 1000 && (code < 3000 || code > 4999) {
+        fail "a program closes with 1000, or 3000 to 4999" hint "1000 is all well; from 4000 on they are the program's own";
+    }
+    if ws_utf8_text(reason) == 0 || text_len(reason) > 123 {
+        fail "the reason has to be UTF-8, 123 bytes at the most" hint "a few words, or \"\"";
+    }
+    var p: i64 = ws_hold(w);
+    if p == 0 { return 0; }
+    var server: i64 = 0;
+    var copy: i64 = text(reason);
+    var open: i64 = ws_say_goodbye(p, code, copy);
+    text_free(copy);
+    var hub: i64 = 0;
+    raw {
+        server = peek(p + WC_SERVER);
+        hub = peek(p + WC_HUB);
+    }
+    if server {
+        ws_give(p);
+        ws_wake(hub);
+        return open;
+    }
+    // a client waits a little for the answer; then w is no more
+    var until: i64 = time_ms() + 2000;
+    var k: i64 = 0;
+    raw {
+        while peek(p + WC_STATE) != 3 && time_ms() < until {
+            if peek(p + WC_KIND) == WK_WEB { break; }
+            k = ws_step(p);
+            if k == 0 { ws_poll(peek(p + WC_SOCK), peek(p + WC_PEND), 20); }
+        }
+    }
+    ws_hang_up(p);
+    ws_forget(p);
+    return open;
+}
+
+// a number of w's block, 0 when w is gone
+fn ws_field(w: i64, f: i64) -> i64 {
+    var v: i64 = 0;
+    var p: i64 = ws_hold(w);
+    if p == 0 { return 0; }
+    raw { v = peek(p + f); }
+    ws_give(p);
+    return v;
+}
+
+// a text of w's block, a copy
+fn ws_field_text(w: i64, f: i64) -> text {
+    var t: text = text_new();
+    var p: i64 = ws_hold(w);
+    if p == 0 { return t; }
+    raw { text_add(t, peek(p + f)); }
+    ws_give(p);
+    return t;
+}
+
+fn ws_is_open(w: i64) -> i64 { return ws_field(w, WC_STATE) == 1; }
+fn ws_code(w: i64) -> i64 { return ws_field(w, WC_CODE); }
+fn ws_reason(w: i64) -> text { return ws_field_text(w, WC_REASON); }
+fn ws_protocol(w: i64) -> text { return ws_field_text(w, WC_PROTO); }
+fn ws_queued(w: i64) -> i64 { return ws_field(w, WC_PEND); }
+fn ws_latency(w: i64) -> i64 { return ws_field(w, WC_TRIP); }
+fn ws_tag(w: i64) -> i64 { return ws_field(w, WC_TAG); }
+
+fn ws_set_tag(w: i64, n: i64) -> i64 {
+    var p: i64 = ws_hold(w);
+    if p == 0 { return 0; }
+    raw { poke(p + WC_TAG, n); }
+    ws_give(p);
+    return 1;
+}
+
+// ----------------------------------------------------- permessage-deflate ---
+
+// One offer or answer, "permessage-deflate; a; b=10". 1 when it is one this
+// module understands; at r: server_no_context_takeover, client_no_...,
+// server_max_window_bits, client_max_window_bits (0 not there, 1 with no
+// number).
+fn ws_deflate_params(x: i64, r: i64) -> i64 {
+    var l: i64 = text_split(x, ";");
+    var ok: i64 = 1;
+    var i: i64 = 1;
+    var first: text = text_lower(text_trim(list_get(l, 0)));
+    raw {
+        poke(r, 0);
+        poke(r + 8, 0);
+        poke(r + 16, 0);
+        poke(r + 24, 0);
+    }
+    if text_same(first, "permessage-deflate") == 0 { ok = 0; }
+    while i < list_len(l) {
+        var one: text = text_lower(text_trim(list_get(l, i)));
+        var value: text = "";
+        var e: i64 = text_find(one, "=");
+        var k: i64 = -1;
+        var v: i64 = 1;
+        if e >= 0 {
+            value = text_replace(text_trim(text_part(one, e + 1, text_len(one) - e - 1)), "\"", "");
+            one = text_trim(text_part(one, 0, e));
+            v = text_to_int_or(value, 0);
+        }
+        if text_same(one, "server_no_context_takeover") { k = 0; }
+        if text_same(one, "client_no_context_takeover") { k = 1; }
+        if text_same(one, "server_max_window_bits") { k = 2; }
+        if text_same(one, "client_max_window_bits") { k = 3; }
+        if k < 0 || (k < 2 && e >= 0) || (k == 2 && e < 0) { ok = 0; }
+        if k >= 2 && e >= 0 && (v < 8 || v > 15) { ok = 0; }
+        if ok {
+            raw {
+                if peek(r + k * 8) != 0 { ok = 0; }
+                poke(r + k * 8, v);
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return ok;
+}

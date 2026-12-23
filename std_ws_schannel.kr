@@ -1,0 +1,379 @@
+kron_program
+kron_domain std_ws_schannel;
+kron_imports
+acquire_domain "std_net.kr";
+acquire_domain "std_text.kr";
+acquire_domain "std_time.kr";
+acquire_domain "std_deflate.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- TLS over a socket on Windows, for std_websocket.
+//
+// Schannel, the system's own: TLS 1.3 where Windows has it (11, Server
+// 2022), else 1.2. The certificate is checked against the system's list, and
+// that it is host's, before a byte of the program is sent: by Schannel, which
+// does it by itself, and again by sc_trusted, which does not count on it.
+// Programs do not call this module.
+//
+//   sc_open(sock, host, ms, why)   a number for the connection; 0 with a
+//                                  number at why: 1 no TLS here, 2 the
+//                                  certificate or the protocol, 3 it broke,
+//                                  4 it took longer than ms
+//   sc_try(c, address, n, what)    without waiting: what 0 reads, 1 writes,
+//                                  2 closes (the socket too). The bytes, 0
+//                                  when it would have to wait, -1 when it is
+//                                  over. A write that gave 0 has to be asked
+//                                  again with the same bytes
+// =========================================================================
+
+extern "secur32.dll" {
+    fn AcquireCredentialsHandleW(who: i64, package: i64, use_for: u32, id: i64, data: i64, f: i64, arg: i64, cred: i64, life: i64) -> u32;
+    fn InitializeSecurityContextW(cred: i64, ctx: i64, name: i64, flags: u32, zero: u32, rep: u32, input: i64, zero2: u32, out_ctx: i64, output: i64, attr: i64, life: i64) -> u32;
+    fn QueryContextAttributesW(ctx: i64, what: u32, out: i64) -> u32;
+    fn EncryptMessage(ctx: i64, qop: u32, desc: i64, seq: u32) -> u32;
+    fn DecryptMessage(ctx: i64, desc: i64, seq: u32, qop: i64) -> u32;
+    fn FreeContextBuffer(p: i64) -> u32;
+    fn DeleteSecurityContext(ctx: i64) -> u32;
+    fn FreeCredentialsHandle(cred: i64) -> u32;
+}
+extern "crypt32.dll" {
+    fn CertGetCertificateChain(engine: i64, cert: i64, time: i64, store: i64, para: i64, flags: u32, zero: i64, out: i64) -> i32;
+    fn CertVerifyCertificateChainPolicy(policy: i64, chain: i64, para: i64, status: i64) -> i32;
+    fn CertFreeCertificateChain(chain: i64);
+    fn CertFreeCertificateContext(cert: i64) -> i32;
+}
+
+// a connection's block
+const SH_CRED: i64 = 0;
+const SH_CTX: i64 = 16;
+const SH_SOCK: i64 = 32;
+const SH_HEAD: i64 = 40;                 // sizes of a record's parts
+const SH_TAIL: i64 = 48;
+const SH_MOST: i64 = 56;
+const SH_IN_N: i64 = 64;                 // bytes in IN, as they came
+const SH_PL_AT: i64 = 72;                // opened ones, not yet given
+const SH_PL_N: i64 = 80;
+const SH_OUT_AT: i64 = 88;               // a record on its way out
+const SH_OUT_N: i64 = 96;
+const SH_OUT_FOR: i64 = 104;             // the bytes it stands for
+const SH_NAME: i64 = 112;                // the host in UTF-16
+const SH_IN: i64 = 1136;
+const SH_IN_CAP: i64 = 65536;
+const SH_PL: i64 = 66672;
+const SH_OUT: i64 = 132208;
+const SH_SIZE: i64 = 197744;
+
+const SC_FLAGS: i64 = 0x819C;            // sequence, replay, secret, stream,
+                                         // the system's memory, no own certificate
+
+fn sc_recv(c: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        var n: i64 = peek(c + SH_IN_N);
+        if n >= SH_IN_CAP { return -1; }
+        r = net_int(call p_recv(peek(c + SH_SOCK), c + SH_IN + n, SH_IN_CAP - n, 0));
+        if r < 0 && net_int(call p_lasterr()) == 10035 { return 0; }
+        if r <= 0 { return -1; }
+        poke(c + SH_IN_N, n + r);
+    }
+    return r;
+}
+
+// n bytes at p sent whole, waiting until the time is over
+fn sc_send_all(c: i64, p: i64, n: i64, until: i64) -> i64 {
+    var at: i64 = 0;
+    var f: [i64; 2];
+    raw {
+        while at < n {
+            var r: i64 = net_int(call p_send(peek(c + SH_SOCK), p + at, n - at, 0));
+            if r > 0 {
+                at = at + r;
+            } else {
+                if net_int(call p_lasterr()) != 10035 || time_ms() > until { return 0; }
+                f[0] = peek(c + SH_SOCK);
+                f[1] = 16;
+                net_int(call p_poll(&f[0], 1, 50));
+            }
+        }
+    }
+    return 1;
+}
+
+fn sc_buffer(b: i64, i: i64, kind: i64, p: i64, n: i64) -> i64 {
+    raw {
+        poke32(b + i * 16, n);
+        poke32(b + i * 16 + 4, kind);
+        poke(b + i * 16 + 8, p);
+    }
+    return 0;
+}
+
+// The handshake, from its start (first 1) or when the peer asks for more of
+// it later. 0 when done, else why.
+fn sc_shake(c: i64, first: i64, until: i64) -> i64 {
+    var ib: [i64; 4];
+    var ob: [i64; 2];
+    var idesc: [i64; 2];
+    var odesc: [i64; 2];
+    var attr: [i64; 1];
+    var life: [i64; 1];
+    var f: [i64; 2];
+    var begin: i64 = first;
+    var r: i64 = 0x80090318;
+    var need: i64 = 0;
+    raw {
+        while 1 {
+            if begin == 0 && need {
+                f[0] = peek(c + SH_SOCK);
+                f[1] = 768;
+                net_int(call p_poll(&f[0], 1, 50));
+                r = sc_recv(c);
+                if r < 0 { return 3; }
+                if r == 0 {
+                    if time_ms() > until { return 4; }
+                    continue;
+                }
+            }
+            sc_buffer(&ib[0], 0, 2, c + SH_IN, peek(c + SH_IN_N));      // TOKEN
+            sc_buffer(&ib[0], 1, 0, 0, 0);
+            sc_buffer(&ob[0], 0, 2, 0, 0);
+            idesc[0] = 2 << 32;
+            idesc[1] = &ib[0];
+            odesc[0] = 1 << 32;
+            odesc[1] = &ob[0];
+            if begin {
+                r = InitializeSecurityContextW(c + SH_CRED, 0, c + SH_NAME, SC_FLAGS, 0, 0, 0, 0, c + SH_CTX, &odesc[0], &attr[0], &life[0]);
+            } else {
+                r = InitializeSecurityContextW(c + SH_CRED, c + SH_CTX, c + SH_NAME, SC_FLAGS, 0, 0, &idesc[0], 0, c + SH_CTX, &odesc[0], &attr[0], &life[0]);
+            }
+            if r == 0x80090318 {             // INCOMPLETE_MESSAGE
+                need = 1;
+                continue;
+            }
+            // what it has to say goes out, an alert of a failure too
+            var on: i64 = ob[0] & 0xFFFFFFFF;
+            if ob[1] != 0 {
+                var sent: i64 = 1;
+                if on > 0 { sent = sc_send_all(c, ob[1], on, until); }
+                FreeContextBuffer(ob[1]);
+                if sent == 0 { return 3; }
+            }
+            if r != 0 && r != 0x90312 && r != 0x90320 { return 2; }
+            // what it did not use is the next piece's
+            var left: i64 = 0;
+            if begin == 0 {
+                if ((ib[2] >> 32) & 0xFFFFFFFF) == 5 { left = ib[2] & 0xFFFFFFFF; }
+                hp_copy(c + SH_IN, c + SH_IN + peek(c + SH_IN_N) - left, left);
+                poke(c + SH_IN_N, left);
+            }
+            begin = 0;
+            if r == 0 { return 0; }
+            need = left == 0;
+        }
+    }
+    return 3;
+}
+
+fn sc_credentials(c: i64) -> i64 {
+    var data: [i64; 10];
+    var tls: [i64; 5];
+    var life: [i64; 1];
+    var name: [i64; 16];
+    var r: i64 = 0;
+    raw {
+        hp_to_utf16("Microsoft Unified Security Protocol Provider", 44, &name[0], 60);
+        // SCH_CREDENTIALS: Windows 10 1809 on, all but TLS 1.2 and 1.3 off
+        data[0] = 5;
+        data[6] = 0x400010 << 32;            // strong ciphers, no own certificate
+        data[7] = 1;
+        data[8] = &tls[0];
+        tls[2] = 0xFFFFD7FF;
+        r = AcquireCredentialsHandleW(0, &name[0], 2, 0, &data[0], 0, 0, c + SH_CRED, &life[0]);
+        if failed() { return 0; }
+        if r != 0 {
+            // SCHANNEL_CRED, TLS 1.2
+            var i: i64 = 0;
+            while i < 10 { data[i] = 0; i = i + 1; }
+            data[0] = 4;
+            data[7] = 0x800;
+            data[9] = 0x400010;
+            r = AcquireCredentialsHandleW(0, &name[0], 2, 0, &data[0], 0, 0, c + SH_CRED, &life[0]);
+        }
+    }
+    return r == 0;
+}
+
+// 1 when the peer's certificate is good for a server of that name, signed by
+// somebody this system trusts, and in its time
+fn sc_trusted(c: i64) -> i64 {
+    var cert: [i64; 1];
+    var chain: [i64; 1];
+    var para: [i64; 4];
+    var usage: [i64; 1];
+    var extra: [i64; 3];
+    var policy: [i64; 2];
+    var status: [i64; 3];
+    var ok: i64 = 0;
+    cert[0] = 0;
+    chain[0] = 0;
+    raw {
+        // SECPKG_ATTR_REMOTE_CERT_CONTEXT
+        if QueryContextAttributesW(c + SH_CTX, 0x53, &cert[0]) != 0 || cert[0] == 0 { return 0; }
+        usage[0] = "1.3.6.1.5.5.7.3.1";      // for a server
+        para[0] = 32;
+        para[2] = 1;
+        para[3] = &usage[0];
+        if CertGetCertificateChain(0, cert[0], 0, peek(cert[0] + 32), &para[0], 0, 0, &chain[0]) != 0 && chain[0] != 0 {
+            extra[0] = 24 | (2 << 32);       // AUTHTYPE_SERVER
+            extra[2] = c + SH_NAME;
+            policy[0] = 16;
+            policy[1] = &extra[0];
+            status[0] = 24;
+            // CERT_CHAIN_POLICY_SSL
+            if CertVerifyCertificateChainPolicy(4, chain[0], &policy[0], &status[0]) != 0 {
+                ok = ((status[0] >> 32) & 0xFFFFFFFF) == 0;
+            }
+            CertFreeCertificateChain(chain[0]);
+        }
+        CertFreeCertificateContext(cert[0]);
+    }
+    if failed() { return 0; }
+    return ok;
+}
+
+fn sc_open(sock: i64, host: i64, ms: i64, why: i64) -> i64 {
+    var c: i64 = df_mem(SH_SIZE);
+    var e: i64 = 0;
+    var sizes: [i64; 3];
+    var until: i64 = time_ms() + ms;
+    if c == 0 { return 0; }
+    raw {
+        poke(c + SH_SOCK, sock);
+        if hp_to_utf16(text_view(host), text_len(host), c + SH_NAME, 500) < 0 { e = 2; }
+        if e == 0 && sc_credentials(c) == 0 { e = 1; }
+        if e != 0 {
+            df_drop(c);
+            poke(why, e);
+            return 0;
+        }
+        e = sc_shake(c, 1, until);
+        if e == 0 {
+            if sc_trusted(c) == 0 { e = 2; }
+        }
+        if e == 0 {
+            // SECPKG_ATTR_STREAM_SIZES
+            if QueryContextAttributesW(c + SH_CTX, 4, &sizes[0]) != 0 { e = 2; }
+            poke(c + SH_HEAD, sizes[0] & 0xFFFFFFFF);
+            poke(c + SH_TAIL, (sizes[0] >> 32) & 0xFFFFFFFF);
+            poke(c + SH_MOST, sizes[1] & 0xFFFFFFFF);
+        }
+        if e != 0 {
+            DeleteSecurityContext(c + SH_CTX);
+            FreeCredentialsHandle(c + SH_CRED);
+            df_drop(c);
+            poke(why, e);
+            return 0;
+        }
+    }
+    return c;
+}
+
+fn sc_write(c: i64, a: i64, n: i64) -> i64 {
+    var b: [i64; 8];
+    var desc: [i64; 2];
+    var r: i64 = 0;
+    raw {
+        if peek(c + SH_OUT_N) == 0 {
+            var k: i64 = n;
+            var h: i64 = peek(c + SH_HEAD);
+            var t: i64 = peek(c + SH_TAIL);
+            if k > peek(c + SH_MOST) { k = peek(c + SH_MOST); }
+            if k > 16384 { k = 16384; }
+            hp_copy(c + SH_OUT + h, a, k);
+            sc_buffer(&b[0], 0, 7, c + SH_OUT, h);           // STREAM_HEADER
+            sc_buffer(&b[0], 1, 1, c + SH_OUT + h, k);       // DATA
+            sc_buffer(&b[0], 2, 6, c + SH_OUT + h + k, t);   // STREAM_TRAILER
+            sc_buffer(&b[0], 3, 0, 0, 0);
+            desc[0] = 4 << 32;
+            desc[1] = &b[0];
+            if EncryptMessage(c + SH_CTX, 0, &desc[0], 0) != 0 { return -1; }
+            poke(c + SH_OUT_AT, 0);
+            poke(c + SH_OUT_N, (b[0] & 0xFFFFFFFF) + (b[2] & 0xFFFFFFFF) + (b[4] & 0xFFFFFFFF));
+            poke(c + SH_OUT_FOR, k);
+        }
+        while peek(c + SH_OUT_AT) < peek(c + SH_OUT_N) {
+            r = net_int(call p_send(peek(c + SH_SOCK), c + SH_OUT + peek(c + SH_OUT_AT), peek(c + SH_OUT_N) - peek(c + SH_OUT_AT), 0));
+            if r < 0 && net_int(call p_lasterr()) == 10035 { return 0; }
+            if r <= 0 { return -1; }
+            poke(c + SH_OUT_AT, peek(c + SH_OUT_AT) + r);
+        }
+        poke(c + SH_OUT_N, 0);
+        return peek(c + SH_OUT_FOR);
+    }
+    return -1;
+}
+
+fn sc_read(c: i64, a: i64, n: i64) -> i64 {
+    var b: [i64; 8];
+    var desc: [i64; 2];
+    var r: i64 = 0;
+    raw {
+        while 1 {
+            var k: i64 = peek(c + SH_PL_N) - peek(c + SH_PL_AT);
+            if k > 0 {
+                if k > n { k = n; }
+                hp_copy(a, c + SH_PL + peek(c + SH_PL_AT), k);
+                poke(c + SH_PL_AT, peek(c + SH_PL_AT) + k);
+                return k;
+            }
+            r = 0x80090318;
+            if peek(c + SH_IN_N) > 0 {
+                sc_buffer(&b[0], 0, 1, c + SH_IN, peek(c + SH_IN_N));
+                sc_buffer(&b[0], 1, 0, 0, 0);
+                sc_buffer(&b[0], 2, 0, 0, 0);
+                sc_buffer(&b[0], 3, 0, 0, 0);
+                desc[0] = 4 << 32;
+                desc[1] = &b[0];
+                r = DecryptMessage(c + SH_CTX, &desc[0], 0, 0);
+            }
+            if r == 0x80090318 {
+                r = sc_recv(c);
+                if r <= 0 { return r; }
+                continue;
+            }
+            if r != 0 && r != 0x90321 { return -1; }     // the peer said goodbye, or worse
+            var i: i64 = 1;
+            var extra: i64 = 0;
+            while i < 4 {
+                var kind: i64 = (b[i * 2] >> 32) & 0xFFFFFFFF;
+                k = b[i * 2] & 0xFFFFFFFF;
+                if kind == 1 && k > 0 {
+                    hp_copy(c + SH_PL, b[i * 2 + 1], k);
+                    poke(c + SH_PL_AT, 0);
+                    poke(c + SH_PL_N, k);
+                }
+                if kind == 5 { extra = k; }
+                i = i + 1;
+            }
+            hp_copy(c + SH_IN, c + SH_IN + peek(c + SH_IN_N) - extra, extra);
+            poke(c + SH_IN_N, extra);
+            // new keys or tickets (TLS 1.3): the handshake's to read
+            if r == 0x90321 && sc_shake(c, 0, time_ms() + 10000) != 0 { return -1; }
+        }
+    }
+    return -1;
+}
+
+fn sc_try(c: i64, a: i64, n: i64, what: i64) -> i64 {
+    if what == 1 { return sc_write(c, a, n); }
+    if what == 0 { return sc_read(c, a, n); }
+    raw {
+        net_finish(peek(c + SH_SOCK));
+        net_sys_close(peek(c + SH_SOCK));
+        DeleteSecurityContext(c + SH_CTX);
+        FreeCredentialsHandle(c + SH_CRED);
+    }
+    df_drop(c);
+    return 0;
+}

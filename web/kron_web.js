@@ -162,6 +162,98 @@ class MemFS {
 }
 
 // ---------------------------------------------------------------------------
+// WEBSOCKETS (std_websocket.kr). The browser's own, held by whoever may wait
+// for events -- the page, or on node a worker thread of its own -- while the
+// program sleeps. What arrives goes into a ring in the program's shared
+// memory. Words at ring: 0 state (1 open, 2 over), 4 written, 8 read, 12
+// changed, 16 close code, 20 the reason's length, 24 the protocol's length,
+// 28 it did open; the reason at 128, the protocol at 256, the bytes from 512.
+// A piece: its length, its kind (1 text, 2 binary, | 256 the message's
+// last), its bytes up to a multiple of 8. After state 2 nothing is written.
+// ---------------------------------------------------------------------------
+class KronSockets {
+  constructor(memory) { this.memory = memory; this.all = new Map(); }
+  handle(m) {
+    if (m.kind === 'ws-open') this.open(m);
+    const o = this.all.get(m.ring);
+    if (!o) return;
+    if (m.kind === 'ws-send') { try { o.ws.send(m.data); } catch (e) { /* closing already */ } }
+    if (m.kind === 'ws-close') {
+      // the program is done with it: its memory is let go at once
+      this.over(o, 1000, '');
+      try { o.ws.close(m.code, m.reason); } catch (e) { /* closing already */ }
+    }
+  }
+  words() { return new Int32Array(this.memory.buffer); }
+  changed(o) { const w = this.words(), at = (o.ring >>> 2) + 3; Atomics.add(w, at, 1); Atomics.notify(w, at); }
+  put(o, at, text) {
+    const b = new TextEncoder().encode(text).subarray(0, 128);
+    new Uint8Array(this.memory.buffer).set(b, o.ring + at);
+    return b.length;
+  }
+  over(o, code, reason) {
+    if (this.all.get(o.ring) !== o) return;          // over already, or another's by now
+    this.all.delete(o.ring);
+    const w = this.words(), at = o.ring >>> 2;
+    w[at + 5] = this.put(o, 128, reason);
+    w[at + 4] = code;
+    this.changed(o);
+    Atomics.store(w, at, 2);
+    this.changed(o);
+  }
+  open(m) {
+    const o = { ring: m.ring, cap: m.cap, queue: [], ended: null, ws: null };
+    this.all.set(m.ring, o);
+    try { o.ws = m.protocols.length ? new WebSocket(m.url, m.protocols) : new WebSocket(m.url); }
+    catch (e) { this.over(o, 1006, ''); return; }
+    o.ws.binaryType = 'arraybuffer';
+    o.ws.onopen = () => {
+      if (this.all.get(o.ring) !== o) return;
+      const w = this.words(), at = o.ring >>> 2;
+      w[at + 6] = this.put(o, 256, o.ws.protocol || '');
+      w[at + 7] = 1;
+      Atomics.store(w, at, 1);
+      this.changed(o);
+    };
+    o.ws.onmessage = (e) => {
+      const text = typeof e.data === 'string';
+      const d = text ? new TextEncoder().encode(e.data) : new Uint8Array(e.data);
+      let i = 0;
+      do {
+        const part = d.subarray(i, i + 65536);
+        i += part.length;
+        o.queue.push({ part, kind: (text ? 1 : 2) | (i >= d.length ? 256 : 0) });
+      } while (i < d.length);
+      this.pump(o);
+    };
+    o.ws.onclose = (e) => { o.ended = [e.code, e.reason]; this.pump(o); };
+  }
+  // what is waiting, as far as there is room; the program reads, and then
+  // there is more
+  pump(o) {
+    if (this.all.get(o.ring) !== o) return;
+    const w = this.words(), u = new Uint8Array(this.memory.buffer), at = o.ring >>> 2, base = o.ring + 512;
+    let n = 0;
+    while (o.queue.length) {
+      const { part, kind } = o.queue[0], size = 8 + ((part.length + 7) & ~7);
+      const wr = Atomics.load(w, at + 1), used = (wr - Atomics.load(w, at + 2)) >>> 0;
+      if (used + size > o.cap) break;
+      const h = (base + ((wr >>> 0) & (o.cap - 1))) >>> 2;
+      w[h] = part.length; w[h + 1] = kind;
+      const from = ((wr >>> 0) + 8) & (o.cap - 1), first = Math.min(part.length, o.cap - from);
+      u.set(part.subarray(0, first), base + from);
+      u.set(part.subarray(first), base);
+      Atomics.store(w, at + 1, (wr + size) | 0);
+      o.queue.shift();
+      n++;
+    }
+    if (n) this.changed(o);
+    if (o.queue.length) { if (!o.timer) o.timer = setTimeout(() => { o.timer = 0; this.pump(o); }, 2); }
+    else if (o.ended) this.over(o, o.ended[0], o.ended[1]);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // THE MACHINE: one instance of the module and the system around it
 // ---------------------------------------------------------------------------
 class Kron {
@@ -173,6 +265,7 @@ class Kron {
     this.shared = opts.shared || null;   // { ctl: Int32Array, ring: Int32Array, clip: Uint8Array }
     this.hasWindow = !!opts.hasWindow;   // the page has a canvas for window_open
     this.post = opts.post || null;       // messages to the page: (message, transfer)
+    this.wsPost = opts.wsPost || null;   // the same, from any thread, for WebSockets
     this.fs = IS_NODE ? null : new MemFS();
     this.fds = new Map();                // fd -> { path, pos, data, dir, nodefd }
     this.nextFd = 3;
@@ -297,6 +390,12 @@ class Kron {
     this.u8().set(part, p);
     this.httpAt[which] += part.length;
     return part.length;
+  }
+  wsOpen(url, protocols, ring, cap) {
+    if (!this.sharedMem || !this.wsPost) return -1;
+    const names = this.cstr(protocols).split(',').map((x) => x.trim()).filter((x) => x);
+    this.wsPost({ kind: 'ws-open', url: this.cstr(url), protocols: names, ring, cap }, this.mem);
+    return 1;
   }
   cstr(p) {
     const m = this.u8(); let e = p;
@@ -470,6 +569,14 @@ class Kron {
       // ---- HTTP: asked by this worker (std_http.kr) --------------------------
       case 1240: return this.httpAsk(a);                         // a request: its status
       case 1241: return this.httpTake(a, b, c);                  // a part of the answer
+      // ---- WebSockets: held by the page (std_websocket.kr) -------------------
+      case 1250: return this.wsOpen(a, b, c, d);                 // address, protocols, ring, its bytes
+      case 1251: {                                               // ring, bytes, n, kind
+        const data = this.u8().slice(b, b + c);
+        this.wsPost({ kind: 'ws-send', ring: a, data: d === 1 ? new TextDecoder().decode(data) : data });
+        return 1;
+      }
+      case 1252: this.wsPost({ kind: 'ws-close', ring: a, code: b, reason: new TextDecoder().decode(this.u8().slice(c, c + d)) }); return 1;
       // ---- sound: WebAudio, played by the page (std_audio.kr) ---------------
       case 1210: return this.audioOpen(a);
       case 1211: return this.audioWrite(a, b);
@@ -1330,9 +1437,28 @@ if (IS_NODE) {
     w.on('error', (e) => { out(2, Buffer.from('kron_web: thread: ' + e + '\n')); process.exit(70); });
     w.unref();
   };
+  // a WebSocket's events need a thread that does not wait: each has its own,
+  // told what to send over a channel any thread of the program can reach
+  const channels = new Map();
+  const wsPost = (m, memory) => {
+    const name = 'kron-ws-' + process.pid + '-' + m.ring;
+    if (m.kind === 'ws-open') {
+      new wt.Worker(__filename, { workerData: { sockets: name, memory, open: m } }).unref();
+      return;
+    }
+    if (!channels.has(name)) { const c = new BroadcastChannel(name); c.unref(); channels.set(name, c); }
+    channels.get(name).postMessage(m);
+    if (m.kind === 'ws-close') { channels.get(name).close(); channels.delete(name); }
+  };
+  if (!wt.isMainThread && wt.workerData && wt.workerData.sockets) {
+    const c = new BroadcastChannel(wt.workerData.sockets), s = new KronSockets(wt.workerData.memory);
+    c.onmessage = (e) => { s.handle(e.data); if (e.data.kind === 'ws-close') c.close(); };
+    s.handle(wt.workerData.open);
+    return;
+  }
   if (!wt.isMainThread && wt.workerData && wt.workerData.module) {
     const t = wt.workerData;
-    const k = new Kron({ out, spawn });
+    const k = new Kron({ out, spawn, wsPost });
     k.tid = t.tid;
     k.attach(t.module, t.memory, true).then(() => {
       const r = k.runThread(t.stack, t.ctid);
@@ -1346,7 +1472,7 @@ if (IS_NODE) {
       process.stderr.write('usage: node kron_web.js program.wasm\n');
       process.exit(2);
     }
-    const k = new Kron({ out, spawn, debug: !!process.env.KRON_WEB_DEBUG });
+    const k = new Kron({ out, spawn, wsPost, debug: !!process.env.KRON_WEB_DEBUG });
     k.load(fs.readFileSync(file)).then(() => {
       process.exit(k.run());
     }).catch(e => {
@@ -1386,11 +1512,12 @@ if (IS_SERVICE) {
 if (IS_WORKER) {
   const out = (fd, bytes) => self.postMessage({ kind: 'out', fd, text: new TextDecoder().decode(bytes) });
   const spawn = (t) => self.postMessage({ kind: 'thread', t });
+  const wsPost = (m, memory) => self.postMessage(memory ? { ...m, memory } : m);
   self.onmessage = async (msg) => {
     const m = msg.data;
     if (m.kind === 'thread') {
       const t = m.t;
-      const k = new Kron({ out, spawn });
+      const k = new Kron({ out, spawn, wsPost });
       k.tid = t.tid;
       try {
         await k.attach(t.module, t.memory, true);
@@ -1412,7 +1539,7 @@ if (IS_WORKER) {
       };
     }
     const k = new Kron({
-      out, spawn,
+      out, spawn, wsPost,
       hasWindow: !!m.window,
       shared,
       post: (x, transfer) => self.postMessage(x, transfer || [])
@@ -1570,6 +1697,7 @@ if (IS_PAGE) {
       }
       const threads = new Set();
       let ended = false;
+      let sockets = null;
       let gpu3d = null, gcanvas = null, actx = null, acursor = 0, wantLock = false;
       const onmsg = (msg) => {
         const m = msg.data;
@@ -1591,6 +1719,10 @@ if (IS_PAGE) {
           threads.clear();
         }
         if (m.kind === 'out') say(m.text);
+        else if (m.kind.startsWith('ws-')) {
+          if (!sockets) sockets = new KronSockets(m.memory);
+          sockets.handle(m);
+        }
         else if (m.kind === 'open') {
           if (m.title) document.title = m.title;
           if (canvas) { canvas.width = m.w; canvas.height = m.h; canvas.style.display = 'block'; canvas.focus(); }

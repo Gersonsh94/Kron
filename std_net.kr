@@ -13,9 +13,12 @@ kron_definitions
 //   net_send(sock, address, length)    bytes sent
 //   net_recv(sock, address, capacity)  bytes received; 0 when the other side
 //                                      closed the connection
+//   net_finish(sock)                   nothing more will be sent: the other
+//                                      side reads 0, and may still send
 //   net_close(sock)
 //   By name instead of by address: net_connect_to("example.com", 80), in
 //   std_dns.kr. A web server: std_server.kr. HTTPS requests: std_http.kr.
+//   WebSockets: std_websocket.kr, and on a server std_server_ws.kr.
 //
 // UDP: datagrams, for games and discovery on a LAN.
 //   net_udp_open(port)                 a UDP socket on every interface; 0 any port
@@ -70,6 +73,7 @@ const NET_SYS_CONNECT: i64 = 42;
 const NET_SYS_ACCEPT: i64 = 43;
 const NET_SYS_SENDTO: i64 = 44;
 const NET_SYS_RECVFROM: i64 = 45;
+const NET_SYS_SHUTDOWN: i64 = 48;
 const NET_SYS_BIND: i64 = 49;
 const NET_SYS_LISTEN: i64 = 50;
 const NET_SYS_SETSOCKOPT: i64 = 54;
@@ -99,6 +103,7 @@ shared var p_poll: i64;
 shared var p_setsockopt: i64;
 shared var p_lasterr: i64;
 shared var p_ioctl: i64;
+shared var p_shutdown: i64;
 shared var net_from: [i64; 2];         // the sender of the last datagram received
 shared var net_fromlen: [i64; 1];
 
@@ -163,6 +168,7 @@ fn net_init() -> i64 {
         p_setsockopt = dll_proc(lib, "setsockopt");
         p_lasterr = dll_proc(lib, "WSAGetLastError");
         p_ioctl = dll_proc(lib, "ioctlsocket");
+        p_shutdown = dll_proc(lib, "shutdown");
         r = call p_startup(514, &net_wsa);
     }
     r = net_int(r);
@@ -380,6 +386,19 @@ fn net_recv(sock: i64, address: i64, capacity: i64) -> i64 {
         fail "receive failed" hint "the connection may be closed";
     }
     return r;
+}
+
+// Nothing more will be sent on the socket. 1, or 0 when it was over already.
+fn net_finish(sock: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        if net_is_linux() {
+            r = syscall(NET_SYS_SHUTDOWN, sock, 1);
+        } else {
+            r = net_int(call p_shutdown(sock, 1));
+        }
+    }
+    return r == 0;
 }
 
 // Closes a socket.

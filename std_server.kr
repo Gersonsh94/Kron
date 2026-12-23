@@ -34,6 +34,7 @@ kron_definitions
 //   server_workers(n)              answer n at a time (32), before it runs
 //   server_max_body(bytes)         refuse a longer body (10 MB)
 //   HTTPS: server_tls(cert, key), in std_tls.kr
+//   WebSockets: ws_accept(q, handler), in std_server_ws.kr
 // What was asked (texts q owns: copy with text(x) what outlives app)
 //   server_method(q)  server_path(q)       "GET", "/a b" (%20 decoded)
 //   server_is(q, method, path)             both at once
@@ -87,6 +88,7 @@ const SQ_KEEP: i64 = 8;                  // the connection goes on after it
 const SC_SOCK: i64 = 0;
 const SC_TLS: i64 = 1;                   // std_tls's number, 0 for plain
 const SC_BROKEN: i64 = 2;
+const SC_TAKEN: i64 = 3;                 // whose it is now, 0 the server's
 
 shared var sv_app: fn(i64) -> i64;
 shared var sv_listener: i64;
@@ -101,6 +103,14 @@ shared var sv_tls_open: fn(i64) -> i64;              // a socket -> its number
 shared var sv_tls_read: fn(i64, i64, i64) -> i64;    // number, address, room
 shared var sv_tls_write: fn(i64, i64, i64) -> i64;
 shared var sv_tls_close: fn(i64) -> i64;
+// the same without waiting: number, address, room, 0 read 1 write 2 close
+// 3 nothing more is sent
+shared var sv_tls_try: fn(i64, i64, i64, i64) -> i64;
+
+// what std_server_ws puts here; sv_sockets 1 when it did
+shared var sv_sockets: i64;
+shared var sv_taken: fn(i64, i64) -> i64;            // SC_TAKEN, bytes read
+shared var sv_over: fn(i64) -> i64;                  // the server stopped
 
 // ------------------------------------------------------------- running ---
 
@@ -154,6 +164,7 @@ fn sv_start(listener: i64, port: i64) -> i64 {
         thread_wait(h[i]);
         i = i + 1;
     }
+    if sv_sockets { sv_over(0); }
     net_close(listener);
     return 1;
 }
@@ -210,6 +221,7 @@ fn sv_serve(s: i64) -> i64 {
     cn[SC_SOCK] = s;
     cn[SC_TLS] = 0;
     cn[SC_BROKEN] = 0;
+    cn[SC_TAKEN] = 0;
     sv_send_limit(s);
     if sv_secure {
         cn[SC_TLS] = sv_tls_open(s);
@@ -223,6 +235,13 @@ fn sv_serve(s: i64) -> i64 {
     while go {
         raw { go = sv_one(&cn[0], buf); }
         if cn[SC_BROKEN] || sv_on == 0 { go = 0; }
+    }
+    if cn[SC_TAKEN] != 0 {
+        // a WebSocket now: this worker is free for others
+        sv_taken(cn[SC_TAKEN], buf);
+        text_free(buf);
+        if failed() { go = 0; }
+        return 0;
     }
     text_free(buf);
     if failed() { go = 0; }                  // nothing stays for the next one
@@ -500,6 +519,7 @@ fn sv_reason(status: i64) -> text {
         case 413: { text_add(t, " Content Too Large"); }
         case 416: { text_add(t, " Range Not Satisfiable"); }
         case 422: { text_add(t, " Unprocessable Content"); }
+        case 426: { text_add(t, " Upgrade Required"); }
         case 429: { text_add(t, " Too Many Requests"); }
         case 431: { text_add(t, " Request Header Fields Too Large"); }
         case 500: { text_add(t, " Internal Server Error"); }

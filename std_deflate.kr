@@ -1,0 +1,916 @@
+kron_program
+kron_domain std_deflate;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- DEFLATE (RFC 1951), both ways.
+//
+//   deflate(x)                     x compressed, a new text: the raw format,
+//                                  with no zlib or gzip header around it
+//   inflate(x, max)                x as it was, a new text; fails when x is
+//                                  no DEFLATE data, or when it would be
+//                                  longer than max bytes: a few compressed
+//                                  bytes can ask for gigabytes
+//
+// Written in Kron; any thread may use it. Matches are looked for in the
+// 32 KB before, 32 candidates each; every block is written with Huffman
+// codes of its own, the fixed ones or none, whichever is shortest.
+//
+// For std_ws: df_pack(x, window, sync) and df_unpack(x, win, max, sync).
+// With sync the data is a WebSocket message's (RFC 7692): ended on a byte
+// by an empty block whose four bytes 00 00 FF FF are left out.
+// =========================================================================
+
+// a block of zeroed memory, 0 when there is none
+fn df_mem(n: i64) -> i64 {
+    lock_take(16);
+    var p: i64 = hp_alloc(n);
+    hp_take_err();
+    lock_give(16);
+    return p;
+}
+
+fn df_drop(p: i64) -> i64 {
+    lock_take(16);
+    hp_release(p);
+    lock_give(16);
+    return 0;
+}
+
+// q able to hold n bytes, moved if it must; 0 (and q as it was) when not
+fn df_more(q: i64, n: i64) -> i64 {
+    lock_take(16);
+    var p: i64 = hp_grow(q, n);
+    hp_take_err();
+    lock_give(16);
+    return p;
+}
+
+// ------------------------------------------------------ codes, in common ---
+
+// the highest bit set of x > 0
+fn df_log(x: i64) -> i64 {
+    var b: i64 = 0;
+    var v: i64 = x;
+    if v >= 256 { v = v >> 8; b = 8; }
+    while v > 1 {
+        v = v >> 1;
+        b = b + 1;
+    }
+    return b;
+}
+
+// a length of 3 to 258: its code after 257, and how many bits follow
+fn df_len_code(n: i64) -> (i64, i64) {
+    var l: i64 = n - 3;
+    if n == 258 { return 28, 0; }
+    if l < 8 { return l, 0; }
+    var e: i64 = df_log(l) - 2;
+    return (e << 2) + (l >> e), e;
+}
+
+fn df_dist_code(dist: i64) -> (i64, i64) {
+    var d: i64 = dist - 1;
+    if d < 4 { return d, 0; }
+    var b: i64 = df_log(d);
+    return (b << 1) + ((d >> (b - 1)) & 1), b - 1;
+}
+
+// where the lengths of code c start, and how many bits follow
+fn df_len_base(c: i64) -> (i64, i64) {
+    if c == 28 { return 258, 0; }
+    if c < 8 { return c + 3, 0; }
+    var e: i64 = (c >> 2) - 1;
+    return ((4 + (c & 3)) << e) + 3, e;
+}
+
+fn df_dist_base(c: i64) -> (i64, i64) {
+    if c < 4 { return c + 1, 0; }
+    var e: i64 = (c >> 1) - 1;
+    return ((2 + (c & 1)) << e) + 1, e;
+}
+
+// the order the lengths of the code-length code are written in
+fn df_order(i: i64) -> i64 {
+    if i < 3 { return 16 + i; }
+    if i == 3 { return 0; }
+    if i & 1 { return 8 - ((i - 3) >> 1); }
+    return 8 + ((i - 4) >> 1);
+}
+
+// n bits of v, the last first
+fn df_flip(v: i64, n: i64) -> i64 {
+    var r: i64 = 0;
+    var x: i64 = v;
+    var i: i64 = 0;
+    while i < n {
+        r = (r << 1) | (x & 1);
+        x = x >> 1;
+        i = i + 1;
+    }
+    return r;
+}
+
+// ------------------------------------------------------------- packing ---
+
+// the packer's memory, in bytes from its start: numbers first
+const DP_OUT: i64 = 0;                   // the bytes written, their room, how
+const DP_CAP: i64 = 8;                   // many, and the bits still waiting
+const DP_N: i64 = 16;
+const DP_ACC: i64 = 24;
+const DP_BITS: i64 = 32;
+const DP_TOK: i64 = 40;                  // tokens in the block
+const DP_LFREQ: i64 = 64;                // 286 numbers each
+const DP_LLEN: i64 = 2368;
+const DP_LCODE: i64 = 4672;
+const DP_DFREQ: i64 = 6976;              // 30 numbers each
+const DP_DLEN: i64 = 7232;
+const DP_DCODE: i64 = 7488;
+const DP_TOKS: i64 = 7744;               // 16384 tokens of 32 bits
+const DP_PREV: i64 = 73280;              // 32768 places of 32 bits
+const DP_HEAD: i64 = 204352;
+const DP_BLOCK: i64 = 16384;
+
+fn df_put(s: i64, v: i64, n: i64) -> i64 {
+    raw {
+        var acc: i64 = peek(s + DP_ACC) | (v << peek(s + DP_BITS));
+        var bits: i64 = peek(s + DP_BITS) + n;
+        if bits >= 32 {
+            poke32(peek(s + DP_OUT) + peek(s + DP_N), acc);
+            poke(s + DP_N, peek(s + DP_N) + 4);
+            acc = (acc >> 32) & 0xFFFFFFFF;
+            bits = bits - 32;
+        }
+        poke(s + DP_ACC, acc);
+        poke(s + DP_BITS, bits);
+    }
+    return 0;
+}
+
+// the bits waiting, to the end of their byte
+fn df_byte_end(s: i64) -> i64 {
+    raw {
+        var bits: i64 = peek(s + DP_BITS);
+        var acc: i64 = peek(s + DP_ACC);
+        while bits > 0 {
+            poke8(peek(s + DP_OUT) + peek(s + DP_N), acc & 255);
+            poke(s + DP_N, peek(s + DP_N) + 1);
+            acc = acc >> 8;
+            bits = bits - 8;
+        }
+        poke(s + DP_ACC, 0);
+        poke(s + DP_BITS, 0);
+    }
+    return 0;
+}
+
+// room for n more bytes; 0 when there is no memory
+fn df_room(s: i64, n: i64) -> i64 {
+    var ok: i64 = 1;
+    raw {
+        if peek(s + DP_N) + n > peek(s + DP_CAP) {
+            var want: i64 = peek(s + DP_CAP) * 2 + n;
+            var q: i64 = df_more(peek(s + DP_OUT), want);
+            if q == 0 {
+                ok = 0;
+            } else {
+                poke(s + DP_OUT, q);
+                poke(s + DP_CAP, want);
+            }
+        }
+    }
+    return ok;
+}
+
+// The lengths of a Huffman code, none over limit, for n symbols used freq
+// times (both addresses of numbers).
+fn df_lengths(freq: i64, n: i64, limit: i64, lens: i64) -> i64 {
+    var sym: [i64; 288];                 // those used, the rarest first
+    var w: [i64; 576];                   // the tree: leaves, then joins
+    var up: [i64; 576];
+    var cnt: [i64; 64];
+    var m: i64 = 0;
+    var i: i64 = 0;
+    var k: i64 = 0;
+    raw {
+        while i < n {
+            poke(lens + i * 8, 0);
+            var f: i64 = peek(freq + i * 8);
+            if f > 0 {
+                k = m;
+                while k > 0 && w[k - 1] > f {
+                    w[k] = w[k - 1];
+                    sym[k] = sym[k - 1];
+                    k = k - 1;
+                }
+                w[k] = f;
+                sym[k] = i;
+                m = m + 1;
+            }
+            i = i + 1;
+        }
+        if m == 0 { return 0; }
+        if m == 1 {
+            poke(lens + sym[0] * 8, 1);
+            return 1;
+        }
+    }
+    // join the two rarest until one is left: leaves and joins both come in
+    // order, so the next is at the front of one or the other
+    var leaf: i64 = 0;
+    var join: i64 = m;
+    var end: i64 = m;
+    while end < 2 * m - 1 {
+        var two: i64 = 0;
+        var sum: i64 = 0;
+        while two < 2 {
+            var take: i64 = 0;
+            if leaf < m && (join >= end || w[leaf] <= w[join]) {
+                take = leaf;
+                leaf = leaf + 1;
+            } else {
+                take = join;
+                join = join + 1;
+            }
+            sum = sum + w[take];
+            up[take] = end;
+            two = two + 1;
+        }
+        w[end] = sum;
+        end = end + 1;
+    }
+    // depths, from the root down; those past the limit held to it
+    w[end - 1] = 0;
+    i = end - 2;
+    while i >= 0 {
+        w[i] = w[up[i]] + 1;
+        if i < m {
+            k = w[i];
+            if k > limit { k = limit; }
+            cnt[k] = cnt[k] + 1;
+        }
+        i = i - 1;
+    }
+    // and the code made whole again: one off the limit pairs with a shorter
+    var total: i64 = 0;
+    i = 1;
+    while i <= limit {
+        total = total + (cnt[i] << (limit - i));
+        i = i + 1;
+    }
+    while total > (1 << limit) {
+        cnt[limit] = cnt[limit] - 1;
+        i = limit - 1;
+        while cnt[i] == 0 { i = i - 1; }
+        cnt[i] = cnt[i] - 1;
+        cnt[i + 1] = cnt[i + 1] + 2;
+        total = total - 1;
+    }
+    k = 0;
+    i = limit;
+    while i > 0 {
+        var c: i64 = cnt[i];
+        while c > 0 {
+            raw { poke(lens + sym[k] * 8, i); }
+            k = k + 1;
+            c = c - 1;
+        }
+        i = i - 1;
+    }
+    return m;
+}
+
+// the codes of those lengths, ready to write (their bits flipped)
+fn df_codes(lens: i64, n: i64, codes: i64) -> i64 {
+    var next: [i64; 17];
+    var cnt: [i64; 17];
+    var i: i64 = 0;
+    raw {
+        while i < n {
+            var l: i64 = peek(lens + i * 8);
+            cnt[l] = cnt[l] + 1;
+            i = i + 1;
+        }
+        cnt[0] = 0;
+        i = 1;
+        while i <= 15 {
+            next[i] = (next[i - 1] + cnt[i - 1]) << 1;
+            i = i + 1;
+        }
+        i = 0;
+        while i < n {
+            l = peek(lens + i * 8);
+            if l > 0 {
+                poke(codes + i * 8, df_flip(next[l], l));
+                next[l] = next[l] + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+// how many bits the block's tokens take with lengths ll and dl
+fn df_cost(s: i64, ll: i64, dl: i64) -> i64 {
+    var bits: i64 = 0;
+    var i: i64 = 0;
+    var c: i64 = 0;
+    var e: i64 = 0;
+    raw {
+        while i < 286 {
+            e = 0;
+            if i >= 257 { c, e = df_len_base(i - 257); }
+            bits = bits + peek(s + DP_LFREQ + i * 8) * (peek(ll + i * 8) + e);
+            i = i + 1;
+        }
+        i = 0;
+        while i < 30 {
+            c, e = df_dist_base(i);
+            bits = bits + peek(s + DP_DFREQ + i * 8) * (peek(dl + i * 8) + e);
+            i = i + 1;
+        }
+    }
+    return bits;
+}
+
+// one block: the tokens gathered, which stand for n bytes at p
+fn df_block(s: i64, p: i64, n: i64, last: i64) -> i64 {
+    var i: i64 = 0;
+    var k: i64 = 0;
+    raw {
+        poke(s + DP_LFREQ + 256 * 8, 1);
+        df_lengths(s + DP_LFREQ, 286, 15, s + DP_LLEN);
+        if df_lengths(s + DP_DFREQ, 30, 15, s + DP_DLEN) == 0 {
+            poke(s + DP_DLEN, 1);            // one code at the least
+        }
+        // the lengths, written with a code of their own: runs shortened
+        var nl: i64 = 286;
+        while nl > 257 && peek(s + DP_LLEN + (nl - 1) * 8) == 0 { nl = nl - 1; }
+        var nd: i64 = 30;
+        while nd > 1 && peek(s + DP_DLEN + (nd - 1) * 8) == 0 { nd = nd - 1; }
+        var seq: [i64; 320];
+        var run: [i64; 320];                 // symbol, and its extra bits << 8
+        var rn: i64 = 0;
+        while i < nl { seq[i] = peek(s + DP_LLEN + i * 8); i = i + 1; }
+        while i < nl + nd { seq[i] = peek(s + DP_DLEN + (i - nl) * 8); i = i + 1; }
+        i = 0;
+        while i < nl + nd {
+            var v: i64 = seq[i];
+            k = 1;
+            while i + k < nl + nd && seq[i + k] == v && k < 138 { k = k + 1; }
+            if v == 0 && k >= 3 {
+                if k <= 10 { run[rn] = 17 | ((k - 3) << 8); } else { run[rn] = 18 | ((k - 11) << 8); }
+            } else if i > 0 && seq[i - 1] == v && v != 0 && k >= 3 {
+                if k > 6 { k = 6; }
+                run[rn] = 16 | ((k - 3) << 8);
+            } else {
+                k = 1;
+                run[rn] = v;
+            }
+            rn = rn + 1;
+            i = i + k;
+        }
+        var cf: [i64; 19];
+        var cl: [i64; 19];
+        var cc: [i64; 19];
+        i = 0;
+        while i < rn { cf[run[i] & 255] = cf[run[i] & 255] + 1; i = i + 1; }
+        df_lengths(&cf[0], 19, 7, &cl[0]);
+        df_codes(&cl[0], 19, &cc[0]);
+        var nc: i64 = 19;
+        while nc > 4 && cl[df_order(nc - 1)] == 0 { nc = nc - 1; }
+        var own: i64 = 17 + nc * 3 + cf[16] * 2 + cf[17] * 3 + cf[18] * 7;
+        i = 0;
+        while i < 19 { own = own + cf[i] * cl[i]; i = i + 1; }
+        own = own + df_cost(s, s + DP_LLEN, s + DP_DLEN);
+        // the fixed code's lengths, to compare
+        var fl: [i64; 288];
+        var fd: [i64; 32];
+        i = 0;
+        while i < 288 {
+            fl[i] = 8;
+            if i >= 144 && i < 256 { fl[i] = 9; }
+            if i >= 256 && i < 280 { fl[i] = 7; }
+            i = i + 1;
+        }
+        i = 0;
+        while i < 32 { fd[i] = 5; i = i + 1; }
+        var fixed: i64 = 3 + df_cost(s, &fl[0], &fd[0]);
+        var plain: i64 = (n + 5 * (n / 65535 + 1)) * 8 + 8;
+        if df_room(s, n + n / 8 + 1024) == 0 { return 0; }
+        if plain < own && plain < fixed {
+            // as it is, 65535 bytes at a time
+            var at: i64 = 0;
+            while at < n || at == 0 {
+                k = n - at;
+                if k > 65535 { k = 65535; }
+                df_put(s, last && at + k == n, 1);
+                df_put(s, 0, 2);
+                df_byte_end(s);
+                df_put(s, k, 16);
+                df_put(s, k ^ 65535, 16);
+                df_byte_end(s);
+                hp_copy(peek(s + DP_OUT) + peek(s + DP_N), p + at, k);
+                poke(s + DP_N, peek(s + DP_N) + k);
+                at = at + k;
+                if k == 0 { at = 1; }
+            }
+            return 1;
+        }
+        df_put(s, last != 0, 1);
+        if own < fixed {
+            df_put(s, 2, 2);
+            df_put(s, nl - 257, 5);
+            df_put(s, nd - 1, 5);
+            df_put(s, nc - 4, 4);
+            i = 0;
+            while i < nc { df_put(s, cl[df_order(i)], 3); i = i + 1; }
+            i = 0;
+            while i < rn {
+                k = run[i] & 255;
+                df_put(s, cc[k], cl[k]);
+                if k == 16 { df_put(s, run[i] >> 8, 2); }
+                if k == 17 { df_put(s, run[i] >> 8, 3); }
+                if k == 18 { df_put(s, run[i] >> 8, 7); }
+                i = i + 1;
+            }
+        } else {
+            df_put(s, 1, 2);
+            i = 0;
+            while i < 286 { poke(s + DP_LLEN + i * 8, fl[i]); i = i + 1; }
+            i = 0;
+            while i < 30 { poke(s + DP_DLEN + i * 8, 5); i = i + 1; }
+        }
+        if own < fixed {
+            df_codes(s + DP_LLEN, 286, s + DP_LCODE);
+            df_codes(s + DP_DLEN, 30, s + DP_DCODE);
+        } else {
+            // 286 and 287 have places in the fixed code, never used
+            var fc: [i64; 288];
+            df_codes(&fl[0], 288, &fc[0]);
+            i = 0;
+            while i < 286 { poke(s + DP_LCODE + i * 8, fc[i]); i = i + 1; }
+            df_codes(&fd[0], 30, s + DP_DCODE);
+        }
+        var toks: i64 = peek(s + DP_TOK);
+        var c: i64 = 0;
+        var e: i64 = 0;
+        i = 0;
+        while i < toks {
+            var t: i64 = peek32(s + DP_TOKS + i * 4) & 0xFFFFFFFF;
+            var len: i64 = t >> 16;
+            if len == 0 {
+                df_put(s, peek(s + DP_LCODE + t * 8), peek(s + DP_LLEN + t * 8));
+            } else {
+                c, e = df_len_code(len);
+                df_put(s, peek(s + DP_LCODE + (257 + c) * 8), peek(s + DP_LLEN + (257 + c) * 8));
+                if e > 0 { df_put(s, (len - 3) & ((1 << e) - 1), e); }
+                var dist: i64 = t & 65535;
+                c, e = df_dist_code(dist);
+                df_put(s, peek(s + DP_DCODE + c * 8), peek(s + DP_DLEN + c * 8));
+                if e > 0 { df_put(s, (dist - 1) & ((1 << e) - 1), e); }
+            }
+            i = i + 1;
+        }
+        df_put(s, peek(s + DP_LCODE + 256 * 8), peek(s + DP_LLEN + 256 * 8));
+    }
+    return 1;
+}
+
+// how many bytes at a and b are the same, m at the most
+fn df_same(a: i64, b: i64, m: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i + 8 <= m && peek(a + i) == peek(b + i) { i = i + 8; }
+        while i < m && peek8(a + i) == peek8(b + i) { i = i + 1; }
+    }
+    return i;
+}
+
+// x compressed; 0 without a failure when there is no memory. Matches reach
+// back window bytes (256 to 32768) at the most.
+fn df_pack(x: i64, window: i64, sync: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var p: i64 = 0;
+    raw { p = text_view(x); }
+    // a table for a short text would cost more than the text
+    var hb: i64 = 8;
+    while hb < 15 && (1 << hb) < n { hb = hb + 1; }
+    var s: i64 = df_mem(DP_HEAD + (4 << hb));
+    if s == 0 { return 0; }
+    var reach: i64 = window;
+    if reach > 32767 { reach = 32767; }      // 16 bits of a token hold it
+    var at: i64 = 0;
+    var from_at: i64 = 0;
+    var toks: i64 = 0;
+    var ok: i64 = 1;
+    var head: i64 = s + DP_HEAD;
+    var prev: i64 = s + DP_PREV;
+    raw {
+        ok = df_room(s, n / 2 + 1024);
+        while at < n && ok {
+            var best: i64 = 0;
+            var dist: i64 = 0;
+            var h: i64 = 0;
+            if at + 4 <= n {
+                h = (((peek32(p + at) & 0xFFFFFFFF) * 2654435761) & 0xFFFFFFFF) >> (32 - hb);
+                var cand: i64 = peek32(head + h * 4) - 1;
+                var tries: i64 = 32;
+                var m: i64 = n - at;
+                if m > 258 { m = 258; }
+                while cand >= 0 && at - cand <= reach && tries > 0 {
+                    if peek8(p + cand + best) == peek8(p + at + best) {
+                        var got: i64 = df_same(p + cand, p + at, m);
+                        if got > best {
+                            best = got;
+                            dist = at - cand;
+                            if best == m { tries = 0; }
+                        }
+                    }
+                    var older: i64 = peek32(prev + (cand & 32767) * 4) - 1;
+                    if older >= cand { older = -1; }
+                    cand = older;
+                    tries = tries - 1;
+                }
+                poke32(prev + (at & 32767) * 4, peek32(head + h * 4));
+                poke32(head + h * 4, at + 1);
+            }
+            var a: i64 = 0;
+            var c: i64 = 0;
+            var e: i64 = 0;
+            if best >= 4 {
+                poke32(s + DP_TOKS + toks * 4, (best << 16) | dist);
+                c, e = df_len_code(best);
+                a = s + DP_LFREQ + (257 + c) * 8;
+                poke(a, peek(a) + 1);
+                c, e = df_dist_code(dist);
+                a = s + DP_DFREQ + c * 8;
+                poke(a, peek(a) + 1);
+                // the places inside the match can start others
+                var k: i64 = at + 1;
+                at = at + best;
+                while k < at && k + 4 <= n {
+                    h = (((peek32(p + k) & 0xFFFFFFFF) * 2654435761) & 0xFFFFFFFF) >> (32 - hb);
+                    poke32(prev + (k & 32767) * 4, peek32(head + h * 4));
+                    poke32(head + h * 4, k + 1);
+                    k = k + 1;
+                }
+            } else {
+                c = peek8(p + at);
+                poke32(s + DP_TOKS + toks * 4, c);
+                a = s + DP_LFREQ + c * 8;
+                poke(a, peek(a) + 1);
+                at = at + 1;
+            }
+            toks = toks + 1;
+            if toks == DP_BLOCK && at < n {
+                poke(s + DP_TOK, toks);
+                ok = df_block(s, p + from_at, at - from_at, 0);
+                hp_zero(s + DP_LFREQ, 286 * 8);
+                hp_zero(s + DP_DFREQ, 30 * 8);
+                toks = 0;
+                from_at = at;
+            }
+        }
+        poke(s + DP_TOK, toks);
+        if ok && (n > 0 || sync == 0) { ok = df_block(s, p + from_at, n - from_at, sync == 0); }
+        if ok && sync { df_put(s, 0, 3); }
+        df_byte_end(s);
+    }
+    var r: i64 = 0;
+    raw {
+        if ok { r = text_from_bytes(peek(s + DP_OUT), peek(s + DP_N)); }
+        df_drop(peek(s + DP_OUT));
+    }
+    df_drop(s);
+    return r;
+}
+
+fn deflate(x: i64) -> text {
+    var r: i64 = df_pack(x, 32768, 0);
+    if r == 0 {
+        fail "there is no memory to compress it" hint "the system refused more memory";
+    }
+    return r;
+}
+
+// ----------------------------------------------------------- unpacking ---
+
+// A code to read: at t, 1024 numbers for the next ten bits (length << 9 |
+// symbol; 0 for a longer code), then how many codes each length has (16),
+// then the symbols in order (288). 1 when the lengths make a code; one that
+// is not whole only for a single code, as the format allows.
+const DT_CNT: i64 = 8192;
+const DT_SYM: i64 = 8320;
+const DT_SIZE: i64 = 10624;
+
+fn df_table(t: i64, lens: i64, n: i64) -> i64 {
+    var at: [i64; 17];
+    var next: [i64; 17];
+    var i: i64 = 0;
+    var left: i64 = 1;
+    raw {
+        hp_zero(t, DT_SIZE);
+        while i < n {
+            var l: i64 = peek(lens + i * 8);
+            poke(t + DT_CNT + l * 8, peek(t + DT_CNT + l * 8) + 1);
+            i = i + 1;
+        }
+        var used: i64 = n - peek(t + DT_CNT);
+        poke(t + DT_CNT, 0);
+        i = 1;
+        while i <= 15 {
+            var c: i64 = peek(t + DT_CNT + i * 8);
+            left = (left << 1) - c;
+            if left < 0 { return 0; }
+            at[i + 1] = at[i] + c;
+            next[i + 1] = (next[i] + c) << 1;
+            i = i + 1;
+        }
+        if left > 0 && used > 1 { return 0; }
+        i = 0;
+        while i < n {
+            l = peek(lens + i * 8);
+            if l > 0 {
+                poke(t + DT_SYM + at[l] * 8, i);
+                at[l] = at[l] + 1;
+                if l <= 10 {
+                    var k: i64 = df_flip(next[l], l);
+                    while k < 1024 {
+                        poke(t + k * 8, (l << 9) | i);
+                        k = k + (1 << l);
+                    }
+                }
+                next[l] = next[l] + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return 1;
+}
+
+// a code longer than ten bits, from the bits of acc: length << 9 | symbol,
+// 0 when there is none
+fn df_slow(t: i64, acc: i64) -> i64 {
+    var code: i64 = 0;
+    var first: i64 = 0;
+    var index: i64 = 0;
+    var l: i64 = 1;
+    raw {
+        while l <= 15 {
+            code = code | ((acc >> (l - 1)) & 1);
+            var c: i64 = peek(t + DT_CNT + l * 8);
+            if code - c < first {
+                return (l << 9) | peek(t + DT_SYM + (index + code - first) * 8);
+            }
+            index = index + c;
+            first = (first + c) << 1;
+            code = code << 1;
+            l = l + 1;
+        }
+    }
+    return 0;
+}
+
+// how df_unpack ended without a text
+const DF_BROKEN: i64 = -1;
+const DF_LONG: i64 = -2;
+const DF_MEMORY: i64 = -3;
+
+// x as it was: a new text, or one of the numbers above. win is a text with
+// the bytes before it, 0 for none; it is left with those before the next.
+fn df_unpack(x: i64, win: i64, max: i64, sync: i64) -> i64 {
+    var n: i64 = text_len(x);
+    var wn: i64 = 0;
+    if win != 0 { wn = text_len(win); }
+    var cap: i64 = wn + n * 4 + 1024;
+    if cap > wn + max + 300 { cap = wn + max + 300; }
+    var in_at: i64 = df_mem(n + 16);         // the data and zeros after it
+    var out: i64 = df_mem(cap);
+    var t: i64 = df_mem(DT_SIZE * 2);
+    var td: i64 = t + DT_SIZE;
+    var r: i64 = 0;
+    if in_at == 0 || out == 0 || t == 0 {
+        r = DF_MEMORY;
+    }
+    var end: i64 = n;
+    var o: i64 = wn;
+    var top: i64 = wn + max;
+    var pos: i64 = 0;
+    var acc: i64 = 0;
+    var bits: i64 = 0;
+    var last: i64 = 0;
+    var kind: i64 = 0;
+    var ln: [i64; 320];
+    raw {
+        if r == 0 {
+            hp_copy(in_at, text_view(x), n);
+            if wn > 0 { hp_copy(out, text_view(win), wn); }
+            if sync {
+                poke8(in_at + n + 2, 255);
+                poke8(in_at + n + 3, 255);
+                end = n + 4;
+            }
+        }
+        while r == 0 && last == 0 {
+            // done where the data ends between two blocks
+            if sync && pos - (bits >> 3) >= end { last = 1; break; }
+            while bits <= 48 {
+                if pos < end { acc = acc | (peek8(in_at + pos) << bits); }
+                pos = pos + 1;
+                bits = bits + 8;
+            }
+            last = acc & 1;
+            kind = (acc >> 1) & 3;
+            acc = acc >> 3;
+            bits = bits - 3;
+            var i: i64 = 0;
+            var k: i64 = 0;
+            var c: i64 = 0;
+            if kind == 0 {
+                // as it is, from the next whole byte
+                pos = pos - (bits >> 3);
+                acc = 0;
+                bits = 0;
+                if pos + 4 > end { r = DF_BROKEN; break; }
+                k = peek16(in_at + pos) & 65535;
+                if (peek16(in_at + pos + 2) & 65535) != (k ^ 65535) || pos + 4 + k > end { r = DF_BROKEN; break; }
+                if o + k > top { r = DF_LONG; break; }
+                if o + k > cap {
+                    c = df_more(out, (o + k) * 2);
+                    if c == 0 { r = DF_MEMORY; break; }
+                    out = c;
+                    cap = (o + k) * 2;
+                }
+                hp_copy(out + o, in_at + pos + 4, k);
+                o = o + k;
+                pos = pos + 4 + k;
+                continue;
+            }
+            if kind == 3 { r = DF_BROKEN; break; }
+            if kind == 1 {
+                while i < 288 {
+                    ln[i] = 8;
+                    if i >= 144 && i < 256 { ln[i] = 9; }
+                    if i >= 256 && i < 280 { ln[i] = 7; }
+                    i = i + 1;
+                }
+                df_table(t, &ln[0], 288);
+                i = 0;
+                while i < 32 { ln[i] = 5; i = i + 1; }
+                df_table(td, &ln[0], 32);
+            } else {
+                var nl: i64 = (acc & 31) + 257;
+                var nd: i64 = ((acc >> 5) & 31) + 1;
+                var nc: i64 = ((acc >> 10) & 15) + 4;
+                acc = acc >> 14;
+                bits = bits - 14;
+                if nl > 286 || nd > 30 { r = DF_BROKEN; break; }
+                i = 0;
+                while i < 19 { ln[i] = 0; i = i + 1; }
+                i = 0;
+                while i < nc {
+                    while bits <= 48 {
+                        if pos < end { acc = acc | (peek8(in_at + pos) << bits); }
+                        pos = pos + 1;
+                        bits = bits + 8;
+                    }
+                    ln[df_order(i)] = acc & 7;
+                    acc = acc >> 3;
+                    bits = bits - 3;
+                    i = i + 1;
+                }
+                if df_table(t, &ln[0], 19) == 0 { r = DF_BROKEN; break; }
+                i = 0;
+                var before: i64 = 0;
+                while i < nl + nd && r == 0 {
+                    while bits <= 48 {
+                        if pos < end { acc = acc | (peek8(in_at + pos) << bits); }
+                        pos = pos + 1;
+                        bits = bits + 8;
+                    }
+                    c = peek(t + (acc & 1023) * 8);
+                    if c == 0 { r = DF_BROKEN; break; }
+                    acc = acc >> (c >> 9);
+                    bits = bits - (c >> 9);
+                    c = c & 511;
+                    k = 1;
+                    if c == 16 {
+                        if i == 0 { r = DF_BROKEN; break; }
+                        k = 3 + (acc & 3);
+                        acc = acc >> 2;
+                        bits = bits - 2;
+                        c = before;
+                    } else if c == 17 {
+                        k = 3 + (acc & 7);
+                        acc = acc >> 3;
+                        bits = bits - 3;
+                        c = 0;
+                    } else if c == 18 {
+                        k = 11 + (acc & 127);
+                        acc = acc >> 7;
+                        bits = bits - 7;
+                        c = 0;
+                    }
+                    if i + k > nl + nd { r = DF_BROKEN; break; }
+                    before = c;
+                    while k > 0 { ln[i] = c; i = i + 1; k = k - 1; }
+                }
+                if r != 0 { break; }
+                if ln[256] == 0 { r = DF_BROKEN; break; }
+                if df_table(t, &ln[0], nl) == 0 { r = DF_BROKEN; break; }
+                if df_table(td, &ln[nl], nd) == 0 { r = DF_BROKEN; break; }
+            }
+            // the block's symbols, up to its end
+            var going: i64 = 1;
+            while going {
+                while bits <= 48 {
+                    if pos < end { acc = acc | (peek8(in_at + pos) << bits); }
+                    pos = pos + 1;
+                    bits = bits + 8;
+                }
+                c = peek(t + (acc & 1023) * 8);
+                if c == 0 { c = df_slow(t, acc); }
+                if c == 0 || pos > end + 8 { r = DF_BROKEN; break; }
+                acc = acc >> (c >> 9);
+                bits = bits - (c >> 9);
+                c = c & 511;
+                if o + 258 > cap {
+                    k = df_more(out, cap * 2 + 600);
+                    if k == 0 { r = DF_MEMORY; break; }
+                    out = k;
+                    cap = cap * 2 + 600;
+                }
+                if c < 256 {
+                    if o >= top { r = DF_LONG; break; }
+                    poke8(out + o, c);
+                    o = o + 1;
+                } else if c == 256 {
+                    going = 0;
+                } else {
+                    var len: i64 = 0;
+                    var dist: i64 = 0;
+                    var e: i64 = 0;
+                    if c > 285 { r = DF_BROKEN; break; }
+                    len, e = df_len_base(c - 257);
+                    len = len + (acc & ((1 << e) - 1));
+                    acc = acc >> e;
+                    bits = bits - e;
+                    // 48 bits and more were there: 20 went, 28 are enough
+                    c = peek(td + (acc & 1023) * 8);
+                    if c == 0 { c = df_slow(td, acc); }
+                    if c == 0 { r = DF_BROKEN; break; }
+                    acc = acc >> (c >> 9);
+                    bits = bits - (c >> 9);
+                    c = c & 511;
+                    if c > 29 { r = DF_BROKEN; break; }
+                    dist, e = df_dist_base(c);
+                    dist = dist + (acc & ((1 << e) - 1));
+                    acc = acc >> e;
+                    bits = bits - e;
+                    if dist > o { r = DF_BROKEN; break; }
+                    if o + len > top { r = DF_LONG; break; }
+                    var q: i64 = out + o;
+                    k = 0;
+                    if dist >= 8 && len >= 8 {
+                        while k + 8 <= len { poke(q + k, peek(q + k - dist)); k = k + 8; }
+                    }
+                    while k < len { poke8(q + k, peek8(q + k - dist)); k = k + 1; }
+                    o = o + len;
+                }
+            }
+        }
+        if r == 0 && pos - (bits >> 3) > end { r = DF_BROKEN; }
+        if r == 0 {
+            r = text_from_bytes(out + wn, o - wn);
+            if win != 0 {
+                k = o;
+                if k > 32768 { k = 32768; }
+                c = text_from_bytes(out + o - k, k);
+                text_clear(win);
+                text_add(win, c);
+                text_free(c);
+            }
+        }
+    }
+    df_drop(in_at);
+    df_drop(out);
+    df_drop(t);
+    return r;
+}
+
+fn inflate(x: i64, max: i64) -> text {
+    var r: i64 = df_unpack(x, 0, max, 0);
+    if r == DF_LONG {
+        fail "the data is longer than allowed" hint "inflate(x, max) with a larger max, if x comes from somebody trusted";
+    }
+    if r == DF_MEMORY {
+        fail "there is no memory for the data" hint "the system refused more memory";
+    }
+    if r == DF_BROKEN {
+        fail "this is not DEFLATE data" hint "raw DEFLATE, with no zlib or gzip header, and whole";
+    }
+    return r;
+}

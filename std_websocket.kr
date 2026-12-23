@@ -1,0 +1,549 @@
+kron_program
+kron_domain std_websocket;
+kron_imports
+acquire_domain "std_ws.kr";
+acquire_domain "std_http.kr";
+acquire_domain "std_dns.kr";
+acquire_domain "std_ws_schannel.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- WebSocket, as a client: ws:// and wss://.
+//
+//     var w: i64 = ws_open("wss://example.com/chat");
+//     if failed() { print_fail(); return 1; }
+//     ws_send(w, "hello");
+//     while ws_wait(w, -1) != WS_CLOSED {
+//         say(ws_data(w));
+//     }
+//     print(ws_code(w));                      // 1000: all well
+//     ws_close(w);                            // w is no more
+//
+//   ws_open(url)                   connects; fails when it cannot, saying why
+//   ws_open_with(url, protocols, headers)
+//                                  the subprotocols it can speak, the best
+//                                  first ("chat.v2, chat.v1"; "" for none:
+//                                  ws_protocol(w) is the server's choice),
+//                                  and headers one a line, "Authorization:
+//                                  Bearer x" ("" for none; not on the web)
+//   ws_wait(w, ms)                 the next message: WS_TEXT, WS_BINARY,
+//                                  WS_CLOSED when there will be no more, or
+//                                  WS_NONE when none came in ms milliseconds.
+//                                  0 only looks (a game's frame), -1 waits
+//                                  for as long as it takes
+//   ws_data(w)                     the message ws_wait just found, a new text
+//   ws_close(w)                    says goodbye, and w is no more: at the
+//                                  end of every w, one that was closed too
+//   ws_open_status()               when the server answered but gave no
+//                                  WebSocket: what it said (401, 404, ...)
+//   ws_set_timeout(ms)             give up opening after this long (30000)
+// and what std_ws.kr has: ws_send, ws_send_bytes, ws_code, ws_latency...
+//
+// One thread calls ws_wait for a w, often: it also answers the server's
+// pings and finds out when the connection is lost. Any thread may ws_send.
+// When it is lost (1006), opening again is up to the program: wait a little
+// longer each time.
+//
+// wss:// is encrypted by the system, which checks the certificate as
+// std_http does: libcurl on Linux and macOS, Schannel on Windows. On a web
+// page the browser's own WebSocket is used; the page has to be served as
+// kron_serve does (cross-origin isolated), so that the program can wait.
+// Not on phones yet.
+// =========================================================================
+
+extern "/usr/lib/libcurl.4.dylib", "libcurl.so.4", "libcurl-gnutls.so.4" {
+    fn curl_easy_getinfo(h: i64, what: i32, ...) -> i32;
+    fn curl_easy_send(h: i64, p: i64, n: i64, done: i64) -> i32;
+    fn curl_easy_recv(h: i64, p: i64, n: i64, done: i64) -> i32;
+}
+extern "libc.so.6", "/usr/lib/libSystem.B.dylib" {
+    fn signal(n: i32, what: i64) -> i64;
+}
+
+const WX_RING: i64 = 262144;             // on the web, bytes on their way
+
+shared var wx_timeout: i64 = 30000;
+shared var wx_status: i64;
+
+fn ws_set_timeout(ms: i64) -> i64 {
+    if ms < 1 || ms > 2000000000 {
+        fail "a timeout has to be 1 to 2000000000 milliseconds" hint "ws_set_timeout(30000) is what it starts with";
+    }
+    wx_timeout = ms;
+    return ms;
+}
+
+fn ws_open_status() -> i64 {
+    return wx_status;
+}
+
+// libcurl's connection as ws_io wants it. c is a block: the handle, how many
+// bytes are on their way, how many of them went, then they themselves: a
+// send that has to wait must be tried again from the same place in memory,
+// which the queue of a WebSocket does not promise.
+fn wx_curl(c: i64, a: i64, n: i64, what: i64) -> i64 {
+    var got: [i64; 1];
+    var r: i64 = 0;
+    raw {
+        var h: i64 = peek(c);
+        if what == 2 {
+            curl_easy_cleanup(h);
+            df_drop(c);
+            return 0;
+        }
+        if what == 1 {
+            if peek(c + 8) == 0 {
+                r = n;
+                if r > 16384 { r = 16384; }
+                hp_copy(c + 24, a, r);
+                poke(c + 8, r);
+                poke(c + 16, 0);
+            }
+            while peek(c + 16) < peek(c + 8) {
+                got[0] = 0;
+                r = curl_easy_send(h, c + 24 + peek(c + 16), peek(c + 8) - peek(c + 16), &got[0]);
+                if r == 81 { return 0; }     // CURLE_AGAIN
+                if r != 0 { return -1; }
+                poke(c + 16, peek(c + 16) + got[0]);
+            }
+            r = peek(c + 8);
+            poke(c + 8, 0);
+            return r;
+        }
+        got[0] = 0;
+        r = curl_easy_recv(h, a, n, &got[0]);
+    }
+    if r == 81 { return 0; }
+    if r != 0 || got[0] <= 0 { return -1; }
+    return got[0];
+}
+
+// a TLS connection to https://host:port by libcurl; 0 with e[0] saying why
+fn wx_curl_open(url: i64, sock: i64, e: i64) -> i64 {
+    var h: i64 = 0;
+    var r: i64 = 0;
+    lock_take(28);
+    raw { h = curl_easy_init(); }
+    lock_give(28);
+    if failed() || h == 0 {
+        raw { poke(e, HE_LIB); }
+        return 0;
+    }
+    raw {
+        signal(13, 1);                       // a peer that left is an error,
+                                             // not the end of the program
+        curl_easy_setopt(h, 10002, text_cstr(url));              // URL
+        curl_easy_setopt(h, 181, 2);                             // PROTOCOLS: https
+        curl_easy_setopt(h, 32, 6);                              // SSLVERSION: TLS 1.2 on
+        curl_easy_setopt(h, 84, 2);                              // HTTP_VERSION: 1.1
+        curl_easy_setopt(h, 99, 1);                              // NOSIGNAL
+        curl_easy_setopt(h, 156, wx_timeout);                    // CONNECTTIMEOUT_MS
+        curl_easy_setopt(h, 141, 1);                             // CONNECT_ONLY
+        r = curl_easy_perform(h);
+        if r == 0 { r = curl_easy_getinfo(h, 0x50002C, sock); }  // ACTIVESOCKET
+        if r != 0 {
+            curl_easy_cleanup(h);
+            poke(e, ht_curl_err(r));
+            return 0;
+        }
+        curl_easy_setopt(h, 121, 1);                             // TCP_NODELAY
+        r = df_mem(16408);
+        if r == 0 { curl_easy_cleanup(h); poke(e, HE_BIG); return 0; }
+        poke(r, h);
+    }
+    return r;
+}
+
+fn wx_nodelay(s: i64) -> i64 {
+    var v: [i64; 1];
+    v[0] = 1;
+    raw {
+        if target_os() == 1 { net_int(call p_setsockopt(s, 6, 1, &v, 4)); } else { syscall(NET_SYS_SETSOCKOPT, s, NET_IPPROTO_TCP, 1, &v, 4); }
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------ opening ---
+
+fn wx_refused() -> i64 {
+    fail "the server did not give a WebSocket" hint "ws_open_status() is what it answered: 404 is another path, 401 or 403 no permission, 200 a page";
+}
+
+fn wx_broken() -> i64 {
+    fail "the server's answer is not a WebSocket's" hint "something else speaks at that address, or a proxy in between";
+}
+
+fn ws_open(url: i64) -> i64 {
+    return ws_open_with(url, "", "");
+}
+
+fn ws_open_with(url: i64, protocols: i64, headers: i64) -> i64 {
+    var good: [i64; 1];
+    wx_status = 0;
+    // http and https name the same two
+    var low: text = text_lower(text_part(url, 0, ht_min(6, text_len(url))));
+    var plain: text = text(url);
+    if text_starts(low, "ws://") { plain = "http" + text_part(url, 2, text_len(url) - 2); }
+    if text_starts(low, "wss://") { plain = "https" + text_part(url, 3, text_len(url) - 3); }
+    var whole: text = ht_clean(plain);
+    if text_len(whole) == 0 {
+        fail "not a WebSocket address" hint "wss://host/path or ws://host:port/path, with no spaces in the host and no user:password@";
+    }
+    var lines: i64 = 0;
+    raw { lines = ht_tidy(headers, 0, &good[0]); }
+    if good[0] == 0 || text_contains(protocols, "\n") || text_contains(protocols, "\r") {
+        text_free(lines);
+        return ht_fail(HE_HEAD);
+    }
+    var w: i64 = 0;
+    if ht_is_web() {
+        if text_len(lines) > 0 {
+            text_free(lines);
+            fail "a web page cannot add headers to a WebSocket" hint "put what the server needs in the address, a cookie or a subprotocol";
+        }
+        w = wx_open_web(whole, protocols);
+    } else {
+        w = wx_open_native(whole, protocols, lines);
+    }
+    text_free(lines);
+    if w == -1 { return wx_refused(); }
+    if w == -2 { return wx_broken(); }
+    if w == -3 { fail "this page cannot wait for a WebSocket" hint "serve it cross-origin isolated, as kron_serve does"; }
+    if w == -4 { fail "too many WebSockets are open" hint "ws_close each one at its end"; }
+    if w == -5 { fail "the browser could not open the WebSocket" hint "no server there, it refused this page, or a page of https asked for ws://"; }
+    if w < 0 { return ht_fail(-10 - w); }
+    return w;
+}
+
+// w, or a number under 0: those above, or -10 - an HE_ number
+fn wx_open_native(url: i64, protocols: i64, lines: i64) -> i64 {
+    var at: i64 = ht_host_at(url);
+    var end: i64 = ht_host_end(url);
+    var port: i64 = 80;
+    if at == 8 { port = 443; }
+    var name: text = text_part(url, at, end - at);       // host, or host:port
+    var host: i64 = 0;
+    var colon: i64 = text_find(name, "]");               // [an IPv6 address]
+    if colon < 0 { colon = 0; }
+    colon = text_find_after(name, ":", colon);
+    if colon >= 0 {
+        port = text_to_int_or(text_part(name, colon + 1, text_len(name) - colon - 1), 0);
+        host = text_part(name, 0, colon);
+    } else {
+        host = text(name);
+    }
+    // these are read by address: freed by hand
+    var path: i64 = text_new();
+    if end == text_len(url) || text_at(url, end) != 47 { text_add(path, "/"); }
+    text_add(path, text_part(url, end, text_len(url) - end));
+    var r: i64 = -10 - HE_CONNECT;
+    if port >= 1 && port <= 65535 {
+        r = wx_connect(url, end, at == 8, name, host, port, path, protocols, lines);
+    }
+    text_free(host);
+    text_free(path);
+    return r;
+}
+
+fn wx_connect(url: i64, end: i64, secure: i64, name: i64, host: i64, port: i64, path: i64, protocols: i64, lines: i64) -> i64 {
+    var until: i64 = time_ms() + wx_timeout;
+    var e: [i64; 1];
+    var sock: [i64; 1];
+    var c: i64 = 0;
+    var s: i64 = 0;
+    e[0] = 0;
+    if secure && target_os() == 2 {
+        var base: i64 = text_part(url, 0, end);
+        raw { c = wx_curl_open(base, &sock[0], &e[0]); }
+        text_free(base);
+        if c == 0 { return -10 - e[0]; }
+        s = sock[0];
+    } else {
+        s = net_connect_to(host, port);
+        if failed() {
+            var ip: i64 = net_lookup(host);
+            e[0] = HE_CONNECT;
+            if failed() { e[0] = HE_NAME; } else { text_free(ip); }
+            return -10 - e[0];
+        }
+        wx_nodelay(s);
+        if target_os() == 1 { net_nonblocking(s, 1); }
+        if secure {
+            raw { c = sc_open(s, host, until - time_ms(), &e[0]); }
+            if c == 0 {
+                net_sys_close(s);
+                var how: i64 = e[0];
+                switch how {
+                    case 1: { return -10 - HE_LIB; }
+                    case 2: { return -10 - HE_CERT; }
+                    case 4: { return -10 - HE_TIME; }
+                }
+                return -10 - HE_BROKEN;
+            }
+        }
+    }
+    var p: i64 = ws_new();
+    if p == 0 {
+        if c == 0 { net_sys_close(s); } else if target_os() == 1 { sc_try(c, 0, 0, 2); } else { wx_curl(c, 0, 0, 2); }
+        return -4;
+    }
+    raw {
+        poke(p + WC_SOCK, s);
+        if c != 0 {
+            poke(p + WC_KIND, WK_CLIENT_TLS);
+            poke(p + WC_TLS, c);
+            if target_os() == 1 { ws_tls_client = sc_try; } else { ws_tls_client = wx_curl; }
+        }
+        var r: i64 = wx_ask(p, name, path, protocols, lines, until);
+        if r != 0 {
+            ws_hang_up(p);
+            ws_forget(p);
+            return r;
+        }
+        r = peek(p + WC_ID);
+        ws_give(p);
+        return r;
+    }
+    return 0;
+}
+
+// the opening handshake; 0 when it went well
+fn wx_ask(p: i64, host: i64, path: i64, protocols: i64, lines: i64, until: i64) -> i64 {
+    var seed: [i64; 2];
+    var key: i64 = 0;
+    raw {
+        ws_random(&seed[0], 16);
+        key = ws_base64(&seed[0], 16);
+    }
+    var t: i64 = text("GET ");
+    text_add(t, path);
+    text_add(t, " HTTP/1.1\r\nHost: ");
+    text_add(t, host);
+    text_add(t, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ");
+    text_add(t, key);
+    text_add(t, "\r\n");
+    if text_len(protocols) > 0 {
+        text_add(t, "Sec-WebSocket-Protocol: ");
+        text_add(t, protocols);
+        text_add(t, "\r\n");
+    }
+    if ws_least > 0 {
+        text_add(t, "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n");
+    }
+    if text_len(http_find_header(lines, "user-agent")) == 0 { text_add(t, "User-Agent: Kron\r\n"); }
+    text_add(t, text_replace(lines, "\n", "\r\n"));
+    text_add(t, "\r\n");
+    var want: i64 = ws_accept_key(key);
+    text_free(key);
+    var r: i64 = wx_talk(p, t, until);
+    text_free(t);
+    if r == 0 { r = wx_check(p, want, protocols); }
+    text_free(want);
+    return r;
+}
+
+// the request sent and the answer's headers read, into WC_IN
+fn wx_talk(p: i64, t: i64, until: i64) -> i64 {
+    var room: [u8; 4096];
+    raw {
+        text_add(peek(p + WC_OUT), t);
+        while 1 {
+            ws_flush(p);
+            var r: i64 = ws_io(p, &room[0], 4096, 0);
+            if r > 0 { ws_add_bytes(peek(p + WC_IN), &room[0], r); }
+            if text_find(peek(p + WC_IN), "\r\n\r\n") >= 0 { return 0; }
+            if r < 0 || peek(p + WC_BROKEN) { return -10 - HE_BROKEN; }
+            if text_len(peek(p + WC_IN)) > 32768 { return -2; }
+            if time_ms() > until { return -10 - HE_TIME; }
+            if r == 0 { ws_poll(peek(p + WC_SOCK), peek(p + WC_PEND) > 0, 50); }
+        }
+    }
+    return 0;
+}
+
+fn wx_check(p: i64, want: i64, protocols: i64) -> i64 {
+    var got: i64 = 0;
+    raw { got = peek(p + WC_IN); }
+    var end: i64 = text_find(got, "\r\n\r\n");
+    var eol: i64 = text_find(got, "\r\n");
+    var first: text = text_part(got, 0, eol);
+    var head: text = "";
+    if end > eol { head = text_part(got, eol + 2, end - eol - 2); }
+    if text_starts(first, "HTTP/1.1 ") == 0 && text_starts(first, "HTTP/1.0 ") == 0 { return -2; }
+    var status: i64 = 0;
+    if text_len(first) >= 12 { status = text_to_int_or(text_part(first, 9, 3), 0); }
+    wx_status = status;
+    if status != 101 { return -1; }
+    if ws_lists(http_find_header(head, "upgrade"), "websocket") == 0 { return -2; }
+    if ws_lists(http_find_header(head, "connection"), "upgrade") == 0 { return -2; }
+    if text_same(http_find_header(head, "sec-websocket-accept"), want) == 0 { return -2; }
+    // one of those asked for, or none
+    var proto: text = http_find_header(head, "sec-websocket-protocol");
+    if text_len(proto) > 0 {
+        if ws_lists(protocols, proto) == 0 { return -2; }
+    }
+    var ext: text = http_find_header(head, "sec-websocket-extensions");
+    var par: [i64; 4];
+    raw {
+        if text_len(ext) > 0 {
+            if ws_least == 0 || ws_deflate_params(ext, &par[0]) == 0 { return -2; }
+            poke(p + WC_DEFLATE, 1);
+            // a server that goes on from what it said before needs us to
+            // keep it; ours are always compressed by themselves
+            if par[0] == 0 { poke(p + WC_WIN, text_new()); }
+            if par[3] == 1 { return -2; }
+            if par[3] > 1 { poke(p + WC_WINDOW, 1 << par[3]); }
+        }
+        text_add(peek(p + WC_PROTO), proto);
+        poke(p + WC_IN_AT, end + 4);
+        poke(p + WC_LAST, time_ms());
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------- waiting ---
+
+fn ws_wait(w: i64, ms: i64) -> i64 {
+    var until: i64 = time_ms() + ms;
+    var k: i64 = 0;
+    while 1 {
+        var p: i64 = ws_hold(w);
+        if p == 0 {
+            fail "no such WebSocket" hint "one that ws_open gave, before its ws_close";
+        }
+        var s: i64 = 0;
+        var pend: i64 = 0;
+        var web: i64 = 0;
+        var ring: i64 = 0;
+        var seen: i64 = 0;
+        raw {
+            web = peek(p + WC_KIND) == WK_WEB;
+            if peek(p + WC_STATE) == 3 {
+                ws_give(p);
+                return WS_CLOSED;
+            }
+            if web {
+                ring = peek(p + WC_RING);
+                seen = peek32(ring + 12);
+                k = wx_web_next(p, ring);
+            } else {
+                k = ws_step(p);
+            }
+            s = peek(p + WC_SOCK);
+            pend = peek(p + WC_PEND);
+        }
+        if k == WS_CLOSED {
+            // no message: ws_data gives "" now
+            raw { if peek(p + WC_DATA) != 0 { text_drop(peek(p + WC_DATA)); poke(p + WC_DATA, 0); } }
+        }
+        ws_give(p);
+        if k != 0 { return k; }
+        var left: i64 = 100;                 // and look again: another thread
+        if ms >= 0 {                         // may have left something to send
+            left = until - time_ms();
+            if left <= 0 { return WS_NONE; }
+            if left > 100 { left = 100; }
+        }
+        if web { ws_web_sleep(ring, seen, left); } else { ws_poll(s, pend > 0, left); }
+    }
+    return WS_NONE;
+}
+
+fn ws_data(w: i64) -> text {
+    var t: text = text_new();
+    var p: i64 = ws_hold(w);
+    if p == 0 { return t; }
+    raw { if peek(p + WC_DATA) != 0 { text_add(t, peek(p + WC_DATA)); } }
+    ws_give(p);
+    return t;
+}
+
+// ------------------------------------------------------------- the web ---
+// The browser's WebSocket belongs to the page, which writes what arrives
+// into a ring in the program's memory (calls 1250 to 1252 of kron_web.js).
+// Its words: 0 state (1 open, 2 over), 4 written, 8 read, 12 changed, 16
+// close code, 20 reason's length, 24 protocol's length, 28 it did open; the
+// reason at 128, the protocol at 256, the bytes from 512. A piece: length,
+// kind (| 256 when it is the last of its message), bytes up to 8.
+
+fn wx_open_web(url: i64, protocols: i64) -> i64 {
+    var ring: i64 = df_mem(512 + WX_RING);
+    var r: i64 = 0;
+    var until: i64 = time_ms() + wx_timeout;
+    if ring == 0 { return -4; }
+    raw {
+        // "http..." back to "ws..."
+        var ws: i64 = text("ws");
+        text_add(ws, text_part(url, 4, text_len(url) - 4));
+        var names: i64 = text(protocols);
+        r = syscall(1250, text_cstr(ws), text_cstr(names), ring, WX_RING);
+        text_free(ws);
+        text_free(names);
+        if r < 0 {
+            df_drop(ring);
+            return -3;
+        }
+        while peek32(ring) == 0 {
+            if time_ms() > until {
+                syscall(1252, ring, 1000, "", 0);
+                until = time_ms() + 5000;
+                while peek32(ring) != 2 && time_ms() < until { ws_web_sleep(ring, peek32(ring + 12), 50); }
+                if peek32(ring) == 2 { df_drop(ring); }
+                return -10 - HE_TIME;
+            }
+            var seen: i64 = peek32(ring + 12);
+            if peek32(ring) == 0 { ws_web_sleep(ring, seen, 100); }
+        }
+        if peek32(ring + 28) == 0 {
+            df_drop(ring);
+            return -5;
+        }
+        var p: i64 = ws_new();
+        if p == 0 { return -4; }
+        poke(p + WC_KIND, WK_WEB);
+        poke(p + WC_RING, ring);
+        ws_add_bytes(peek(p + WC_PROTO), ring + 256, peek32(ring + 24));
+        r = peek(p + WC_ID);
+        ws_give(p);
+    }
+    return r;
+}
+
+fn wx_web_next(p: i64, ring: i64) -> i64 {
+    raw {
+        while 1 {
+            // the state first: what was written before it is there after it
+            var over: i64 = peek32(ring) == 2;
+            var rd: i64 = peek32(ring + 8) & 0xFFFFFFFF;
+            if rd == (peek32(ring + 4) & 0xFFFFFFFF) {
+                if over == 0 { return 0; }
+                poke(p + WC_STATE, 3);
+                poke(p + WC_CODE, peek32(ring + 16));
+                ws_add_bytes(peek(p + WC_REASON), ring + 128, peek32(ring + 20));
+                return WS_CLOSED;
+            }
+            var a: i64 = ring + 512 + (rd & (WX_RING - 1));
+            var n: i64 = peek32(a);
+            var kind: i64 = peek32(a + 4);
+            var from_at: i64 = (rd + 8) & (WX_RING - 1);
+            var k: i64 = n;
+            if from_at + k > WX_RING { k = WX_RING - from_at; }
+            ws_add_bytes(peek(p + WC_MSG), ring + 512 + from_at, k);
+            if k < n { ws_add_bytes(peek(p + WC_MSG), ring + 512, n - k); }
+            poke32(ring + 8, rd + 8 + ((n + 7) & (0 - 8)));
+            if text_len(peek(p + WC_MSG)) > ws_max {
+                syscall(1252, ring, 4009, "", 0);
+                poke(p + WC_STATE, 3);
+                poke(p + WC_CODE, 1009);
+                return WS_CLOSED;
+            }
+            if kind & 256 {
+                if peek(p + WC_DATA) != 0 { text_drop(peek(p + WC_DATA)); }
+                poke(p + WC_DATA, peek(p + WC_MSG));
+                poke(p + WC_MSG, text_new());
+                if peek(p + WC_STATE) == 1 { return kind & 15; }
+            }
+        }
+    }
+    return 0;
+}

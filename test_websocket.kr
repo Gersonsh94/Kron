@@ -1,0 +1,181 @@
+kron_program
+kron_domain test_websocket;
+kron_imports
+acquire_domain "std_server_ws.kr";
+acquire_domain "std_websocket.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: WebSockets, both sides in one program (std_server_ws, std_websocket)
+// and DEFLATE (std_deflate)
+//
+// Messages of every size of header, compressed and not; UTF-8; a
+// subprotocol; a cookie read before accepting; a room and everybody in it
+// but one; a handler that fails (1011); a goodbye with a code; a message too
+// long (1009); a page of another place refused (403); a path with no
+// WebSocket; the server that stops (1001).
+//
+// Expected output: tests/expected/test_websocket.txt
+// =========================================================================
+
+const PORT: i64 = 47153;
+
+shared var seen_code: i64;
+
+fn echo(w: i64, kind: i64, x: text) -> i64 {
+    if kind == WS_TEXT {
+        if text_same(x, "fail") { fail "the handler failed" hint "on purpose"; }
+        ws_send(w, x);
+    }
+    if kind == WS_BINARY { ws_send_bytes(w, x); }
+    if kind == WS_CLOSED { seen_code = ws_code(w); }
+    return 0;
+}
+
+fn chat(w: i64, kind: i64, x: text) -> i64 {
+    if kind == WS_OPEN {
+        ws_join(w, "hall");
+        ws_send(w, "welcome " + text_from_int(ws_tag(w)));
+    }
+    if kind == WS_TEXT {
+        if text_starts(x, "others ") {
+            ws_send_room_but("hall", w, x);
+        } else {
+            ws_send_room("hall", x);
+        }
+    }
+    return 0;
+}
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/echo") {
+        if ws_offers(q, "echo.v1") { return ws_accept_as(q, echo, "echo.v1"); }
+        return ws_accept(q, echo);
+    }
+    if server_is(q, "GET", "/chat") {
+        if text_same(server_cookie(q, "who"), "") { return server_text(q, 401, "who?\n"); }
+        var w: i64 = ws_accept(q, chat);
+        ws_set_tag(w, text_to_int_or(server_cookie(q, "who"), 0));
+        return w;
+    }
+    return server_text(q, 200, "a page\n");
+}
+
+fn serve(k: i64) -> i64 {
+    server_run_local(PORT, app);
+    if failed() { print_fail(); }
+    return k;
+}
+
+fn address(path: text) -> text {
+    return "ws://127.0.0.1:" + text_from_int(PORT) + path;
+}
+
+// how many of these sizes come back as they went
+fn sizes(w: i64) -> i64 {
+    var all: list<i64> = [0, 1, 125, 126, 1000, 65535, 65536, 300000];
+    var good: i64 = 0;
+    for n in all {
+        var x: text = text_part(text_repeat("one two three ", n / 14 + 1), 0, n);
+        ws_send(w, x);
+        if ws_wait(w, 10000) == WS_TEXT { good = good + text_same(ws_data(w), x); }
+        ws_send_bytes(w, x);
+        if ws_wait(w, 10000) == WS_BINARY { good = good + text_same(ws_data(w), x); }
+    }
+    return good;
+}
+
+fn main() -> i64 {
+    // DEFLATE
+    var x: text = text_repeat("the same words, again and again. ", 3000);
+    var z: text = deflate(x);
+    print(text_len(z) < 1000);                                 // 1
+    print(text_same(inflate(z, 1000000), x));                  // 1
+    inflate(z, 5000);
+    if failed() { print_fail(); }                              // longer than allowed
+    inflate("not this", 5000);
+    if failed() { print_fail(); }                              // not DEFLATE
+    print(text_len(inflate(deflate(""), 10)));                 // 0
+
+    say(ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="));            // RFC 6455's own
+
+    var h: i64 = thread_start(&serve, 0);
+    var w: i64 = 0;
+    var tries: i64 = 0;
+    while w == 0 && tries < 100 {
+        time_sleep(20);
+        w = ws_open_with(address("/echo"), "echo.v2, echo.v1", "");
+        if failed() { w = 0; }
+        tries = tries + 1;
+    }
+    say(ws_protocol(w));                                       // echo.v1
+    print(sizes(w));                                           // 16
+    ws_send(w, "ñandú €");
+    ws_wait(w, 5000);
+    say(ws_data(w));
+    print(ws_wait(w, 20));                                     // 0: nothing
+    ws_send(w, text_part("ñ", 0, 1));
+    if failed() { print_fail(); }                              // not UTF-8
+    ws_close_with(w, 4001, "enough");
+    print(ws_send(w, "late"));                                 // 0
+    tries = 0;
+    while seen_code == 0 && tries < 200 { time_sleep(10); tries = tries + 1; }
+    print(seen_code);                                          // 4001
+
+    // with no compression
+    ws_set_compress(0);
+    w = ws_open(address("/echo"));
+    print(sizes(w));                                           // 16
+    ws_set_compress(256);
+    ws_send(w, "fail");
+    print(ws_wait(w, 5000));                                   // 8: over
+    print(ws_code(w));                                         // 1011
+    ws_close(w);
+
+    // a room
+    var a: i64 = ws_open_with(address("/chat"), "", "Cookie: who=1");
+    var b: i64 = ws_open_with(address("/chat"), "", "Cookie: who=2");
+    ws_wait(a, 5000);
+    say(ws_data(a));                                           // welcome 1
+    ws_wait(b, 5000);
+    say(ws_data(b));                                           // welcome 2
+    print(ws_count());                                         // 2
+    ws_send(a, "others, not me");
+    ws_wait(a, 5000);                                          // no such command: all
+    ws_wait(b, 5000);
+    ws_send(a, "others hello");
+    print(ws_wait(b, 5000));                                   // 1
+    say(ws_data(b));                                           // others hello
+    print(ws_wait(a, 100));                                    // 0: not to itself
+
+    // refused
+    ws_open(address("/chat"));
+    if failed() { print(ws_open_status()); }                   // 401
+    ws_open(address("/page"));
+    if failed() { print(ws_open_status()); }                   // 200
+    ws_open_with(address("/echo"), "", "Origin: https://other.example");
+    if failed() { print(ws_open_status()); }                   // 403
+    ws_open("ftp://127.0.0.1/");
+    if failed() { print_fail(); }
+
+    // too long for what is allowed
+    ws_set_max(1000);
+    w = ws_open(address("/echo"));
+    ws_send(w, x);
+    print(ws_wait(w, 5000));                                   // 8
+    print(ws_code(w));                                         // 1009
+    ws_close(w);
+
+    // the server stops
+    server_stop();
+    print(ws_wait(a, 10000));                                  // 8
+    print(ws_code(a));                                         // 1001
+    ws_close(a);
+    print(ws_wait(b, 10000));                                  // 8
+    ws_close(b);
+    thread_wait(h);
+    ws_wait(b, 0);
+    if failed() { print_fail(); }                              // no such WebSocket
+    say("done");
+    return 0;
+}

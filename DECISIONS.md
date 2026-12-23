@@ -2455,3 +2455,43 @@ Tests: `test_server` (the server asked by std_http and by hand);
 one, changed and kept). By hand: ab (24 at once, 80 000 requests, 1.5 MB
 of memory before and after), std_tls with the same requests as plain,
 std_http in Chromium with and without CORS.
+
+# WebSockets (23-12-2026)
+
+- **One protocol, four ways to carry it.** std_ws has frames, compression,
+  pings and the closing, over a function that reads or writes without
+  waiting: a socket, OpenSSL (std_tls), libcurl as a mere TLS connection
+  (CONNECT_ONLY) on Linux and macOS, Schannel on Windows. WinHTTP has
+  WebSockets, but not compression. std_server_ws still has no `extern`: a
+  server is one static file.
+- **On Windows the certificate is checked twice.** Schannel does it by
+  itself; under wine it does not, and nothing told the difference. So
+  sc_trusted asks for the chain and the name before anything is sent.
+- **A server's sockets are not its workers'.** A worker hands the
+  connection over and goes on; 4 threads wait on all of them with poll. What
+  is sent goes at once if the network takes it, else it waits in the
+  socket's queue, 16 MB at most, then the socket is let go: one that does
+  not read cannot stop a room.
+- **Each message is compressed by itself** (no context takeover on what we
+  send). A little larger, but no 32 KB window for each socket, and one
+  compressed message serves a whole room. As a client we keep the server's
+  window when it wants it.
+- **Pages of other addresses are refused** unless allowed: a browser sends a
+  visitor's cookies with a WebSocket whatever page opens it.
+- **On the web** the WebSocket is the page's: the program's thread sleeps and
+  would never get its events. The page writes into a ring in the program's
+  memory; calls 1250 to 1252. On node a thread of its own holds it.
+- **A ws_send copies its text**: reading it by address hides from the
+  compiler that it is only read, and the caller's would never be freed.
+- **A datagram wakes the threads.** Its mark is cleared after it is read,
+  not before; the other way round a wake could be lost, and was.
+- **poll on Linux ARM64** is ppoll; the table had no entry for it.
+- Not here: WebSockets over HTTP/2 and HTTP/3 (RFC 8441, 9220), which need
+  those protocols first.
+
+Tests: `test_websocket` (both sides, all of the above that fits). By hand:
+the Python `websockets` and node `ws` libraries on the other side; 78 frames
+and handshakes, wrong ones most of them (also ARM64 under qemu and Windows
+under wine); 3000 sockets in a room, 20 messages to all in 0.35 s; memory the
+same after 6000 connections; bad certificates refused on both systems;
+Chromium; inflate against zlib on 600 inputs, half of them damaged.

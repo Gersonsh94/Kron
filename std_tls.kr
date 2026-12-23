@@ -37,6 +37,7 @@ extern "libssl.so.3", "libssl.so.1.1" {
     fn SSL_accept(ssl: i64) -> i32;
     fn SSL_read(ssl: i64, p: i64, n: i32) -> i32;
     fn SSL_write(ssl: i64, p: i64, n: i32) -> i32;
+    fn SSL_get_error(ssl: i64, r: i32) -> i32;
     fn SSL_shutdown(ssl: i64) -> i32;
     fn SSL_free(ssl: i64);
 }
@@ -96,6 +97,27 @@ fn tl_close(ssl: i64) -> i64 {
     return 0;
 }
 
+// without waiting, for a WebSocket: what 0 reads, 1 writes, 2 closes, 3
+// only says that nothing more comes. The
+// bytes, 0 when it would have to wait, -1 when the connection is over
+fn tl_try(ssl: i64, p: i64, n: i64, what: i64) -> i64 {
+    var r: i64 = 0;
+    var e: i64 = 0;
+    if what == 2 { return tl_close(ssl); }
+    raw {
+        ERR_clear_error();
+        if what == 3 {
+            SSL_shutdown(ssl);
+            return 0;
+        }
+        if what == 1 { r = SSL_write(ssl, p, n); } else { r = SSL_read(ssl, p, n); }
+        if r <= 0 { e = SSL_get_error(ssl, r); }
+    }
+    if r > 0 { return r; }
+    if e == 2 || e == 3 { return 0; }        // WANT_READ, WANT_WRITE
+    return -1;
+}
+
 fn server_tls(cert: i64, key: i64) -> i64 {
     var ctx: i64 = 0;
     var under: i64 = 0;
@@ -113,6 +135,7 @@ fn server_tls(cert: i64, key: i64) -> i64 {
     }
     raw {
         SSL_CTX_ctrl(ctx, 123, 0x0303, 0);   // the least: TLS 1.2
+        SSL_CTX_ctrl(ctx, 33, 3, 0);         // for tl_try: parts, from any place
         if SSL_CTX_use_certificate_chain_file(ctx, text_view(cert)) != 1 {
             SSL_CTX_free(ctx);
             fail "the certificate could not be read" hint "a PEM file, the server's certificate first";
@@ -132,6 +155,7 @@ fn server_tls(cert: i64, key: i64) -> i64 {
     sv_tls_read = tl_read;
     sv_tls_write = tl_write;
     sv_tls_close = tl_close;
+    sv_tls_try = tl_try;
     sv_secure = 1;
     return 1;
 }

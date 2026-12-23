@@ -1,0 +1,56 @@
+1
+1
+fail: the data is longer than allowed
+hint: inflate(x, max) with a larger max, if x comes from somebody trusted
+  at inflate (std_deflate.kr:907)
+  called from main (test_websocket.kr:94)
+fail: this is not DEFLATE data
+hint: raw DEFLATE, with no zlib or gzip header, and whole
+  at inflate (std_deflate.kr:913)
+  called from main (test_websocket.kr:96)
+0
+s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+echo.v1
+16
+ñandú €
+0
+fail: a text message has to be UTF-8
+hint: ws_send_bytes sends any bytes
+  at ws_put (std_ws.kr:929)
+  called from ws_send (std_ws.kr:910)
+  called from main (test_websocket.kr:117)
+0
+4001
+16
+fail: the handler failed
+hint: on purpose
+  at echo (test_websocket.kr:27)
+  called from wh_tell (std_server_ws.kr:156)
+  called from wh_serve (std_server_ws.kr:215)
+  called from wh_run (std_server_ws.kr:281)
+8
+1011
+welcome 1
+welcome 2
+2
+1
+others hello
+0
+401
+200
+403
+fail: not a WebSocket address
+hint: wss://host/path or ws://host:port/path, with no spaces in the host and no user:password@
+  at ws_open_with (std_websocket.kr:190)
+  called from ws_open (std_websocket.kr:177)
+  called from main (test_websocket.kr:158)
+8
+1009
+8
+1001
+8
+fail: no such WebSocket
+hint: one that ws_open gave, before its ws_close
+  at ws_wait (std_websocket.kr:412)
+  called from main (test_websocket.kr:177)
+done

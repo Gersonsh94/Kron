@@ -1,0 +1,686 @@
+kron_program
+kron_domain std_server_ws;
+kron_imports
+acquire_domain "std_server.kr";
+acquire_domain "std_ws.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- WebSockets on the server's side (std_server).
+//
+//     fn chat(w: i64, kind: i64, x: text) -> i64 {
+//         if kind == WS_OPEN { ws_join(w, "hall"); }
+//         if kind == WS_TEXT { ws_send_room("hall", x); }
+//         return 0;
+//     }
+//
+//     fn app(q: i64) -> i64 {
+//         if server_is(q, "GET", "/chat") { return ws_accept(q, chat); }
+//         return server_file(q, "public");
+//     }
+//
+//   ws_accept(q, handler)          the request becomes a WebSocket, whose
+//                                  number is returned; one that asked for
+//                                  none is answered 400, 403 or 426, and 0
+//                                  returned. After server_set_header, for a
+//                                  cookie; the program may refuse before it
+//                                  (server_text(q, 401, "...")) by what the
+//                                  request says: server_cookie, server_query
+//   ws_accept_as(q, handler, name) the same, with a subprotocol
+//   ws_offers(q, name)             1 when the client offers that subprotocol
+//   ws_allow_origin(origin)        pages of "https://other.example" may
+//                                  connect too, "*" those of anybody. At the
+//                                  start only pages of this server's own
+//                                  address, and programs: a page elsewhere
+//                                  would come with its visitor's cookies
+//   ws_threads(n)                  how many call the handlers (4)
+// The handler: handler(w, kind, x)
+//   WS_OPEN                        first; x is ""
+//   WS_TEXT, WS_BINARY             a message, x: freed when the handler ends
+//   WS_CLOSED                      last; ws_code(w), and x its reason
+// To many at once; each returns how many it was sent to
+//   ws_join(w, room)  ws_leave(w, room)    a room is a name
+//   ws_send_room(room, x)  ws_send_room_bytes(room, x)
+//   ws_send_room_but(room, w, x)   everybody there but w
+//   ws_send_all(x)  ws_send_all_bytes(x)
+//   ws_room_count(room)  ws_count()        how many are there
+// and for each one what std_ws.kr has: ws_send, ws_close, ws_set_tag...
+//
+// The messages of one socket come one after another, those of different ones
+// at the same time in several threads: what they share is shared var, under
+// a lock. A handler that takes long makes others wait: give long work to a
+// thread, which may ws_send when it is done.
+//
+// Sockets do not take the server's workers: 60000 can be open, if the system
+// allows as many (Linux: ulimit -n). What is sent to one that does not read
+// waits, up to 16 MB; then it is let go. server_stop says goodbye to all
+// (1001).
+// =========================================================================
+
+const WH_MAX: i64 = 16;
+
+shared var wh_n: i64 = 4;
+shared var wh_on: i64;                   // the threads are running
+shared var wh_stop: i64;
+shared var wh_new: [i64; 16];            // lists of blocks to look after
+shared var wh_sock: [i64; 16];           // a datagram here wakes the thread
+shared var wh_woken: [i64; 16];
+shared var wh_thread: [i64; 16];
+shared var wh_turn: i64;
+shared var wh_origins: i64;              // a list of texts
+
+fn ws_threads(n: i64) -> i64 {
+    if n < 1 || n > WH_MAX || wh_on {
+        fail "1 to 16 threads, before the first WebSocket" hint "ws_threads(4) is what it starts with";
+    }
+    wh_n = n;
+    return n;
+}
+
+fn ws_allow_origin(origin: i64) -> i64 {
+    var copy: i64 = text_lower(origin);
+    lock_take(WS_LOCK);
+    if wh_origins == 0 { wh_origins = list_new(); }
+    list_add(wh_origins, copy);
+    lock_give(WS_LOCK);
+    return 1;
+}
+
+// ------------------------------------------------------------- waking ---
+
+fn wh_wake(k: i64) -> i64 {
+    var go: i64 = 0;
+    var b: [i64; 1];
+    lock_take(WS_LOCK);
+    if wh_on && wh_woken[k] == 0 {
+        wh_woken[k] = 1;
+        go = 1;
+    }
+    lock_give(WS_LOCK);
+    if go {
+        raw { net_sys_send(wh_sock[k], &b[0], 1); }
+    }
+    return go;
+}
+
+fn wh_drain(k: i64) -> i64 {
+    var room: [i64; 8];
+    raw {
+        while net_sys_poll(wh_sock[k], 0) > 0 {
+            // recv, not recvfrom: that one's sender is shared by the program
+            if net_sys_recv(wh_sock[k], &room[0], 64) < 0 { break; }
+        }
+    }
+    // after it, not before: a datagram taken here has to have its mark
+    // taken too, or nobody would send the next
+    lock_take(WS_LOCK);
+    wh_woken[k] = 0;
+    lock_give(WS_LOCK);
+    return 0;
+}
+
+// a datagram socket of this computer alone, on a port that is free
+fn wh_open(k: i64) -> i64 {
+    var tries: i64 = 0;
+    var r: [i64; 1];
+    var to: [i64; 2];
+    while tries < 100 {
+        raw { ws_random(&r[0], 8); }
+        var port: i64 = 20000 + (r[0] & 32767);
+        var s: i64 = net_udp_open_on(127, 0, 0, 1, port);
+        if failed() == 0 {
+            // connected to itself: it hears nobody else
+            to[0] = net_addr(127, 0, 0, 1, port);
+            to[1] = 0;
+            if net_sys_connect(s, &to) == 0 {
+                wh_sock[k] = s;
+                return 1;
+            }
+            net_close(s);
+        }
+        tries = tries + 1;
+    }
+    return 0;
+}
+
+// ------------------------------------------------- one thread's sockets ---
+
+// tells the program; what the handler fails at is printed here
+fn wh_tell(p: i64, kind: i64, x: i64) -> i64 {
+    var h: fn(i64, i64, i64) -> i64;
+    var w: i64 = 0;
+    raw {
+        h = peek(p + WC_HANDLER);
+        w = peek(p + WC_ID);
+    }
+    h(w, kind, x);
+    if failed() {
+        print_fail();
+        if kind != WS_CLOSED {
+            p = ws_hold(w);
+            raw { if peek(p + WC_STATE) == 1 { ws_put_close(p, 1011, ""); } }
+            ws_give(p);
+        }
+    }
+    return 0;
+}
+
+// Goes on with one socket; 0 when it is over and gone. No other thread
+// frees a server's block, so p is good without holding it.
+fn wh_serve(p: i64) -> i64 {
+    var many: i64 = 0;
+    var room: [u8; 4096];
+    raw {
+        var w: i64 = peek(p + WC_ID);
+        if peek(p + WC_STATE) == 3 {
+            // the last frame is on its way: until the peer closes too
+            ws_hold(w);
+            if peek(p + WC_PEND) > 0 && peek(p + WC_BROKEN) == 0 { ws_flush(p); }
+            ws_finish(p);
+            var r: i64 = 1;
+            var late: i64 = time_ms() - peek(p + WC_CLOSE_AT) > 2000;
+            while r > 0 && late == 0 { r = ws_io(p, &room[0], 4096, 0); }
+            if r < 0 || late || peek(p + WC_BROKEN) {
+                ws_hang_up(p);
+                ws_forget(p);
+                return 0;
+            }
+            ws_give(p);
+            return 1;
+        }
+        poke(p + WC_MORE, 0);
+        while many < 64 {
+            ws_hold(w);
+            var k: i64 = ws_step(p);
+            var x: i64 = peek(p + WC_DATA);
+            poke(p + WC_DATA, 0);
+            ws_give(p);
+            if k == 0 { return 1; }
+            if k == WS_CLOSED {
+                if x != 0 { text_free(x); }
+                x = text(peek(p + WC_REASON));
+                wh_tell(p, WS_CLOSED, x);
+                text_free(x);
+                ws_hold(w);
+                poke(p + WC_CLOSE_AT, time_ms());
+                if peek(p + WC_CODE) == 1006 || peek(p + WC_BROKEN) {
+                    ws_hang_up(p);
+                    ws_forget(p);
+                    return 0;
+                }
+                ws_finish(p);
+                ws_give(p);
+                return 1;
+            }
+            wh_tell(p, k, x);
+            text_free(x);
+            many = many + 1;
+        }
+        poke(p + WC_MORE, 1);                // the others' turn first
+    }
+    return 1;
+}
+
+fn wh_run(k: i64) -> i64 {
+    var mine: i64 = list_new();
+    var cap: i64 = 0;
+    var f: i64 = 0;
+    var ticked: i64 = time_ms();
+    var i: i64 = 0;
+    var p: i64 = 0;
+    var width: i64 = 8;
+    if target_os() == 1 { width = 16; }
+    while 1 {
+        // the new ones
+        lock_take(WS_LOCK);
+        var fresh: i64 = wh_new[k];
+        wh_new[k] = 0;
+        var stop: i64 = wh_stop;
+        lock_give(WS_LOCK);
+        if fresh != 0 {
+            i = 0;
+            while i < list_len(fresh) {
+                p = list_get(fresh, i);
+                list_add(mine, p);
+                wh_tell(p, WS_OPEN, "");
+                i = i + 1;
+            }
+            list_free(fresh);
+        }
+        var n: i64 = list_len(mine);
+        if stop { break; }
+        if n + 1 > cap {
+            cap = (n + 1) * 2;
+            if f != 0 { df_drop(f); }
+            f = df_mem(cap * width);
+        }
+        var wait: i64 = 1000;
+        i = 0;
+        raw {
+            ws_poll_set(f, n, wh_sock[k], 0);
+            while i < n {
+                p = list_get(mine, i);
+                ws_poll_set(f, i, peek(p + WC_SOCK), peek(p + WC_PEND) > 0);
+                if peek(p + WC_MORE) || peek(p + WC_BROKEN) { wait = 0; }
+                i = i + 1;
+            }
+            ws_poll_all(f, n + 1, wait);
+            if ws_poll_got(f, n) { wh_drain(k); }
+        }
+        // once a second each one is looked at: pings, and goodbyes that
+        // nobody answers
+        var now: i64 = time_ms();
+        var all: i64 = now - ticked >= 1000 || (ws_ping_ms > 0 && now - ticked >= ws_ping_ms);
+        if all { ticked = now; }
+        var kept: i64 = 0;
+        i = 0;
+        while i < n {
+            var stays: i64 = 1;
+            p = list_get(mine, i);
+            raw {
+                if all || ws_poll_got(f, i) || peek(p + WC_MORE) || peek(p + WC_BROKEN) { stays = wh_serve(p); }
+            }
+            if stays {
+                if kept < i { list_set(mine, kept, p); }
+                kept = kept + 1;
+            }
+            i = i + 1;
+        }
+        while list_len(mine) > kept { list_pop(mine); }
+    }
+    // the server stops: goodbye to all, and a second for them to hear it
+    i = 0;
+    n = list_len(mine);
+    while i < n {
+        p = list_get(mine, i);
+        raw {
+            ws_hold(peek(p + WC_ID));
+            ws_say_goodbye(p, 1001, "");
+            ws_give(p);
+        }
+        i = i + 1;
+    }
+    var until: i64 = time_ms() + 1000;
+    while n > 0 {
+        i = 0;
+        kept = 0;
+        while i < n {
+            p = list_get(mine, i);
+            if wh_serve(p) {
+                raw {
+                    if time_ms() > until {
+                        ws_hold(peek(p + WC_ID));
+                        var told: i64 = peek(p + WC_STATE) == 3;
+                        poke(p + WC_STATE, 3);
+                        if told == 0 { poke(p + WC_CODE, 1006); }
+                        ws_give(p);
+                        if told == 0 { wh_tell(p, WS_CLOSED, ""); }
+                        ws_hold(peek(p + WC_ID));
+                        ws_hang_up(p);
+                        ws_forget(p);
+                        p = 0;
+                    }
+                }
+                if p != 0 {
+                    list_set(mine, kept, p);
+                    kept = kept + 1;
+                }
+            }
+            i = i + 1;
+        }
+        n = kept;
+        if n > 0 { time_sleep(5); }
+    }
+    list_free(mine);
+    if f != 0 { df_drop(f); }
+    return 0;
+}
+
+// the threads, at the first WebSocket; 0 when there can be none
+fn wh_start() -> i64 {
+    var i: i64 = 0;
+    var ok: i64 = 1;
+    lock_take(WS_LOCK);
+    if wh_on == 0 {
+        wh_stop = 0;
+        while i < wh_n && ok {
+            ok = wh_open(i);
+            wh_new[i] = 0;
+            wh_woken[i] = 0;
+            if ok {
+                wh_thread[i] = thread_start(&wh_run, i);
+                if failed() { ok = 0; }
+            }
+            i = i + 1;
+        }
+        if ok { wh_on = 1; }
+    }
+    lock_give(WS_LOCK);
+    return ok;
+}
+
+fn wh_over(x: i64) -> i64 {
+    var i: i64 = 0;
+    if wh_on == 0 { return 0; }
+    lock_take(WS_LOCK);
+    wh_stop = 1;
+    lock_give(WS_LOCK);
+    while i < wh_n {
+        wh_wake(i);
+        i = i + 1;
+    }
+    i = 0;
+    while i < wh_n {
+        thread_wait(wh_thread[i]);
+        net_close(wh_sock[i]);
+        i = i + 1;
+    }
+    wh_on = 0;
+    return x;
+}
+
+// the connection of block p is a thread's from here; buf came with it
+fn wh_taken(p: i64, buf: i64) -> i64 {
+    var k: i64 = 0;
+    raw {
+        ws_hold(peek(p + WC_ID));
+        text_add(peek(p + WC_IN), buf);
+        poke(p + WC_MORE, 1);
+        poke(p + WC_LAST, time_ms());
+        k = peek(p + WC_HUB);
+        ws_give(p);
+    }
+    lock_take(WS_LOCK);
+    if wh_new[k] == 0 { wh_new[k] = list_new(); }
+    list_add(wh_new[k], p);
+    lock_give(WS_LOCK);
+    wh_wake(k);
+    return 1;
+}
+
+// ----------------------------------------------------------- accepting ---
+
+// every value of a header, joined with ", ": it may be there several times
+fn wh_header(q: i64, name: i64) -> text {
+    var l: i64 = text_lines(server_headers(q));
+    var all: text = text_new();
+    var i: i64 = 0;
+    while i < list_len(l) {
+        var c: i64 = text_find(list_get(l, i), ":");
+        if c > 0 {
+            if text_same(text_lower(text_part(list_get(l, i), 0, c)), name) {
+                if text_len(all) > 0 { text_add(all, ", "); }
+                text_add(all, text_trim(text_part(list_get(l, i), c + 1, text_len(list_get(l, i)) - c - 1)));
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return all;
+}
+
+fn ws_offers(q: i64, name: i64) -> i64 {
+    // a subprotocol's name is told apart by its case
+    var l: i64 = text_split(wh_header(q, "sec-websocket-protocol"), ",");
+    var i: i64 = 0;
+    var found: i64 = 0;
+    while i < list_len(l) {
+        if text_same(text_trim(list_get(l, i)), name) { found = 1; }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    return found;
+}
+
+// 1 when a page of that origin may connect: this server's, or one allowed
+fn wh_origin_ok(q: i64) -> i64 {
+    var origin: text = text_lower(server_header(q, "origin"));
+    var host: text = text_lower(server_header(q, "host"));
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    if text_len(origin) == 0 { return 1; }   // a program, not a page
+    var at: i64 = text_find(origin, "://");
+    if at > 0 && text_len(host) > 0 {
+        if text_same(text_part(origin, at + 3, text_len(origin) - at - 3), host) { return 1; }
+    }
+    lock_take(WS_LOCK);
+    if wh_origins != 0 {
+        while i < list_len(wh_origins) {
+            if text_same(list_get(wh_origins, i), "*") || text_same(list_get(wh_origins, i), origin) { ok = 1; }
+            i = i + 1;
+        }
+    }
+    lock_give(WS_LOCK);
+    return ok;
+}
+
+fn ws_accept(q: i64, handler: fn(i64, i64, i64) -> i64) -> i64 {
+    return ws_accept_as(q, handler, "");
+}
+
+fn ws_accept_as(q: i64, handler: fn(i64, i64, i64) -> i64, name: i64) -> i64 {
+    var key: text = server_header(q, "sec-websocket-key");
+    if text_same(server_method(q), "GET") == 0 || ws_lists(wh_header(q, "connection"), "upgrade") == 0 || ws_lists(wh_header(q, "upgrade"), "websocket") == 0 {
+        server_set_header(q, "Upgrade", "websocket");
+        server_set_header(q, "Connection", "Upgrade");
+        server_text(q, 426, "a WebSocket is here\n");
+        return 0;
+    }
+    if text_same(server_header(q, "sec-websocket-version"), "13") == 0 {
+        server_set_header(q, "Sec-WebSocket-Version", "13");
+        server_text(q, 426, "WebSocket version 13 only\n");
+        return 0;
+    }
+    if text_len(key) != 24 || text_ends(key, "==") == 0 {
+        server_text(q, 400, "bad Sec-WebSocket-Key\n");
+        return 0;
+    }
+    if wh_origin_ok(q) == 0 {
+        server_text(q, 403, "not from that page\n");
+        return 0;
+    }
+    if text_len(name) > 0 && ws_offers(q, name) == 0 {
+        server_text(q, 400, "that subprotocol was not offered\n");
+        return 0;
+    }
+    if sv_on == 0 || wh_start() == 0 {
+        server_text(q, 503, "no WebSockets now\n");
+        return 0;
+    }
+    ws_wake = wh_wake;
+    sv_taken = wh_taken;
+    sv_over = wh_over;
+    sv_sockets = 1;
+    var p: i64 = ws_new();
+    if p == 0 {
+        server_text(q, 503, "too many WebSockets\n");
+        return 0;
+    }
+    var cn: i64 = list_get(q, SQ_CONN);
+    var t: i64 = text("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ");
+    var answer: i64 = ws_accept_key(key);
+    text_add(t, answer);
+    text_free(answer);
+    text_add(t, "\r\n");
+    if text_len(name) > 0 {
+        text_add(t, "Sec-WebSocket-Protocol: ");
+        text_add(t, name);
+        text_add(t, "\r\n");
+    }
+    // compression: the first offer that can be met. Neither side keeps what
+    // came before between messages: no memory held for it, and one packed
+    // for a room is good for everybody in it
+    var offers: i64 = text_split(wh_header(q, "sec-websocket-extensions"), ",");
+    var par: [i64; 4];
+    var i: i64 = 0;
+    while i < list_len(offers) && ws_least > 0 {
+        raw {
+            if ws_deflate_params(list_get(offers, i), &par[0]) {
+                poke(p + WC_DEFLATE, 1);
+                text_add(t, "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover");
+                if par[2] != 0 {
+                    text_add(t, "; server_max_window_bits=");
+                    text_add_int(t, par[2]);
+                    poke(p + WC_WINDOW, 1 << par[2]);
+                }
+                text_add(t, "\r\n");
+                break;
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(offers);
+    text_add(t, list_get(q, SQ_EXTRA));
+    text_add(t, "\r\n");
+    list_set(q, SQ_SENT, 1);
+    list_set(q, SQ_KEEP, 0);
+    sv_write_text(cn, t);
+    text_free(t);
+    var w: i64 = 0;
+    raw {
+        var s: i64 = peek(cn + SC_SOCK * 8);
+        w = peek(p + WC_ID);
+        poke(p + WC_SERVER, 1);
+        poke(p + WC_SOCK, s);
+        poke(p + WC_HANDLER, handler);
+        text_add(peek(p + WC_PROTO), name);
+        if peek(cn + SC_TLS * 8) != 0 {
+            poke(p + WC_KIND, WK_SERVER_TLS);
+            poke(p + WC_TLS, peek(cn + SC_TLS * 8));
+            ws_tls_server = sv_tls_try;
+        }
+        // Linux and macOS are asked not to wait at each call instead
+        if target_os() == 1 || peek(cn + SC_TLS * 8) != 0 { net_nonblocking(s, 1); }
+        lock_take(WS_LOCK);
+        poke(p + WC_HUB, wh_turn % wh_n);
+        wh_turn = wh_turn + 1;
+        lock_give(WS_LOCK);
+        poke(cn + SC_TAKEN * 8, p);
+    }
+    ws_give(p);
+    return w;
+}
+
+// ---------------------------------------------------------- to many ---
+
+fn ws_count() -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < ws_used {
+        if wh_at(i) != 0 { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+// the socket in place i, when it is a server's and open; else 0
+fn wh_at(i: i64) -> i64 {
+    var w: i64 = 0;
+    lock_take(WS_LOCK);
+    raw {
+        var p: i64 = peek(ws_table + i * 16);
+        if p > 65536 {
+            if peek(p + WC_SERVER) && peek(p + WC_STATE) == 1 { w = peek(p + WC_ID); }
+        }
+    }
+    lock_give(WS_LOCK);
+    return w;
+}
+
+// where room is in the list of a held socket, -1 when it is not there
+fn wh_room_at(p: i64, room: i64) -> i64 {
+    var l: i64 = 0;
+    var i: i64 = 0;
+    raw { l = peek(p + WC_ROOMS); }
+    if l == 0 { return -1; }
+    while i < list_len(l) {
+        if text_same(list_get(l, i), room) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn ws_join(w: i64, room: i64) -> i64 {
+    var p: i64 = ws_hold(w);
+    if p == 0 { return 0; }
+    if wh_room_at(p, room) < 0 {
+        raw {
+            if peek(p + WC_ROOMS) == 0 { poke(p + WC_ROOMS, list_new()); }
+            var copy: i64 = text(room);
+            list_add(peek(p + WC_ROOMS), copy);
+        }
+    }
+    ws_give(p);
+    return 1;
+}
+
+fn ws_leave(w: i64, room: i64) -> i64 {
+    var p: i64 = ws_hold(w);
+    if p == 0 { return 0; }
+    var i: i64 = wh_room_at(p, room);
+    if i >= 0 {
+        raw {
+            text_free(list_get(peek(p + WC_ROOMS), i));
+            list_remove(peek(p + WC_ROOMS), i);
+        }
+    }
+    ws_give(p);
+    return i >= 0;
+}
+
+fn ws_room_count(room: i64) -> i64 {
+    return wh_send(room, 0, 0, "");
+}
+
+// x to everybody in room ("" everybody) but one; op 0 only counts
+fn wh_send(room: i64, but: i64, op: i64, x: i64) -> i64 {
+    var i: i64 = 0;
+    var sent: i64 = 0;
+    var plain: i64 = 0;                      // made when first needed, and
+    var tight: i64 = 0;                      // then the same for all
+    var any: i64 = text_len(room) == 0;
+    if op == WS_TEXT && ws_utf8_text(x) == 0 {
+        fail "a text message has to be UTF-8" hint "the functions that end in _bytes send any bytes";
+    }
+    var copy: i64 = text(x);
+    while i < ws_used {
+        var w: i64 = wh_at(i);
+        if w != 0 && w != but {
+            var p: i64 = ws_hold(w);
+            if p != 0 {
+                var there: i64 = any;
+                var squeeze: i64 = 0;
+                var window: i64 = 0;
+                if any == 0 { there = wh_room_at(p, room) >= 0; }
+                raw {
+                    squeeze = peek(p + WC_DEFLATE);
+                    window = peek(p + WC_WINDOW);
+                }
+                ws_give(p);
+                if there && op == 0 { sent = sent + 1; }
+                if there && op != 0 {
+                    if squeeze && window < 32768 {
+                        sent = sent + ws_put_own(w, op, copy);
+                    } else if squeeze {
+                        if tight == 0 { tight = ws_message(op, copy, 0, 1, 32768); }
+                        sent = sent + ws_queue(w, tight);
+                    } else {
+                        if plain == 0 { plain = ws_frame(128 | op, copy, 0); }
+                        sent = sent + ws_queue(w, plain);
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    text_free(copy);
+    if plain != 0 { text_free(plain); }
+    if tight != 0 { text_free(tight); }
+    return sent;
+}
+
+fn ws_send_room(room: i64, x: i64) -> i64 { return wh_send(room, 0, WS_TEXT, x); }
+fn ws_send_room_bytes(room: i64, x: i64) -> i64 { return wh_send(room, 0, WS_BINARY, x); }
+fn ws_send_room_but(room: i64, w: i64, x: i64) -> i64 { return wh_send(room, w, WS_TEXT, x); }
+fn ws_send_all(x: i64) -> i64 { return wh_send("", 0, WS_TEXT, x); }
+fn ws_send_all_bytes(x: i64) -> i64 { return wh_send("", 0, WS_BINARY, x); }

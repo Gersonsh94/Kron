@@ -789,6 +789,9 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_http.kr` | HTTP and HTTPS requests: `http_get` `http_post` `http_request` `http_download` `http_status` `http_ok` `http_body` `http_header` `http_headers` `http_url` `http_free` `http_encode` `http_set_timeout` `http_set_max_body`; below |
 | `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_redirect` `server_file` `server_stop`; below |
 | `std_tls.kr` | `server_tls(cert, key)`: https for that server, on Linux |
+| `std_websocket.kr` | WebSocket, as a client: `ws_open` `ws_open_with` `ws_wait` `ws_data` `ws_send` `ws_send_bytes` `ws_close` `ws_code`; below |
+| `std_server_ws.kr` | WebSockets on a server: `ws_accept` `ws_join` `ws_leave` `ws_send_room` `ws_send_room_but` `ws_send_all` `ws_count` `ws_allow_origin`; below |
+| `std_deflate.kr` | `deflate(x)` `inflate(x, max)`: raw DEFLATE |
 | `std_dns.kr` | `net_connect_to("example.com", 80)` `net_lookup(host)`: TCP by name |
 | `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
@@ -870,6 +873,74 @@ https; elsewhere, or to have certificates renewed by themselves, put Caddy or
 nginx in front of `server_run_local`. A server without std_tls is one file on
 Linux, with no library needed.
 
+### WebSockets
+
+A connection that stays open, on which both sides send messages when they
+want: a chat, a game, a page that shows what changes. On the server, a request
+becomes one with `ws_accept`:
+
+```
+kron_program
+kron_domain my_chat;
+kron_imports
+acquire_domain "std_server_ws.kr";
+kron_definitions
+
+fn chat(w: i64, kind: i64, x: text) -> i64 {
+    if kind == WS_OPEN { ws_join(w, "hall"); }
+    if kind == WS_TEXT { ws_send_room("hall", x); }
+    return 0;                              // WS_CLOSED comes last
+}
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/chat") { return ws_accept(q, chat); }
+    return server_file(q, "public");
+}
+
+fn main() -> i64 {
+    server_run(8080, app);
+    return 0;
+}
+```
+
+And a program that connects to it:
+
+```
+kron_program
+kron_domain my_client;
+kron_imports
+acquire_domain "std_websocket.kr";
+kron_definitions
+
+fn main() -> i64 {
+    var w: i64 = ws_open("ws://localhost:8080/chat");
+    if failed() { print_fail(); return 1; }
+    ws_send(w, "hello");
+    while ws_wait(w, -1) != WS_CLOSED {    // 0 only looks, for a game's frame
+        say(ws_data(w));
+    }
+    print(ws_code(w));
+    ws_close(w);
+    return 0;
+}
+```
+
+`x` in the handler is freed when it returns; keep a copy with `text(x)`. The
+messages of one socket come in order; those of different sockets at the same
+time in several threads. Any thread may `ws_send` to any socket: 0 says that
+it is closed already, which is no failure. `ws_set_tag(w, n)` keeps a number
+with a socket (who it is). Who may connect is decided before `ws_accept`, by a
+cookie or a field of the address; pages of other addresses are refused unless
+`ws_allow_origin` names them.
+
+Pings, pieces and compression (permessage-deflate) are the library's. A peer
+that went away without a word is noticed within a minute (`ws_set_ping`).
+`wss://` works from Windows, Linux and macOS, with the certificate checked;
+on a server it is `server_tls`'s, on Linux, or the proxy's. On a web page
+`std_websocket` is the browser's own, and the page has to be served as
+`kron_serve` does. These are WebSockets over HTTP/1.1, which every browser and
+server speaks; not those inside an HTTP/2 or HTTP/3 connection.
+
 ---
 
 ## 15. The web
@@ -910,8 +981,8 @@ What a program has on the web:
   when it closes; each thread has its own open files.
 - **Time**: the clock, `time_sleep` and `window_sleep`.
 
-Not there: running other programs (`os_run`), sockets (`std_net`; requests with
-`std_http` do work, through the browser) and command-line arguments (`arg_count()` is 1). A program runs about one and a
+Not there: running other programs (`os_run`), sockets (`std_net`; `std_http` and
+`std_websocket` do work, through the browser) and command-line arguments (`arg_count()` is 1). A program runs about one and a
 half to three times slower than as native code. 3D (`std_gpu`) draws with
 WebGPU (Chrome, Edge; Firefox and Safari as they enable it), sound plays
 after the first click or key (browsers ask for that), gamepads and the
