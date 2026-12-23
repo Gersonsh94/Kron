@@ -1,0 +1,229 @@
+kron_program
+kron_domain std_gzip;
+kron_imports
+acquire_domain "std_deflate.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- gzip (RFC 1952), the format of .gz files and of
+// compressed web pages, over std_deflate.
+//
+//   gzip(x)                        x compressed, a new text: written to a
+//                                  file, any gunzip opens it
+//   gunzip(x, max)                 x as it was, a new text; fails when x is
+//                                  no gzip data, when it is not whole or was
+//                                  changed (its check is looked at), or when
+//                                  it would be longer than max bytes: a few
+//                                  compressed bytes can ask for gigabytes
+//   gzip_is(x)                     1 when x starts as gzip data does
+//   crc32(x)                       the check gzip, zip and PNG use
+//
+// std_server and std_http compress and uncompress by themselves: this is for
+// files and for anything else. Any thread may use it.
+//
+// In parts, for one long stream: gz_head(), then gz_part(x) for each piece,
+// with gz_crc(crc, x) and the length kept by the caller, and gz_tail(crc, n)
+// to end. What was given so far can always be read whole.
+// =========================================================================
+
+shared var gz_table: [i64; 256];
+shared var gz_ready: i64;
+
+// the check of what gave crc (0: nothing) and then x
+fn gz_crc(crc: i64, x: i64) -> i64 {
+    var i: i64 = 0;
+    if gz_ready == 0 {
+        // two threads at once write the same numbers
+        while i < 256 {
+            var c: i64 = i;
+            var k: i64 = 0;
+            while k < 8 {
+                if c & 1 { c = (c >> 1) ^ 0xEDB88320; } else { c = c >> 1; }
+                k = k + 1;
+            }
+            gz_table[i] = c;
+            i = i + 1;
+        }
+        gz_ready = 1;
+    }
+    var n: i64 = text_len(x);
+    crc = crc ^ 0xFFFFFFFF;
+    i = 0;
+    raw {
+        var p: i64 = text_view(x);
+        var t: i64 = &gz_table[0];
+        while i < n {
+            crc = peek(t + ((crc ^ peek8(p + i)) & 255) * 8) ^ (crc >> 8);
+            i = i + 1;
+        }
+    }
+    return crc ^ 0xFFFFFFFF;
+}
+
+fn crc32(x: i64) -> i64 {
+    var copy: i64 = text(x);                 // read by address
+    var c: i64 = gz_crc(0, copy);
+    text_free(copy);
+    return c;
+}
+
+fn gz_four(t: i64, v: i64) -> i64 {
+    var i: i64 = 0;
+    while i < 32 {
+        gz_byte(t, (v >> i) & 255);
+        i = i + 8;
+    }
+    return 4;
+}
+
+fn gz_byte(t: i64, v: i64) -> i64 {
+    var b: [i64; 1];
+    b[0] = v & 255;
+    lock_take(16);
+    raw { tx_add_bytes(t, &b[0], 1); }
+    hp_take_err();
+    lock_give(16);
+    return 1;
+}
+
+// the ten bytes before the data: no name, no date, whichever system
+fn gz_head() -> i64 {
+    var t: i64 = text_new();
+    gz_four(t, 0x00088B1F);
+    gz_four(t, 0);
+    gz_byte(t, 0);
+    gz_byte(t, 255);
+    return t;
+}
+
+// x as a piece that ends on a byte, a number the caller frees; 0 no memory
+fn gz_part(x: i64) -> i64 {
+    var r: i64 = df_pack(x, 32768, 1);
+    if r != 0 { gz_four(r, 0xFFFF0000); }
+    return r;
+}
+
+// no more pieces; the check and the length of all of it
+fn gz_tail(crc: i64, n: i64) -> i64 {
+    var t: i64 = text_new();
+    gz_byte(t, 3);
+    gz_byte(t, 0);
+    gz_four(t, crc);
+    gz_four(t, n);
+    return t;
+}
+
+// x compressed, a number the caller frees; 0 when there is no memory
+fn gz_pack(x: i64) -> i64 {
+    var r: i64 = df_pack(x, 32768, 0);
+    if r == 0 { return 0; }
+    var t: i64 = gz_head();
+    text_add(t, r);
+    text_free(r);
+    gz_four(t, gz_crc(0, x));
+    gz_four(t, text_len(x));
+    return t;
+}
+
+fn gz_at(x: i64, i: i64, n: i64) -> i64 {
+    var v: i64 = 0;
+    while n > 0 {
+        n = n - 1;
+        v = (v << 8) | text_at(x, i + n);
+    }
+    return v;
+}
+
+// x as it was, a number the caller frees, or one of std_deflate's DF_
+fn gz_unpack(x: i64, max: i64) -> i64 {
+    var all: i64 = 0;
+    var at: i64 = 0;
+    var n: i64 = text_len(x);
+    var used: [i64; 1];
+    // several, one after another, are one
+    while at < n || all == 0 {
+        var r: i64 = DF_BROKEN;
+        if at + 18 <= n {
+            if gz_at(x, at, 3) == 0x088B1F {
+                var flags: i64 = text_at(x, at + 3);
+                at = at + 10;
+                if flags & 4 { at = at + 2 + gz_at(x, at, 2); }
+                if flags & 8 { at = gz_past(x, at); }
+                if flags & 16 { at = gz_past(x, at); }
+                if flags & 2 { at = at + 2; }
+                if (flags & 224) == 0 && at + 8 < n {
+                    var left: i64 = max;
+                    if all != 0 { left = max - text_len(all); }
+                    raw { r = df_unpack_at(x, at, 0, left, 0, &used[0]); }
+                    at = used[0];
+                }
+            }
+        }
+        if r >= 0 {
+            var good: i64 = 0;
+            if at + 8 <= n { good = gz_at(x, at, 4) == gz_crc(0, r) && gz_at(x, at + 4, 4) == (text_len(r) & 0xFFFFFFFF); }
+            at = at + 8;
+            if good == 0 {
+                text_free(r);
+                r = DF_BROKEN;
+            }
+        }
+        if r < 0 {
+            if all != 0 { text_free(all); }
+            return r;
+        }
+        if all == 0 {
+            all = r;
+        } else {
+            text_add(all, r);
+            text_free(r);
+        }
+        // zeros that fill up a tape or a block
+        while at < n {
+            if text_at(x, at) != 0 { break; }
+            at = at + 1;
+        }
+    }
+    return all;
+}
+
+// after the name or remark that starts at i, which a zero ends
+fn gz_past(x: i64, i: i64) -> i64 {
+    var n: i64 = text_len(x);
+    while i < n {
+        if text_at(x, i) == 0 { return i + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn gzip_is(x: i64) -> i64 {
+    if text_len(x) < 18 { return 0; }
+    return gz_at(x, 0, 3) == 0x088B1F;
+}
+
+fn gzip(x: i64) -> text {
+    var copy: i64 = text(x);
+    var r: i64 = gz_pack(copy);
+    text_free(copy);
+    if r == 0 {
+        fail "there is no memory to compress it" hint "the system refused more memory";
+    }
+    return r;
+}
+
+fn gunzip(x: i64, max: i64) -> text {
+    var copy: i64 = text(x);
+    var r: i64 = gz_unpack(copy, max);
+    text_free(copy);
+    if r == DF_LONG {
+        fail "the data is longer than allowed" hint "gunzip(x, max) with a larger max, if x comes from somebody trusted";
+    }
+    if r == DF_MEMORY {
+        fail "there is no memory for the data" hint "the system refused more memory";
+    }
+    if r == DF_BROKEN {
+        fail "this is not gzip data, or it was changed on its way" hint "the whole of a .gz file, read as it is";
+    }
+    return r;
+}

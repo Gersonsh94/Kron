@@ -5,6 +5,7 @@ acquire_domain "std_file.kr";
 acquire_domain "std_http_text.kr";
 acquire_domain "std_http_own.kr";
 acquire_domain "std_time.kr";
+acquire_domain "std_gzip.kr";
 kron_definitions
 
 // =========================================================================
@@ -64,6 +65,10 @@ kron_definitions
 //
 // Redirects are followed, ten at most; one from https to http is refused,
 // and one to another host does not take Authorization or Cookie along.
+//
+// Answers are asked for compressed and given as they were: the body has what
+// the server meant, though http_headers may still say Content-Encoding. A
+// request with an Accept-Encoding of its own gets the bytes as they come.
 //
 // Each call waits for its answer: in a program with a window, call it from
 // a thread. Any thread may ask.
@@ -430,6 +435,11 @@ fn ht_curl_err(code: i64) -> i64 {
     return HE_BROKEN;
 }
 
+// 1 when the program itself says what encodings it takes
+fn ht_own_encoding(headers: i64) -> i64 {
+    return text_len(http_find_header(headers, "accept-encoding")) > 0;
+}
+
 fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
     var h: i64 = 0;
     // the first call starts libcurl, which older ones do not do for two
@@ -465,6 +475,7 @@ fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
         curl_easy_setopt(h, 19, 1);                              // LOW_SPEED_LIMIT
         curl_easy_setopt(h, 20, secs);                           // LOW_SPEED_TIME
         curl_easy_setopt(h, 10018, "Kron");                      // USERAGENT
+        if ht_own_encoding(headers) == 0 { curl_easy_setopt(h, 10102, ""); }       // ACCEPT_ENCODING: all it has
         curl_easy_setopt(h, 10023, lines);                       // HTTPHEADER
         curl_easy_setopt(h, 20011, c_fn(kron_http_body));        // WRITEFUNCTION
         curl_easy_setopt(h, 10001, st);
@@ -491,6 +502,36 @@ fn ht_curl(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
 }
 
 // ------------------------------------------------------------ our own ---
+
+// Where nobody else undoes it (Windows, phones): asked for compressed when all
+// of it is here at the end, and undone by ht_undo. headers gets a line more.
+fn ht_ask_zip(headers: i64, st: i64) -> i64 {
+    var whole: i64 = 0;
+    raw { whole = peek(st + HS_ON * 8) == 0 && peek(st + HS_FILE * 8) == 0; }
+    if whole == 0 || ht_own_encoding(headers) { return 0; }
+    text_add(headers, "Accept-Encoding: gzip\n");
+    return 1;
+}
+
+// the body of an answer that came compressed, as it was: 0, or why it cannot
+// be
+fn ht_undo(st: i64) -> i64 {
+    var head: i64 = 0;
+    var page: i64 = 0;
+    raw {
+        head = peek(st + HS_HEAD * 8);
+        page = peek(st + HS_BODY * 8);
+    }
+    var how: text = text_lower(http_find_header(head, "content-encoding"));
+    if (text_same(how, "gzip") == 0 && text_same(how, "x-gzip") == 0) || text_len(page) == 0 { return 0; }
+    var x: i64 = gz_unpack(page, ht_max_body);
+    if x == DF_LONG { return HE_BIG; }
+    if x < 0 { return HE_BROKEN; }
+    text_clear(page);
+    text_add(page, x);
+    text_free(x);
+    return 0;
+}
 
 fn ht_own(method: i64, url: i64, headers: i64, body: i64, st: i64) -> i64 {
     var at: i64 = ht_host_at(url);
@@ -864,7 +905,8 @@ fn ht_win_send(q: i64, method: i64, headers: i64, body: i64, st: i64) -> i64 {
             n = got[0] & 0xFFFFFFFF;
             if n > 16384 { n = 16384; }
             got[0] = 0;
-            if ok != 0 && n > 0 { ok = WinHttpReadData(q, &buf[0], n, &got[0]); }
+            if ok == 0 { n = 16384; }        // wine, for a body of nothing
+            if n > 0 { ok = WinHttpReadData(q, &buf[0], n, &got[0]); }
         }
         if ok == 0 { return ht_win_err(); }
         n = got[0] & 0xFFFFFFFF;
@@ -949,6 +991,7 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, on: i64, tag: 
     var head: i64 = text_new();
     var page: i64 = text_new();
     var more: i64 = 1;
+    var more_zip: i64 = 0;
     while more && why == 0 {
         more = 0;
         raw { send = ht_tidy(headers, other, &good[0]); }
@@ -968,7 +1011,9 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, on: i64, tag: 
             st[HS_TAG] = tag;
             raw {
                 if target_os() == 1 {
+                    more_zip = ht_ask_zip(send, &st[0]);
                     why = ht_win(verb, now, send, sent, &st[0]);
+                    if why == 0 && more_zip { why = ht_undo(&st[0]); }
                 } else if ht_is_web() {
                     why = -1;
                     if on != 0 { why = ht_web_parts(verb, now, send, sent, &st[0]); }
@@ -979,7 +1024,9 @@ fn ht_run(method: i64, url: i64, headers: i64, body: i64, f: i64, on: i64, tag: 
                     if java_vm == 0 { why = ht_curl(verb, now, send, sent, &st[0]); }
                     // a phone; or a Linux without libcurl, for http alone
                     if why == HE_LIB && (pn_can() || ht_host_at(now) == 7) {
+                        more_zip = ht_ask_zip(send, &st[0]);
                         why = ht_own(verb, now, send, sent, &st[0]);
+                        if why == 0 && more_zip { why = ht_undo(&st[0]); }
                     }
                 }
             }

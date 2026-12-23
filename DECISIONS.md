@@ -2633,3 +2633,24 @@ length, clients that leave in the middle; nothing left on disk or in memory.
 Tests: `test_events`. By hand: twelve EventSources on one connection of
 Chromium, the server stopped and started, 9000 readers, readers that do not
 read, h2spec again (147 of 147 over TLS), std_http on node and in Chromium.
+
+# Compressed answers (23-12-2026)
+
+- **gzip only**, which everybody takes; brotli needs a 120 KB dictionary.
+- **On from the start, from 1 KB**, for kinds that get shorter. server_plain is
+  for pages where a secret and a visitor's words are compressed together
+  (BREACH); the manual says so.
+- **Files are kept compressed**, 64 MB of them at most, the ones not used go
+  first; by path, length and date. The compressed one has an ETag of its own.
+  A request for a part of a file gets the file as it is. Over 32 MB: as it is.
+- **An answer in parts is one gzip stream**: each part ends on a byte (an empty
+  block), so the browser shows it at once. It costs some 10 bytes a part.
+- **The client undoes it itself on Windows and phones.** WinHTTP has an option
+  for it, but whether it changes Content-Length, by which we know that a body
+  is whole, is not written down, and wine has it only as an empty function. libcurl
+  does it on Linux and macOS, the browser on the web. http_stream and
+  http_download on Windows and phones ask for it as it is.
+
+Tests: `test_gzip`. By hand: files both ways with the system's gzip, 400 broken
+ones, curl over HTTP/1.1 and HTTP/2, Chromium, std_http on wine, node and
+without libcurl.

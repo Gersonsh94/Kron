@@ -682,7 +682,13 @@ const DF_MEMORY: i64 = -3;
 // x as it was: a new text, or one of the numbers above. win is a text with
 // the bytes before it, 0 for none; it is left with those before the next.
 fn df_unpack(x: i64, win: i64, max: i64, sync: i64) -> i64 {
-    var n: i64 = text_len(x);
+    return df_unpack_at(x, 0, win, max, sync, 0);
+}
+
+// the same from byte at of x on; at used, where not 0, goes the byte of x
+// after its end
+fn df_unpack_at(x: i64, at: i64, win: i64, max: i64, sync: i64, used: i64) -> i64 {
+    var n: i64 = text_len(x) - at;
     var wn: i64 = 0;
     if win != 0 { wn = text_len(win); }
     var cap: i64 = wn + n * 4 + 1024;
@@ -706,7 +712,7 @@ fn df_unpack(x: i64, win: i64, max: i64, sync: i64) -> i64 {
     var ln: [i64; 320];
     raw {
         if r == 0 {
-            hp_copy(in_at, text_view(x), n);
+            hp_copy(in_at, text_view(x) + at, n);
             if wn > 0 { hp_copy(out, text_view(win), wn); }
             if sync {
                 poke8(in_at + n + 2, 255);
@@ -883,6 +889,7 @@ fn df_unpack(x: i64, win: i64, max: i64, sync: i64) -> i64 {
             }
         }
         if r == 0 && pos - (bits >> 3) > end { r = DF_BROKEN; }
+        if used != 0 { poke(used, at + pos - (bits >> 3)); }
         if r == 0 {
             r = text_from_bytes(out + wn, o - wn);
             if win != 0 {

@@ -797,6 +797,7 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_ip.kr` | IPv4 and IPv6 addresses as texts: `net_connect_ip("2001:db8::1", 80)` `net_listen_ip` `net_peer(sock)` `net_udp_open_ip` `net_udp_send_ip` `net_from_text` `ip_kind` `ip_clean` |
 | `std_server_events.kr` | events to pages that are open: `server_events` `event_send` `event_send_id` `event_join` `event_leave` `event_send_room` `event_send_all` `event_close` `event_open` `event_count`; below |
 | `std_http_events.kr` | events from a server: `http_events` `http_events_follow`; below |
+| `std_gzip.kr` | `gzip` `gunzip` `gzip_is` `crc32`: .gz files and data |
 | `std_multipart.kr` | files sent by a page's form: `upload_name` `upload_type` `upload_size` `upload_data` `upload_save` `upload_save_in`; std_server brings it; below |
 | `std_http_text.kr` | `http_encode` `http_decode`; std_http and std_server bring it |
 | `std_random.kr` | `rnd_seed` `rnd_int` `rnd_uniform` `rnd_normal` ... |
@@ -881,6 +882,22 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+### Compressed answers
+
+Text, JSON, scripts and wasm of 1 KB or more go compressed (gzip) to browsers
+and programs that take it, over HTTP/1.1 and HTTP/2; the app changes nothing. A
+file is compressed once and kept in memory while it does not change. An answer
+in parts is compressed too, and each part still arrives when it is written.
+Events and images are not. `server_compress(0)` turns it off, another number is
+the least length.
+
+`server_plain(q)`, before the answer, leaves one as it is. Use it for a page
+that has a secret in it (a token of the session) next to something the visitor
+wrote: somebody who sees only how long the answers are could guess the secret.
+
+As a client, std_http asks for compressed answers and gives them as they were.
+`gzip(x)` and `gunzip(x, max)` (std_gzip) are for files and anything else.
 
 ### Answers in parts, and events
 

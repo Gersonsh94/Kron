@@ -7,6 +7,7 @@ acquire_domain "std_file.kr";
 acquire_domain "std_http_text.kr";
 acquire_domain "std_multipart.kr";
 acquire_domain "std_time.kr";
+acquire_domain "std_gzip.kr";
 kron_definitions
 
 // =========================================================================
@@ -41,6 +42,12 @@ kron_definitions
 //                                  this long, written to the folder as they
 //                                  come and not kept in memory. Not a folder
 //                                  that server_file serves
+//   server_compress(least)         answers of this many bytes or more go
+//                                  compressed (gzip) to those that take it:
+//                                  1024 at the start, 0 none. Text, JSON,
+//                                  scripts, wasm; not what is compressed
+//                                  already, like images. A file is
+//                                  compressed once and kept in memory
 //   HTTPS: server_tls(cert, key), in std_tls.kr, and HTTP/2 with it
 //   WebSockets: ws_accept(q, handler), in std_server_ws.kr
 //   Events sent to a page while it is open: std_server_events.kr
@@ -70,6 +77,10 @@ kron_definitions
 //                                  a file (a song's position) and "not
 //                                  changed since" are answered
 //   server_set_header(q, name, value)      before the answer: Set-Cookie...
+//   server_plain(q)                before the answer: this one is not to be
+//                                  compressed. For a page with a secret in
+//                                  it beside something the visitor wrote:
+//                                  its length would tell about the secret
 // Or in parts, for one that takes long to make or is long
 //   server_begin(q, status, content_type)
 //   server_write(q, x)             the next part, sent at once; 0 when
@@ -112,6 +123,11 @@ const SQ_FEED: i64 = 11;                 // an answer in parts: its feed's
                                          // number, or how it goes: SW_
 const SQ_IP: i64 = 12;                   // a text, once the connection is
                                          // somebody else's; 0 before
+const SQ_PLAIN: i64 = 13;                // server_plain
+const SQ_PACK: i64 = 14;                 // in parts and compressed: 1, 2 once
+                                         // begun; the check and the length
+const SQ_CRC: i64 = 15;
+const SQ_LONG: i64 = 16;
 const SW_CHUNKS: i64 = -1;
 const SW_PLAIN: i64 = -2;                // up to the connection's end
 const SW_NOBODY: i64 = -3;
@@ -168,6 +184,7 @@ shared var sv_on: i64;
 shared var sv_n: i64 = 32;
 shared var sv_body_max: i64 = 10485760;
 shared var sv_upload_max: i64;
+shared var sv_pack_least: i64 = 1024;
 shared var sv_upload_dir: i64;           // a text, 0 for none
 
 // what std_tls puts here; sv_secure 1 when it did
@@ -230,6 +247,14 @@ fn server_max_body(bytes: i64) -> i64 {
     }
     sv_body_max = bytes;
     return bytes;
+}
+
+fn server_compress(least: i64) -> i64 {
+    if least < 0 {
+        fail "the least length to compress is 0 or more" hint "server_compress(1024) is what it starts with; 0 never compresses";
+    }
+    sv_pack_least = least;
+    return least;
 }
 
 fn server_max_upload(bytes: i64, folder: i64) -> i64 {
@@ -1161,6 +1186,12 @@ fn server_begin(q: i64, status: i64, content_type: i64) -> i64 {
     if list_get(q, SQ_SENT) {
         fail "a request is answered once" hint "return after server_text, server_json, server_file...";
     }
+    if none == 0 {
+        if sv_will_pack(q, content_type, sv_pack_least) {
+            text_add(list_get(q, SQ_EXTRA), "Content-Encoding: gzip\r\n");
+            list_set(q, SQ_PACK, 1);
+        }
+    }
     if list_get(q, SQ_STREAM) != 0 && none == 0 {
         return sv_open_feed(q, status, content_type, 0) != 0;
     }
@@ -1199,6 +1230,38 @@ fn server_write(q: i64, x: i64) -> i64 {
         return 0;                            // the server is stopping
     }
     if n == 0 { return 1; }
+    if list_get(q, SQ_PACK) != 0 {
+        var plain: i64 = text(x);            // read by address
+        var less: i64 = text_new();
+        if list_get(q, SQ_PACK) == 1 {
+            var first: i64 = gz_head();
+            text_add(less, first);
+            text_free(first);
+            list_set(q, SQ_PACK, 2);
+        }
+        var piece: i64 = gz_part(plain);
+        if piece == 0 {
+            text_free(plain);
+            text_free(less);
+            fail "there is no memory to compress the answer" hint "server_compress(0), or shorter parts";
+        }
+        text_add(less, piece);
+        list_set(q, SQ_CRC, gz_crc(list_get(q, SQ_CRC), plain));
+        list_set(q, SQ_LONG, list_get(q, SQ_LONG) + n);
+        ok = sv_put_part(q, less);
+        text_free(piece);
+        text_free(plain);
+        text_free(less);
+        return ok;
+    }
+    return sv_put_part(q, x);
+}
+
+// a part as it goes to the reader
+fn sv_put_part(q: i64, x: i64) -> i64 {
+    var how: i64 = list_get(q, SQ_FEED);
+    var n: i64 = text_len(x);
+    var ok: i64 = 1;
     var copy: i64 = 0;
     if how == SW_CHUNKS {
         copy = text_new();
@@ -1271,6 +1334,20 @@ fn sv_feed_wait(id: i64, x: i64) -> i64 {
 // app has returned from an answer it gave in parts
 fn sv_over_parts(q: i64, broke: i64) -> i64 {
     var how: i64 = list_get(q, SQ_FEED);
+    if list_get(q, SQ_PACK) != 0 && broke == 0 {
+        var end: i64 = text_new();
+        var piece: i64 = 0;
+        if list_get(q, SQ_PACK) == 1 {
+            piece = gz_head();
+            text_add(end, piece);
+            text_free(piece);
+        }
+        piece = gz_tail(list_get(q, SQ_CRC), list_get(q, SQ_LONG));
+        text_add(end, piece);
+        text_free(piece);
+        sv_put_part(q, end);
+        text_free(end);
+    }
     if how > 0 {
         var alive: i64 = 0;
         lock_take(SV_PARK);
@@ -1537,8 +1614,7 @@ fn sv_ask(cn: i64, verb: i64, target: i64, head: i64, body: i64, keep_it: i64, s
     list_add(q, keep);
     list_add(q, stream);
     list_add(q, parts);
-    list_add(q, 0);
-    list_add(q, 0);
+    while list_len(q) <= SQ_LONG { list_add(q, 0); }
     if text_find(list_get(q, SQ_PATH), text_nul()) >= 0 {
         server_text(q, 400, "bad path\n");
     } else {
@@ -1776,7 +1852,157 @@ fn sv_head(q: i64, t: i64, status: i64, kind: i64, n: i64) -> i64 {
     return 1;
 }
 
+// ------------------------------------------------------- compression ---
+
+// what gets shorter: text of any kind, not what is compressed already
+fn sv_packs(kind: i64) -> i64 {
+    var k: text = text_lower(kind);
+    if text_starts(k, "text/event-stream") { return 0; }
+    if text_starts(k, "text/") || text_contains(k, "json") || text_contains(k, "javascript") { return 1; }
+    if text_contains(k, "xml") || text_starts(k, "application/wasm") || text_starts(k, "image/bmp") { return 1; }
+    return text_starts(k, "font/ttf") || text_starts(k, "font/otf") || text_starts(k, "model/obj");
+}
+
+// 1 when who asks q takes gzip: "gzip, br", "gzip;q=0.5", "*"; not "gzip;q=0"
+fn sv_takes_gzip(q: i64) -> i64 {
+    var x: text = text_lower(http_find_header(list_get(q, SQ_HEAD), "accept-encoding"));
+    var all: i64 = 0;
+    var i: i64 = 0;
+    if text_find(x, "gzip") < 0 && text_find(x, "*") < 0 { return 0; }
+    var l: i64 = text_split(x, ",");
+    var gz: i64 = -1;
+    while i < list_len(l) {
+        var one: text = text_trim(list_get(l, i));
+        var name: text = text_part(one, 0, text_len(one));
+        var c: i64 = text_find(one, ";");
+        var yes: i64 = 1;
+        if c >= 0 {
+            name = text_trim(text_part(one, 0, c));
+            var par: text = text_replace(text_part(one, c + 1, text_len(one) - c - 1), " ", "");
+            if text_starts(par, "q=") { yes = text_to_real_or(text_part(par, 2, text_len(par) - 2), 0.0) > 0.0; }
+        }
+        if text_same(name, "gzip") || text_same(name, "x-gzip") { gz = yes; }
+        if text_same(name, "*") { all = yes; }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    if gz == -1 { return all; }
+    return gz;
+}
+
+// 1 when an answer to q of this kind and n bytes is to be compressed, and
+// what is kept on the way has to know that it depends on who asks
+fn sv_will_pack(q: i64, kind: i64, n: i64) -> i64 {
+    if sv_pack_least == 0 || n < sv_pack_least || list_get(q, SQ_PLAIN) || list_get(q, SQ_SENT) { return 0; }
+    if sv_packs(kind) == 0 { return 0; }
+    if sv_count(list_get(q, SQ_EXTRA), "\ncontent-encoding") > 0 { return 0; }
+    text_add(list_get(q, SQ_EXTRA), "Vary: Accept-Encoding\r\n");
+    return sv_takes_gzip(q);
+}
+
+fn server_plain(q: i64) -> i64 {
+    list_set(q, SQ_PLAIN, 1);
+    return 1;
+}
+
+// Files compressed, kept: a list of path, tag, bytes, one after another, the
+// ones used last at its end.
+const SV_ZIP: i64 = 25;                  // their lock
+const SV_ZIP_FILE: i64 = 33554432;       // no file longer than this
+const SV_ZIP_ALL: i64 = 67108864;        // and no more than this of them
+shared var sv_zips: i64;
+shared var sv_zip_bytes: i64;
+
+// file f of n bytes compressed, a number the caller frees; 0 when it is
+// better as it is
+fn sv_zip_of(path: i64, tag: i64, f: i64, n: i64) -> i64 {
+    var got: i64 = 0;
+    var i: i64 = 0;
+    lock_take(SV_ZIP);
+    if sv_zips == 0 { sv_zips = list_new(); }
+    while i < list_len(sv_zips) && got == 0 {
+        if text_same(list_get(sv_zips, i), path) {
+            if text_same(list_get(sv_zips, i + 1), tag) {
+                got = list_get(sv_zips, i + 2);
+                var p: i64 = list_remove(sv_zips, i);
+                var t: i64 = list_remove(sv_zips, i);
+                list_remove(sv_zips, i);
+                list_add(sv_zips, p);
+                list_add(sv_zips, t);
+                list_add(sv_zips, got);
+                got = text(got);
+            } else {
+                sv_zip_drop(i);              // the file is another now
+            }
+        } else {
+            i = i + 3;
+        }
+    }
+    lock_give(SV_ZIP);
+    if got != 0 { return sv_zip_good(got, n); }
+    var x: i64 = file_read(f, n);
+    if failed() { return 0; }
+    if text_len(x) != n {
+        text_free(x);
+        return 0;
+    }
+    got = gz_pack(x);
+    text_free(x);
+    if got == 0 { return 0; }
+    // kept even when it is no shorter, to know it the next time
+    p = text(path);
+    t = text(tag);
+    var keep: i64 = 0;
+    if text_len(got) < n { keep = text(got); } else { keep = text_new(); }
+    lock_take(SV_ZIP);
+    list_add(sv_zips, p);
+    list_add(sv_zips, t);
+    list_add(sv_zips, keep);
+    sv_zip_bytes = sv_zip_bytes + text_len(keep) + 256;
+    while sv_zip_bytes > SV_ZIP_ALL && list_len(sv_zips) > 3 { sv_zip_drop(0); }
+    lock_give(SV_ZIP);
+    return sv_zip_good(got, n);
+}
+
+fn sv_zip_good(x: i64, n: i64) -> i64 {
+    if text_len(x) > 0 && text_len(x) < n { return x; }
+    text_free(x);
+    return 0;
+}
+
+// the one at i goes; SV_ZIP is held
+fn sv_zip_drop(i: i64) -> i64 {
+    sv_zip_bytes = sv_zip_bytes - text_len(list_get(sv_zips, i + 2)) - 256;
+    var k: i64 = 0;
+    while k < 3 {
+        text_free(list_remove(sv_zips, i));
+        k = k + 1;
+    }
+    return 1;
+}
+
 fn server_reply(q: i64, status: i64, content_type: i64, body: i64) -> i64 {
+    var less: i64 = 0;
+    if text_len(body) >= sv_pack_least && status != 204 && status != 206 && status != 304 {
+        if sv_will_pack(q, content_type, text_len(body)) {
+            var copy: i64 = text(body);      // read by address
+            less = gz_pack(copy);
+            text_free(copy);
+            if less != 0 {
+                if text_len(less) < text_len(body) {
+                    text_add(list_get(q, SQ_EXTRA), "Content-Encoding: gzip\r\n");
+                    var ok: i64 = sv_reply(q, status, content_type, less);
+                    text_free(less);
+                    return ok;
+                }
+                text_free(less);
+            }
+        }
+    }
+    return sv_reply(q, status, content_type, body);
+}
+
+fn sv_reply(q: i64, status: i64, content_type: i64, body: i64) -> i64 {
     var t: i64 = text_new();
     var ok: i64 = sv_head(q, t, status, content_type, text_len(body));
     if ok {
@@ -1822,7 +2048,7 @@ fn sv_kind(path: i64) -> text {
     if text_ends(p, ".js") || text_ends(p, ".mjs") { return text("text/javascript; charset=utf-8"); }
     if text_ends(p, ".json") { return text("application/json"); }
     if text_ends(p, ".wasm") { return text("application/wasm"); }
-    if text_ends(p, ".txt") || text_ends(p, ".md") { return text("text/plain; charset=utf-8"); }
+    if text_ends(p, ".txt") || text_ends(p, ".md") || text_ends(p, ".log") || text_ends(p, ".kr") { return text("text/plain; charset=utf-8"); }
     if text_ends(p, ".xml") { return text("application/xml"); }
     if text_ends(p, ".csv") { return text("text/csv; charset=utf-8"); }
     if text_ends(p, ".pdf") { return text("application/pdf"); }
@@ -1838,6 +2064,11 @@ fn sv_kind(path: i64) -> text {
     if text_ends(p, ".ogg") || text_ends(p, ".opus") { return text("audio/ogg"); }
     if text_ends(p, ".mp4") { return text("video/mp4"); }
     if text_ends(p, ".webm") { return text("video/webm"); }
+    if text_ends(p, ".map") { return text("application/json"); }
+    if text_ends(p, ".webmanifest") { return text("application/manifest+json"); }
+    if text_ends(p, ".ttf") { return text("font/ttf"); }
+    if text_ends(p, ".otf") { return text("font/otf"); }
+    if text_ends(p, ".woff") { return text("font/woff"); }
     if text_ends(p, ".woff2") { return text("font/woff2"); }
     return text("application/octet-stream");
 }
@@ -1926,11 +2157,36 @@ fn sv_file(q: i64, path: i64, file: i64) -> i64 {
     text_add(tag, "-");
     text_add_int(tag, file_modified_ms(file));
     text_add(tag, "\"");
+    // compressed it is another one, and has a tag of its own. Parts are of
+    // the file as it is
+    var kind: text = sv_kind(file);
+    var asked: text = server_header(q, "range");
+    var less: i64 = 0;
+    if sv_will_pack(q, kind, size) && text_len(asked) == 0 && size <= SV_ZIP_FILE {
+        var zip_tag: text = text_part(tag, 0, text_len(tag) - 1) + "-gz\"";
+        server_set_header(q, "Cache-Control", "no-cache");
+        if text_same(server_header(q, "if-none-match"), zip_tag) {
+            file_close(f);
+            server_set_header(q, "ETag", zip_tag);
+            return sv_reply(q, 304, "", "");
+        }
+        less = sv_zip_of(file, tag, f, size);
+        if failed() { less = 0; }
+        if less != 0 {
+            file_close(f);
+            server_set_header(q, "ETag", zip_tag);
+            server_set_header(q, "Content-Encoding", "gzip");
+            var done: i64 = sv_reply(q, 200, kind, less);
+            text_free(less);
+            return done;
+        }
+    } else {
+        server_set_header(q, "Cache-Control", "no-cache");   // ask again, 304
+    }
     server_set_header(q, "ETag", tag);
-    server_set_header(q, "Cache-Control", "no-cache");       // ask again, 304
     if text_same(server_header(q, "if-none-match"), tag) {
         file_close(f);
-        return server_reply(q, 304, "", "");
+        return sv_reply(q, 304, "", "");
     }
     server_set_header(q, "Accept-Ranges", "bytes");
     var rg: [i64; 2];
@@ -1938,7 +2194,6 @@ fn sv_file(q: i64, path: i64, file: i64) -> i64 {
     var status: i64 = 200;
     rg[0] = 0;
     rg[1] = size - 1;
-    var asked: text = server_header(q, "range");
     if text_len(asked) > 0 {
         raw { got = sv_range(asked, size, &rg[0]); }
         if got != 0 {
@@ -1961,7 +2216,7 @@ fn sv_file(q: i64, path: i64, file: i64) -> i64 {
         }
     }
     var head: i64 = text_new();
-    var ok: i64 = sv_head(q, head, status, sv_kind(file), rg[1] - rg[0] + 1);
+    var ok: i64 = sv_head(q, head, status, kind, rg[1] - rg[0] + 1);
     if ok && list_get(q, SQ_STREAM) != 0 {
         if text_same(list_get(q, SQ_METHOD), "HEAD") || rg[1] < rg[0] {
             sv_h2_answer(q, head, 0, 0, 0, 0);

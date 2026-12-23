@@ -1,0 +1,38 @@
+1
+1
+1
+1
+1
+1
+hello hello hello
+
+one two
+fail: the data is longer than allowed
+hint: gunzip(x, max) with a larger max, if x comes from somebody trusted
+  at gunzip (std_gzip.kr:220)
+  called from main (test_gzip.kr:100)
+fail: this is not gzip data, or it was changed on its way
+hint: the whole of a .gz file, read as it is
+  at gunzip (std_gzip.kr:226)
+  called from main (test_gzip.kr:102)
+1
+1
+/list 200 [gzip] [Accept-Encoding] 7003
+/list 200 [] [Accept-Encoding] 7003
+/list 200 [gzip] [Accept-Encoding] 59
+1
+/list 200 [] [Accept-Encoding] 7003
+/secret 200 [] [] 7003
+/short 200 [] [] 5
+/zz_gzip.txt 200 [gzip] [Accept-Encoding] 60
+1
+/zz_gzip.txt 200 [gzip] [Accept-Encoding] 60
+/zz_gzip.txt 206 [] [Accept-Encoding] 4
+line
+/zz_gzip.txt 304 [] [Accept-Encoding] 0
+/zz_gzip.txt 200 [gzip] [Accept-Encoding] 67
+5400
+/parts 200 [gzip] [Accept-Encoding] 700
+28000
+28000
+/list 200 [] [] 7003

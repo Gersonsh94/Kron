@@ -1,0 +1,148 @@
+kron_program
+kron_domain test_gzip;
+kron_imports
+acquire_domain "std_gzip.kr";
+acquire_domain "std_server.kr";
+acquire_domain "std_http.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: gzip (std_gzip) and compressed answers (std_server, std_http)
+//
+// The check of a known text; data there and back, short, long, that does not
+// get shorter; what gunzip wrote; two files in one; data cut, changed, or
+// longer than allowed. Then a server: who takes gzip gets it, who does not
+// does not; a file, its tags and a part of it; an answer in parts; one that
+// is not to be compressed; the client sees none of it.
+//
+// Expected output: tests/expected/test_gzip.txt
+// =========================================================================
+
+shared var got_n: i64;
+
+fn back(x: text) -> i64 {
+    var y: text = gzip(x);
+    print(text_same(gunzip(y, text_len(x)), x) && gzip_is(y));
+    return text_len(y);
+}
+
+fn hex(x: text) -> text {
+    var t: text = text_new();
+    var i: i64 = 0;
+    while i + 1 < text_len(x) {
+        ht_byte(t, ht_nibble(text_at(x, i)) * 16 + ht_nibble(text_at(x, i + 1)));
+        i = i + 2;
+    }
+    return t;
+}
+
+fn ht_nibble(c: i64) -> i64 {
+    if c >= 97 { return c - 87; }
+    return c - 48;
+}
+
+fn app(q: i64) -> i64 {
+    var i: i64 = 0;
+    if server_is(q, "GET", "/list") { return server_json(q, 200, "[" + text_repeat("\"abc\", ", 1000) + "0]"); }
+    if server_is(q, "GET", "/secret") {
+        server_plain(q);
+        return server_json(q, 200, "[" + text_repeat("\"abc\", ", 1000) + "0]");
+    }
+    if server_is(q, "GET", "/short") { return server_text(q, 200, "short"); }
+    if server_is(q, "GET", "/parts") {
+        server_begin(q, 200, "text/csv");
+        while i < 50 {
+            server_write(q, text_repeat(text_from_int(i) + ";", 200));
+            i = i + 1;
+        }
+        return 1;
+    }
+    return server_file(q, "tests");
+}
+
+fn run(port: i64) -> i64 { return server_run_local(port, app); }
+
+fn ask(path: text, more: text) -> text {
+    var r: i64 = http_request("GET", "http://127.0.0.1:47150" + path, more, "");
+    if failed() {
+        print_fail();
+        return "";
+    }
+    say(path + " " + text_from_int(http_status(r)) + " [" + http_header(r, "content-encoding") + "] [" + http_header(r, "vary") + "] " + text_from_int(text_len(http_body(r))));
+    var x: text = text(http_body(r));
+    http_free(r);
+    return x;
+}
+
+fn count(tag: i64, x: text) -> i64 {
+    got_n = got_n + text_len(x);
+    return tag;
+}
+
+fn main() -> i64 {
+    print(crc32("123456789") == 0xCBF43926);                       // 1
+    back("");
+    back("a");
+    back(text_repeat("Kron ", 20000));
+    var x: text = "";
+    var i: i64 = 0;
+    var r: i64 = 12345;
+    while i < 70000 {
+        r = (r * 1103515245 + 12345) & 0x7FFFFFFF;
+        ht_byte(x, (r >> 16) & 255);
+        i = i + 1;
+    }
+    print(back(x) < 70100);                                        // 1: noise
+    // a file h.txt as zlib writes it, with its name
+    say(gunzip(hex("1f8b08080000000002ff682e74787400cb48cdc9c957c840905c003b7c8adf12000000"), 18));
+    say(gunzip(gzip("one ") + gzip("") + gzip("two"), 100));       // one two
+    var y: text = gzip(text_repeat("Kron ", 200));
+    gunzip(y, 999);
+    print_fail();                                                  // too long
+    gunzip(text_part(y, 0, text_len(y) - 1), 1000);
+    print_fail();                                                  // not whole
+    text_set_at(y, 14, text_at(y, 14) ^ 4);
+    gunzip(y, 100000);
+    print(failed());                                               // 1: changed
+    gunzip("no gzip at all, this text", 1000);
+    print(failed());                                               // 1
+
+    file_write_all("tests/zz_gzip.txt", text_repeat("line of a file\n", 300));
+    var th: i64 = thread_start(run, 47150);
+    var up: i64 = 0;
+    while up == 0 {
+        var s: i64 = net_connect(127, 0, 0, 1, 47150);
+        if failed() { thread_yield(); } else { up = 1; net_close(s); }
+    }
+    var zip: text = "Accept-Encoding: gzip";
+    var a: text = ask("/list", "");
+    var b: text = ask("/list", "Accept-Encoding: identity");
+    var c: text = ask("/list", zip);
+    print(text_same(a, b) && text_same(gunzip(c, 100000), a));     // 1
+    ask("/list", "Accept-Encoding: br, gzip;q=0");
+    ask("/secret", zip);
+    ask("/short", zip);
+    c = ask("/zz_gzip.txt", zip);
+    print(text_same(gunzip(c, 100000), file_read_all("tests/zz_gzip.txt")));   // 1
+    ask("/zz_gzip.txt", zip);
+    say(ask("/zz_gzip.txt", zip + "\nRange: bytes=0-3"));          // line
+    r = http_request("GET", "http://127.0.0.1:47150/zz_gzip.txt", zip, "");
+    var tag: text = http_header(r, "etag");
+    http_free(r);
+    ask("/zz_gzip.txt", zip + "\nIf-None-Match: " + tag);          // 304
+    file_write_all("tests/zz_gzip.txt", text_repeat("it is another now\n", 300));
+    c = ask("/zz_gzip.txt", zip + "\nIf-None-Match: " + tag);      // 200
+    print(text_len(gunzip(c, 100000)));                            // 5400
+    c = ask("/parts", zip);
+    print(text_len(gunzip(c, 100000)));                            // 28000
+    r = http_stream("GET", "http://127.0.0.1:47150/parts", "", "", count, 1);
+    print(got_n);                                                  // 28000
+    http_free(r);
+    server_compress(0);
+    ask("/list", zip);
+    server_stop();
+    thread_wait(th);
+    file_delete("tests/zz_gzip.txt");
+    if failed() { print_fail(); }
+    return 0;
+}

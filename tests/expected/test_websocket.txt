@@ -2,11 +2,11 @@
 1
 fail: the data is longer than allowed
 hint: inflate(x, max) with a larger max, if x comes from somebody trusted
-  at inflate (std_deflate.kr:907)
+  at inflate (std_deflate.kr:914)
   called from main (test_websocket.kr:94)
 fail: this is not DEFLATE data
 hint: raw DEFLATE, with no zlib or gzip header, and whole
-  at inflate (std_deflate.kr:913)
+  at inflate (std_deflate.kr:920)
   called from main (test_websocket.kr:96)
 0
 s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
