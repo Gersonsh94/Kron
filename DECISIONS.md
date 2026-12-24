@@ -2757,3 +2757,15 @@ charts; memory).
 
 Tests: `test_ui`, with no window: every style against the others and itself,
 its contrast, its controls clicked, the plain look before and after.
+
+# A certificate and a key that are no pair, on Windows (24-12-2026)
+
+Gerson's Windows PC took them where wine refuses: Schannel only hands out
+the credentials, and each visitor's handshake would fail. std_tls_win compares
+them itself now (`tw_pair`: the modulus, or the elliptic public half) before
+the key goes into the system's store. A key without its public half, or of
+another kind (Ed25519), is taken at its word. Everything else of the suite
+passed there, the elliptic key and the 3 MB each way included.
+
+Tests: `test_tlspair` (on every system, it only reads the files), `test_tls`,
+`test_secure`.

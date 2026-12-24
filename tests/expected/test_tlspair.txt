@@ -1,0 +1,9 @@
+rsa and rsa: 1
+ec and ec: 1
+own and own: 1
+rsa and own: 0
+ec and ec2: 0
+rsa and ec: 0
+ec and rsa: 0
+0
+0

@@ -10,7 +10,7 @@ you said and more
 fail: nothing came or went in time
 hint: secure_set_timeout(c, ms) waits longer, 0 for ever
   at xs_fail (std_secure.kr:116)
-  called from secure_recv_line (std_secure.kr:629)
+  called from secure_recv_line (std_secure.kr:630)
   called from main (test_secure.kr:154)
 at last
 []

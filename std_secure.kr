@@ -225,6 +225,7 @@ fn secure_certificate(cert: i64, key: i64) -> i64 {
         if ctx != 0 { return ctx; }
         if e == 1 { fail "the certificate could not be read" hint "a PEM file, the server's certificate first"; }
         if e == 2 { fail "the key could not be read" hint "a PEM file without a password, that this user may read, and of this certificate"; }
+        if e == 3 { fail "the key is not this certificate's" hint "use the two files made together"; }
         fail "Windows did not take the certificate" hint "are the certificate and the key the two files made together?";
     }
     raw { ctx = SSL_CTX_new(TLS_server_method()); }

@@ -1,0 +1,48 @@
+kron_program
+kron_domain test_tlspair;
+kron_imports
+acquire_domain "std_tls_win.kr";
+kron_definitions
+
+// TEST: does a key belong to a certificate? Windows does not say (wine does),
+// so std_tls_win looks for itself; it only reads the files, so it is tried on
+// every system. Run from the repository's folder.
+
+fn look(cert: text, key: text) -> i64 {
+    var c: text = file_read_all("tests/tls/" + cert + ".crt");
+    var k: text = file_read_all("tests/tls/" + key + ".key");
+    var leaf: i64 = tw_pem(c, "CERTIFICATE", 0);
+    var k8: i64 = tw_key(k);
+    say(cert + " and " + key + ": " + text_from_int(tw_pair(leaf, k8)));
+    text_free(leaf);
+    text_free(k8);
+    return 1;
+}
+
+fn main() -> i64 {
+    look("rsa", "rsa");                          // 1
+    look("ec", "ec");                            // 1
+    look("own", "own");                          // 1
+    look("rsa", "own");                          // 0, both RSA
+    look("ec", "ec2");                           // 0, both elliptic
+    look("rsa", "ec");                           // 0
+    look("ec", "rsa");                           // 0
+    // cut short, or nothing at all: no crash, and no pair
+    var c: text = file_read_all("tests/tls/rsa.crt");
+    var k: text = file_read_all("tests/tls/rsa.key");
+    var leaf: i64 = tw_pem(c, "CERTIFICATE", 0);
+    var k8: i64 = tw_key(k);
+    var yes: i64 = 0;
+    var i: i64 = 0;
+    while i < 500 {
+        var part: text = text_part(leaf, 0, i);
+        yes = yes + tw_pair(part, k8);
+        i = i + 7;
+    }
+    print(yes);                                  // 0
+    var base: i64 = ob_count;
+    i = 0;
+    while i < 100 { tw_pair(leaf, k8); i = i + 1; }
+    print(ob_count - base);                      // 0: nothing left behind
+    return 0;
+}

@@ -190,6 +190,93 @@ fn tw_key(all: i64) -> i64 {
     return r;
 }
 
+// element number k inside the one whose content is n bytes from at; its tag's
+// place, -1 when there are not so many
+fn tw_child(d: i64, at: i64, n: i64, k: i64) -> i64 {
+    var i: i64 = at;
+    while n >= 0 && i < at + n {
+        if k == 0 { return i; }
+        var a: i64 = 0;
+        var l: i64 = 0;
+        a, l = tw_der(d, i);
+        if l < 0 { return -1; }
+        i = a + l;
+        k = k - 1;
+    }
+    return -1;
+}
+
+// the content of the element at i, a new text
+fn tw_inside(d: i64, i: i64) -> i64 {
+    var a: i64 = 0;
+    var l: i64 = 0;
+    a, l = tw_der(d, i);
+    var t: i64 = text_new();
+    if l > 0 { text_add(t, text_part(d, a, l)); }
+    return t;
+}
+
+// is this key the certificate's? Both in DER, the key as PKCS#8. Windows
+// takes any two, and only the visitors would find out. A key that does not
+// say its public half, or of a kind not known here, is taken at its word.
+fn tw_pair(leaf: i64, k8: i64) -> i64 {
+    var a: i64 = 0;
+    var n: i64 = 0;
+    // SEQUENCE { SEQUENCE { [0] version, serial, algorithm, issuer, dates,
+    // subject, SEQUENCE { SEQUENCE { its kind }, BIT STRING }, ...
+    a, n = tw_der(leaf, 0);
+    a, n = tw_der(leaf, a);
+    var k: i64 = 5;
+    if n > 0 && text_at(leaf, a) == 160 { k = 6; }
+    a, n = tw_der(leaf, tw_child(leaf, a, n, k));
+    var bits: i64 = tw_inside(leaf, tw_child(leaf, a, n, 1));
+    a, n = tw_der(leaf, tw_child(leaf, a, n, 0));
+    var kind: i64 = tw_inside(leaf, tw_child(leaf, a, n, 0));
+    // SEQUENCE { 0, SEQUENCE { its kind }, OCTET STRING { the key } }
+    a, n = tw_der(k8, 0);
+    var oct: i64 = tw_inside(k8, tw_child(k8, a, n, 2));
+    a, n = tw_der(k8, tw_child(k8, a, n, 1));
+    var mine: i64 = tw_inside(k8, tw_child(k8, a, n, 0));
+    var rsa: i64 = tw_bytes("2a864886f70d0101");
+    var ec: i64 = tw_bytes("2a8648ce3d0201");
+    var ok: i64 = 1;
+    a, n = tw_der(oct, 0);
+    if text_starts(mine, rsa) {
+        // SEQUENCE { 0, modulus, ... against a BIT STRING of { modulus, e }
+        ok = 0;
+        if text_starts(kind, rsa) {
+            var m: i64 = tw_inside(oct, tw_child(oct, a, n, 1));
+            a, n = tw_der(bits, 1);
+            var theirs: i64 = tw_inside(bits, tw_child(bits, a, n, 0));
+            ok = text_len(m) > 0 && text_same(m, theirs);
+            text_free(theirs);
+            text_free(m);
+        }
+    } else if text_same(mine, ec) {
+        ok = text_same(kind, ec);
+        k = 2;
+        while ok && k < 4 {
+            var i: i64 = tw_child(oct, a, n, k);
+            if i >= 0 && text_at(oct, i) == 161 {        // [1] the public half
+                var b: i64 = 0;
+                var l: i64 = 0;
+                b, l = tw_der(oct, i);
+                var half: i64 = tw_inside(oct, b);
+                ok = text_same(half, bits);
+                text_free(half);
+            }
+            k = k + 1;
+        }
+    }
+    text_free(bits);
+    text_free(kind);
+    text_free(oct);
+    text_free(mine);
+    text_free(rsa);
+    text_free(ec);
+    return ok;
+}
+
 fn tw_wide(x: i64, buf: i64) -> i64 {
     raw { hp_to_utf16(text_view(x), text_len(x), buf, 200); }
     return buf;
@@ -319,10 +406,18 @@ fn tw_make(chain: i64, secret: i64) -> i64 {
     var i: i64 = 1;
     raw {
         cx = CertCreateCertificateContext(1, text_view(leaf), text_len(leaf));
-        text_free(leaf);
         if failed() || cx == 0 {
+            text_free(leaf);
             text_free(k8);
             tw_why = 1;
+            return 0;
+        }
+        var pair: i64 = text_len(k8) == 0 || tw_pair(leaf, k8);
+        text_free(leaf);
+        if pair == 0 {
+            text_free(k8);
+            CertFreeCertificateContext(cx);
+            tw_why = 3;
             return 0;
         }
         // those that sign it
