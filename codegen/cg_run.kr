@@ -156,7 +156,7 @@ fn cg_run(root: ptr<Ast>) -> i64 {
     }
     cg_isr_stubs(text_at);
     cg_emit_fnrecs();
-    cg_bare_end();
+    cg_bare_end(text_at);
     cg_emit_extrecs();
     if cg_had_error != 0 {
         return 0 - dbg_which;

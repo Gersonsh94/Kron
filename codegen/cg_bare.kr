@@ -178,8 +178,9 @@ fn cg_bare_failcall() -> i64 {
 // __fail_state: 0 none, 1 one is waiting, 2 it was shown; its message, its
 // hint and where. The first one is kept until somebody takes it.
 fn cg_emit_barefail() -> i64 {
-    emit_cstr("section .bss\n__fail_state: resq 4\n");
-    emit_cstr("section .data\n__bounds_msg: db 'index out of range', 0\n");
+    // in .data: a loader may leave what .bss had
+    emit_cstr("section .data\n__fail_state: dq 0, 0, 0, 0\n");
+    emit_cstr("__bounds_msg: db 'index out of range', 0\n");
     emit_cstr("__bounds_hint: db 'the index has to go from 0 to the array size minus one', 0\n");
     emit_cstr("__cr_msg: db 'no such control register', 0\n__cr_hint: db 'they are 0, 2, 3, 4 and 8', 0\n__cr_where: db 'cpu_read_cr, cpu_write_cr', 0\n");
     emit_cstr("__pf_fail: db 'fail: ', 0\n__pf_hint: db 'hint: ', 0\n__pf_at: db '  at ', 0\n__pf_nl: db 10, 0\n");
@@ -383,17 +384,25 @@ fn cg_isr_stubs(from_p: i64) -> i64 {
 
 // ---- the end of the program's text --------------------------------------------
 
-// __bare_init, which main calls first: the records of the functions used as
+// __bare_reals, the first thing main does: when the program uses reals, the
+// processor is told that it may (CR4's OSFXSR and OSXMMEXCPT, CR0's MP and
+// not EM); after a loader of one's own they are off, and the first real is
+// an invalid instruction. __bare_init, which main calls next: the records of the functions used as
 // values. __print_str: to the screen of a PC in text mode, or to the
 // program's own bare_print(text), when it has one.
-fn cg_bare_end() -> i64 {
+fn cg_bare_end(from_p: i64) -> i64 {
     var i: i64 = 0;
     var t: ptr<Tok> = 0;
     var own: i64 = -1;
     if cg_bare == 0 || cg_as_module != 0 {
         return 0;
     }
-    emit_cstr("section .text\n__bare_init:\n");
+    emit_cstr("section .text\n__bare_reals:\n");
+    if cg_uses_xmm(from_p) != 0 {
+        emit_cstr("    push rax\n    db 0x0F, 0x20, 0xE0\n    or rax, 0x600\n    db 0x0F, 0x22, 0xE0\n");
+        emit_cstr("    db 0x0F, 0x20, 0xC0\n    and rax, -5\n    or rax, 2\n    db 0x0F, 0x22, 0xC0\n    pop rax\n");
+    }
+    emit_cstr("    ret\n__bare_init:\n");
     while i < fn_count {
         t = cg_q(&fn_toks, i);
         if cg_q(&fn_asval, i) != 0 {

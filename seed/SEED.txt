@@ -1,5 +1,5 @@
 Kron bootstrap seed
   promoted from : fixpoint (three identical generations)
   date          : 12/24/2026
-  size          : 1290240 bytes
-  sha256        : 31dd6e46b2f475980e46aaf063cd0517e588d884c95a8d16b6be1c79a964c53d
+  size          : 1290752 bytes
+  sha256        : 917d5325021b6c32eeaee94937140ea4a63d718974aa1112571cf98e754f2ab1

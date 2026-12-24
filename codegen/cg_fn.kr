@@ -144,6 +144,9 @@ fn cg_function(n: ptr<Ast>) -> i64 {
         // on Linux too main is main: the preamble's _start calls it
         if cg_bare != 0 {
             emit_cstr("kmain:\n");
+            if cg_target == TARGET_BARE && cg_as_module == 0 {
+                emit_cstr("    call __bare_reals\n");   // before a register of theirs is kept
+            }
         } else {
             emit_cstr("main:\n");
         }

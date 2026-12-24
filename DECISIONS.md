@@ -2840,7 +2840,9 @@ Tests: `test_regname`, `test_regname_bad`.
 - **bare_print** and not a driver for the serial port: only the kernel knows
   where its words go.
 - `--target=uefi` is the `--bare` program in a PE of the firmware's kind.
+- **main turns the reals on** (CR4, CR0) in a `--bare` program that has any:
+  after mbr.asm or boot.asm they were off and the first one was an invalid
+  instruction. Other processors than the first have to do it themselves.
 
 Tests: `test_bare` (RUNTESTS builds it; run in qemu it gives
-tests/bare/test_bare.txt, both as a `.efi` and as a flat image after a loader
-of its own), `test_cpu_bad`, `test_isrframe_bad`. Not tried on a real PC.
+tests/bare/test_bare.txt as a `.efi`, after mbr.asm and after boot.asm), `test_cpu_bad`, `test_isrframe_bad`. Not tried on a real PC.
