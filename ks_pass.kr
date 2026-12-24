@@ -24,6 +24,7 @@ fn ks_init() -> i64 {
     fix_count = 0;
     cur_section = 0;
     kasm_error = 0;
+    kasm_full = 0;
     kasm_line = 0;
     kasm_err_line = 0;
     err_count = 0;

@@ -331,7 +331,16 @@ fn ob_slot(h: i64, kind: i64) -> i64 {
 
 // the block behind a handle, or 0 with hp_err
 fn ob_get(h: i64, kind: i64) -> i64 {
-    var i: i64 = ob_slot(h, kind);
+    // all in order, the usual case, in one step
+    var i: i64 = h & 4294967295;
+    if (h >> 62) == 1 && i < ob_count {
+        raw {
+            if peek(ob_meta + i * 8) == ((((h >> 32) & 1073741823) << 8) | kind) {
+                return peek(ob_ptr + i * 8);
+            }
+        }
+    }
+    i = ob_slot(h, kind);
     if i < 0 {
         return 0;
     }

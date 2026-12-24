@@ -45,6 +45,7 @@ fn cg_run(root: ptr<Ast>) -> i64 {
     fn_count = 0;
     gs_count = 0;
     ce_count = 0;
+    cg_mt_used = 0;
     ie_count = 0;
     sl_count = 0;
     sl_full = 0;
@@ -71,6 +72,8 @@ fn cg_run(root: ptr<Ast>) -> i64 {
                     cg_qs(&gs_toks, gs_count, d.data);
                     cg_qs(&gs_shared, gs_count, (d.col >> 2) & 1);
                     gs_count += 1;
+                } else {
+                    cg_table_full(d.data, "too many global variables in the program (4096 at most): ", "  hint: put several in one struct or one array\r\n");
                 }
             } else if k == AST_EXTERN {
                 cg_register_externs(d);
@@ -83,6 +86,9 @@ fn cg_run(root: ptr<Ast>) -> i64 {
                     cg_err_msg = "an exported function cannot take the name of a register of the processor ";
                     cg_err_hint = "  hint: give it another name: those who call it from outside do so by its name\r\n";
                     cg_had_error = 1;
+                }
+                if d.data != 0 && fn_count >= CG_MAX_FUNCS {
+                    cg_table_full(d.data, "too many functions in the program (8192 at most): ", 0);
                 }
                 if d.data != 0 && fn_count < CG_MAX_FUNCS {
                     if (d.type_info & 0xFFFF) == VIS_EXPORTED {
@@ -142,6 +148,12 @@ fn cg_run(root: ptr<Ast>) -> i64 {
         cg_emit_lib();
     }
     kt_program_end();
+    if cg_mt_used != 0 {
+        // 1: more than one thread may run (cg_e_lock)
+        emit_cstr("section .data\n__kron_mt: dq ");
+        emit_u32(cg_lib != 0 || cg_has_exp != 0);
+        emit_cstr("\nsection .text\n");
+    }
     kdb_program_end();
     cg_module_check();
     // what C calls into, after the program's own functions (outside the
@@ -223,6 +235,18 @@ fn cg_walk_top(p: ptr<Ast>) -> i64 {
 // take the same arguments: as many, the reals where its reals are.
 // =========================================================================
 
+// a table of the program's names is full: said once, with the name that
+// did not fit
+fn cg_table_full(t: i64, msg: i64, hint: i64) -> i64 {
+    if cg_err_msg == 0 {
+        cg_err_tok = t;
+        cg_err_msg = msg;
+        cg_err_hint = hint;
+    }
+    cg_had_error = 1;
+    return 0;
+}
+
 // a global's name, its access noted
 fn cg_emit_gtok(t: i64) -> i64 {
     cg_note_global(t);
@@ -266,7 +290,8 @@ fn cg_note_call(t: i64) -> i64 {
         return 0;
     }
     if ce_count >= CG_MAX_EDGES {
-        return 0;
+        // without all of them the thread check would miss what runs in a thread
+        return cg_table_full(t, "too many calls between functions in the program (262144 at most), at: ", 0);
     }
     cg_qs(&ce_from, ce_count, fr);
     cg_qs(&ce_to, ce_count, to);
@@ -355,8 +380,10 @@ fn cg_param_index(t: i64) -> i64 {
 // a parameter of the current function read other than to be stored in a
 // global that is not shared
 fn cg_param_escapes(t: i64) -> i64 {
-    var k: i64 = cg_param_index(t);
-    if k >= 0 && k < 8 && cg_cur_fn < 4096 {
+    var k: i64 = -1;
+    if in_bound != 0 { return 0; }           // a name of another function's
+    k = cg_param_index(t);
+    if k >= 0 && k < 8 && cg_cur_fn < CG_MAX_FUNCS {
         cg_qs8(&pe_esc, cg_cur_fn * 8 + k, 1);
     }
     return 0;

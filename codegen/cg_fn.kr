@@ -119,6 +119,8 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     cg_lp_fn = n.right;
     lp_nsafe = 0;
     var_count = 0;
+    cg_qs(&in_made, 0, 0);
+    cg_qs(&in_made, 1, 0);
     ret = new_label();
     cur_ret_id = ret;
     cur_ret_float = n.col & 1;

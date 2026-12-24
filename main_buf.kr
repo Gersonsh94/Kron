@@ -40,9 +40,9 @@ var src_size: [u8; 8];
 var token_count: [u8; 8];
 var imp_err: [u8; 8];                 // 1 cannot open, 2 too deep, 3 too many
 var imp_errname: [u8; 264];
-var lmap_out: [i64; 128];             // first line in the expanded text
-var lmap_file: [i64; 128];            // the file's name
-var lmap_src: [i64; 128];             // the line it starts at in that file
+var lmap_out: [i64; 512];             // first line in the expanded text
+var lmap_file: [i64; 512];            // the file's name
+var lmap_src: [i64; 512];             // the line it starts at in that file
 var lmap_count: [u8; 8];
 // the code generator's switches, which main_cli.kr and main_drv.kr set and
 // read and md_codegen_run hands over
@@ -51,13 +51,13 @@ var mn_cg_debug: [u8; 8];                // --debug: hooks before statements, re
 var mn_cg_as_module: [u8; 8];            // --module: the functions alone, no program
 var mn_cg_mod_tag: [u8; 72];             // '<name>_': what a module's data labels carry
 
-var src_buffer: [u8; 16777216];
-var exp_buffer: [u8; 16777216];       // the source after its imports
-var inc_buffer: [u8; 16777216];       // one included file at a time
-var inc_buffer2: [u8; 16777216];      // the level below that one
+var src_buffer: [u8; 67108864];
+var exp_buffer: [u8; 67108864];       // the source after its imports
+var inc_buffer: [u8; 67108864];       // one included file at a time
+var inc_buffer2: [u8; 67108864];      // the level below that one
 var token_buffer: [u8; 67108864];
 var ast_buffer: [u8; 268435456];
-var code_buffer: [u8; 16777216];
+var code_buffer: [u8; 67108864];
 var sym_buffer: [u8; 4194304];
 
 fn mn_addr(k: i64) -> i64 {

@@ -54,8 +54,8 @@ fn cg_emit(n: ptr<Ast>) -> i64 {
     if k == AST_TICKS_PER_SEC { return emit_cstr("    sub rsp, 32\n    call __ticks_per_sec\n    add rsp, 32\n"); }
     if k == AST_THREAD_WAIT { return cg_e_after(n.right, "    mov rcx, rax\n    sub rsp, 32\n    call __thread_wait\n    add rsp, 32\n"); }
     if k == AST_LOCK_INIT { return cg_e_after(n.right, "    mov rcx, rax\n    sub rsp, 32\n    call __lock_init\n    add rsp, 32\n"); }
-    if k == AST_LOCK_TAKE { return cg_e_after(n.right, "    mov rcx, rax\n    sub rsp, 32\n    call __lock_take\n    add rsp, 32\n"); }
-    if k == AST_LOCK_GIVE { return cg_e_after(n.right, "    mov rcx, rax\n    sub rsp, 32\n    call __lock_give\n    add rsp, 32\n"); }
+    if k == AST_LOCK_TAKE { return cg_e_lock(n, "    mov rcx, rax\n    sub rsp, 32\n    call __lock_take\n    add rsp, 32\n"); }
+    if k == AST_LOCK_GIVE { return cg_e_lock(n, "    mov rcx, rax\n    sub rsp, 32\n    call __lock_give\n    add rsp, 32\n"); }
     if k == AST_LOADFILE { return cg_e_three(n, "    mov r8, rax\n    pop rdx\n    pop rcx\n    sub rsp, 32\n    call __load_file\n    add rsp, 32\n"); }
     if k == AST_SIZEOF { return cg_e_sizeof(n); }
     if k == AST_FAIL { return cg_e_fail(n); }
@@ -904,6 +904,37 @@ fn cg_e_v2op(n: ptr<Ast>, op: i64) -> i64 {
 }
 
 // thread_start(worker, x): a function's bare name means &worker, the code
+// lock_take(l), lock_give(l). The heap's own lock (HP_LOCK, 16: every text,
+// list and map call takes it) is only taken once the program has started a
+// thread: __kron_mt says so, set for good before the first one starts and
+// from the beginning when C may call in from a thread of its own. Nothing
+// the library does with that lock held starts a thread, so what is taken
+// is what is given.
+fn cg_e_lock(n: ptr<Ast>, seq: i64) -> i64 {
+    var a: ptr<Ast> = n.right;
+    var lbl: i64 = 0;
+    if cg_bare != 0 || cg_as_module != 0 || cg_is_hplock(a) == 0 {
+        return cg_e_after(a, seq);
+    }
+    cg_mt_used = 1;
+    lbl = new_label();
+    emit_cstr("    mov rax, [rel __kron_mt]\n");
+    ir_ctl(IR_JZ, lbl);
+    cg_emit(a);
+    emit_cstr(seq);
+    return ir_ctl(IR_LABEL, lbl);
+}
+
+// the constant HP_LOCK of std_heap.kr
+fn cg_is_hplock(a: ptr<Ast>) -> i64 {
+    var t: ptr<Tok> = 0;
+    if a == 0 { return 0; }
+    if a.node_type != AST_IDENTIFIER { return 0; }
+    t = a.data;
+    if t.length != 7 { return 0; }
+    return cg_memeq(t.value, "HP_LOCK", 7);
+}
+
 fn cg_e_thstart(n: ptr<Ast>) -> i64 {
     var l: ptr<Ast> = n.left;
     if l != 0 {
@@ -919,6 +950,10 @@ fn cg_e_thstart(n: ptr<Ast>) -> i64 {
     cg_emit(n.left);
     emit_cstr("    push rax\n");
     cg_emit(n.right);
+    if cg_bare == 0 && cg_as_module == 0 {
+        cg_mt_used = 1;
+        emit_cstr("    mov qword [rel __kron_mt], 1\n");     // before it can run
+    }
     return emit_cstr("    mov rdx, rax\n    pop rcx\n    sub rsp, 32\n    call __thread_start\n    add rsp, 32\n");
 }
 
@@ -1233,6 +1268,11 @@ fn cg_e_call(n: ptr<Ast>) -> i64 {
     }
     if kind == 3 {
         return cg_call_extern(n);            // a function of a system library
+    }
+    if kind == 0 && n.owner_type == 0 {
+        if cg_inline_call(n, cg_find_func(n.data)) != 0 {
+            return 0;                        // one line: computed here
+        }
     }
     if kind == 1 {
         cg_note_indirect_val(n);             // before the record joins the arguments

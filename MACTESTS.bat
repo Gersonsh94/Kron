@@ -53,7 +53,7 @@ set LIST=%LIST% test_libthreads
 set LIST=%LIST% test_exp_lit
 set LIST=%LIST% test_trace test_texttype test_collections test_multi test_fnvalues test_simd4
 set LIST=%LIST% test_audiobus test_mp3 test_opus test_video test_touch test_failreal test_zerolocals test_softnames test_results6 test_callshape test_jobfile test_ksl test_taskclass test_taskexport
-set LIST=%LIST% test_extern test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname
+set LIST=%LIST% test_extern test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname test_inline
 
 set /a BUILT=0
 set /a FAIL=0

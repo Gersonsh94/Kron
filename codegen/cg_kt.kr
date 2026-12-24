@@ -649,13 +649,14 @@ fn cg_register_enum(n: ptr<Ast>) -> i64 {
     var m: ptr<Ast> = 0;
     var cnt: i64 = 0;
     if id >= CG_MAX_STRUCTS {
-        return 0;
+        return cg_table_full(n.data, "too many enums in the program (1024 at most): ", 0);
     }
     cg_qs(&enum_toks, id, n.data);
     cg_qs(&enum_first, id, emem_count);
     m = n.right;
     while m != 0 {
         if emem_count >= CG_MAX_FIELDS {
+            cg_table_full(m.data, "too many enum members in the program (4096 at most): ", 0);
             break;
         }
         cg_qs(&emem_toks, emem_count, m.data);
@@ -699,7 +700,7 @@ fn cg_enum_value(et: i64, mt: i64) -> i64 {
 // field width is computed
 fn cg_register_struct_name(n: ptr<Ast>) -> i64 {
     if struct_count >= CG_MAX_STRUCTS {
-        return 0;
+        return cg_table_full(n.data, "too many structs in the program (1024 at most): ", 0);
     }
     cg_qs(&struct_toks, struct_count, n.data);
     struct_count += 1;
@@ -726,6 +727,7 @@ fn cg_register_struct(n: ptr<Ast>) -> i64 {
     while f != 0 {
         i = field_count;
         if i >= CG_MAX_FIELDS {
+            cg_table_full(f.data, "too many struct fields in the program (4096 at most): ", 0);
             break;
         }
         cg_qs(&field_toks, i, f.data);

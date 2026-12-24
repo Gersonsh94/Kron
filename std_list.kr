@@ -260,13 +260,41 @@ fn list_add(l: i64, v: i64) -> i64 {
     return list_end(li_add(l, v));
 }
 
+// list_get and list_set are what l[i] calls: the list and the index are
+// looked at here, and only what is wrong goes the long way
 fn list_get(l: i64, i: i64) -> i64 {
     lock_take(HP_LOCK);
+    var s: i64 = l & 4294967295;
+    if (l >> 62) == 1 && s < ob_count && i >= 0 {
+        raw {
+            if peek(ob_meta + s * 8) == ((((l >> 32) & 1073741823) << 8) | OB_LIST) {
+                var q: i64 = peek(ob_ptr + s * 8);
+                if i < peek(q) {
+                    var v: i64 = peek(q + 8 + i * 8);
+                    lock_give(HP_LOCK);
+                    return v;
+                }
+            }
+        }
+    }
     return list_end(li_get(l, i));
 }
 
 fn list_set(l: i64, i: i64, v: i64) -> i64 {
     lock_take(HP_LOCK);
+    var s: i64 = l & 4294967295;
+    if (l >> 62) == 1 && s < ob_count && i >= 0 {
+        raw {
+            if peek(ob_meta + s * 8) == ((((l >> 32) & 1073741823) << 8) | OB_LIST) {
+                var q: i64 = peek(ob_ptr + s * 8);
+                if i < peek(q) {
+                    poke(q + 8 + i * 8, v);
+                    lock_give(HP_LOCK);
+                    return v;
+                }
+            }
+        }
+    }
     var a: i64 = li_at(l, i);
     if a != 0 {
         raw { poke(a, v); }
@@ -445,7 +473,8 @@ fn li_at_n(l: i64, i: i64, k: i64) -> i64 {
         hp_err = 5;
         return 0;
     }
-    if i >= n / k {
+    // (i + 1) * k <= n, for an i whose product cannot overflow
+    if i >= n || (i + 1) * k > n {
         hp_err = 5;
         return 0;
     }
@@ -474,7 +503,13 @@ fn list_get_n(l: i64, i: i64, dst: i64, k: i64) -> i64 {
     lock_take(HP_LOCK);
     var a: i64 = li_at_n(l, i, k);
     if a != 0 {
-        hp_copy(dst, a, k * 8);
+        var j: i64 = 0;
+        raw {
+            while j < k {
+                poke(dst + j * 8, peek(a + j * 8));
+                j = j + 1;
+            }
+        }
     }
     return list_end(dst);
 }

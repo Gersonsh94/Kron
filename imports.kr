@@ -30,32 +30,32 @@ extern "kronc" {
     fn imp_read(name: i64, len_out: i64) -> i64;
 }
 
-const IP_MAX: i64 = 64;        // modules a program can pull in, in total
+const IP_MAX: i64 = 128;       // modules a program can pull in, in total
 const IP_DEPTH: i64 = 16;      // how deep imports may nest
-const IP_KIDS: i64 = 16;       // imports one file may declare
+const IP_KIDS: i64 = 32;       // imports one file may declare
 const IP_NAME: i64 = 256;      // a name, with its zero byte
-const IP_LMAP: i64 = 128;      // runs in the line map (main_buf.kr keeps 128)
+const IP_LMAP: i64 = 512;     // runs in the line map (main_buf.kr keeps 512)
 
-var ip_names: [u8; 16384];     // the modules, in dependency order (64 x 256)
+var ip_names: [u8; 32768];     // the modules, in dependency order (128 x 256)
 var ip_count: i64;
 var ip_err: i64;
 var ip_errname: [u8; 256];
 var ip_dfs_name: [u8; 4096];   // the frame stack: its module names (16 x 256)
-var ip_dfs_kids: [u8; 65536];  // each frame's imports (16 x 16 x 256)
+var ip_dfs_kids: [u8; 131072]; // each frame's imports (16 x 32 x 256)
 var ip_nkids: [i64; 16];
 var ip_ki: [i64; 16];
 var ip_debug: i64;             // 1 for --debug: the debugger's module comes in
 var ip_dptr: [i64; 16];        // each frame's file: where its bytes are ...
 var ip_dlen: [i64; 16];        // ... and how long
-var ip_mptr: [i64; 64];        // each listed module's file, the same way
-var ip_mlen: [i64; 64];
+var ip_mptr: [i64; 128];       // each listed module's file, the same way
+var ip_mlen: [i64; 128];
 
 // the line map of the expansion: where each run of the output comes from
 var lm_count: i64;
-var lm_out: [i64; 128];        // the output line a run starts at
-var lm_src: [i64; 128];        // the line of its file it starts at
-var lm_file: [i64; 128];       // the file's name (one copy per name)
-var lm_names: [u8; 33280];     // those names (128 x 260)
+var lm_out: [i64; 512];        // the output line a run starts at
+var lm_src: [i64; 512];        // the line of its file it starts at
+var lm_file: [i64; 512];       // the file's name (one copy per name)
+var lm_names: [u8; 133120];    // those names (512 x 260)
 var lm_names_n: i64;
 var lm_outline: i64;
 var lm_srcline: i64;

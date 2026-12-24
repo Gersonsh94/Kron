@@ -979,8 +979,8 @@ fn vk_open(w: i64, h: i64) -> i64 {
 
 fn vk_module(words: i64) -> i64 {
     var n: i64 = list_len(words);
-    var buf: [u8; 65536];
-    if n * 4 > 65536 {
+    var buf: [u8; 262144];
+    if n * 4 > 262144 {
         fail "a shader too long" hint "split the work between shaders";
     }
     var i: i64 = 0;

@@ -1,0 +1,123 @@
+
+kron_program
+kron_domain test_inline;
+kron_imports
+acquire_domain "std_list.kr";
+kron_definitions
+
+// =========================================================================
+// Functions of one line, computed where they are called: the same results
+// as a call gives. Arguments once and in their order, names that clash with
+// the caller's, reals and integers, calls inside calls, and two structs of
+// different sizes under one name in a function.
+// =========================================================================
+
+const SCALE: i64 = 10;
+var width: i64 = 100;
+var gain: f64 = 2.5;
+var steps: i64;
+
+struct Small { a: i64; }
+struct Big { a: i64; b: i64; c: i64; d: i64; e: i64; f: i64; g: i64; h: i64; }
+
+fn cell(x: i64, y: i64) -> i64 { return y * width + x; }
+fn scaled(x: i64) -> i64 { return x * SCALE; }
+fn twice(x: i64) -> i64 { return x + x; }
+fn sub(a: i64, b: i64) -> i64 { return a - b; }
+fn bits(a: i64) -> i64 { return ((a << 3) ^ (a >> 1)) & 255 | 1; }
+fn top(a: i64) -> i64 { return a >>> 60; }
+fn mix(a: f64, b: f64, t: f64) -> f64 { return a + (b - a) * t; }
+fn louder(x: f64) -> f64 { return x * gain; }
+fn seven() -> i64 { return 7; }
+fn half(x: f64) -> f64 { return x / 2.0; }
+fn less(a: i64, b: i64) -> i64 { return a < b; }
+
+fn next(v: i64) -> i64 {
+    steps = steps * 10 + v;
+    return v;
+}
+
+// the caller's names are the parameters' own, the other way round
+fn swap_names(a: i64, b: i64) -> i64 {
+    return sub(b, a) * 1000 + sub(a, b);
+}
+
+// a local that hides the global a one-line function reads
+fn hides() -> i64 {
+    var width: i64 = 3;
+    return cell(1, 2) + width;
+}
+
+fn apply(f: fn(i64) -> i64, v: i64) -> i64 { return f(v); }
+
+fn rooms(n: i64) -> i64 {
+    var guard1: i64 = 111;
+    var i: i64 = 0;
+    var t: i64 = 0;
+    while i < n {
+        var m: Small;
+        m.a = i;
+        t = t + m.a;
+        i = i + 1;
+    }
+    var guard2: i64 = 222;
+    i = 0;
+    while i < n {
+        var m: Big;
+        m.a = 1; m.b = 2; m.c = 3; m.d = 4; m.e = 5; m.f = 6; m.g = 7; m.h = i;
+        t = t + m.a + m.h;
+        i = i + 1;
+    }
+    print(guard1);
+    print(guard2);
+    return t;
+}
+
+fn many(x: i64) -> i64 {
+    var i: i64 = 0;
+    var t: i64 = 0;
+    while i < 1000 {
+        t = t + twice(sub(twice(i), sub(i, twice(x))));
+        i = i + 1;
+    }
+    return t;
+}
+
+fn main() -> i64 {
+    print(cell(3, 4));
+    width = 7;
+    print(cell(3, 4));
+    print(scaled(twice(6)) + seven());
+    print(sub(next(1), sub(next(2), next(3))));
+    print(steps);
+    print(swap_names(5, 9));
+    print(hides());
+    print(bits(77));
+    print(top(-1));
+    print(mix(1.0, 3.0, 0.25));
+    print(louder(mix(half(8.0), 6.0, 0.5)));
+    print(mix(1, 3, 0.5));
+    var y: f64 = half(5.0);
+    var x: i64 = scaled(4);
+    print(y);
+    print(x);
+    print(less(2, 3) + less(3, 2));
+    print(apply(twice, 21));
+    print(many(5));
+    print(rooms(4));
+    var l: list<i64> = list_new();
+    list_add(l, scaled(1));
+    list_add(l, scaled(2));
+    print(l[sub(3, 2)] + l[sub(1, 1)]);
+    l[sub(2, 1)] = twice(l[0]) + 5;
+    print(l[1]);
+    print(half(3.0) + scaled(3));
+    var bad: i64 = l[scaled(1)];
+    if failed() { print("out of range said"); }
+    bad = l[-1];
+    if failed() { print("and below zero"); }
+    list_free(l);
+    bad = l[0];
+    if failed() { print("and once freed"); }
+    return 0;
+}

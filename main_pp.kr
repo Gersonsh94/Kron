@@ -27,7 +27,7 @@ extern "kronc" {
     fn pp_buffer(k: i64) -> i64;
 }
 
-const MP_SRC_SIZE: i64 = 16777216;    // SRC_BUFFER_SIZE: 16 MB
+const MP_SRC_SIZE: i64 = 67108864;    // SRC_BUFFER_SIZE: 64 MB
 const MP_MAC_MAX: i64 = 32;
 const MP_BODY_MAX: i64 = 16000;       // bytes of one macro's body
 

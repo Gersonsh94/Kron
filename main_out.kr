@@ -541,6 +541,16 @@ fn mx_karm_error() -> i64 {
     return 1;
 }
 
+// the table of kasm's that is full
+fn mx_kasm_full(k: i64) -> i64 {
+    if k == 1 { return "more than 32 MB of machine code"; }
+    if k == 2 { return "more than 16 MB of data"; }
+    if k == 3 { return "more than 524288 labels, or 16 MB of their names"; }
+    if k == 4 { return "more than 2097152 references to labels"; }
+    if k == 5 { return "more than 8192 equ constants"; }
+    return "more than 512 calls to system functions";
+}
+
 // every line kasm could not assemble, not just the first: the mnemonic,
 // because the line number counts lines of kasm's own preprocessed text,
 // then the operand kinds, so a misclassified operand is visible at once
@@ -556,6 +566,11 @@ fn mx_kasm_error() -> i64 {
         var dst: i64 = ksk_error_dst(i);
         if dst == 99 {
             mx_say("  -- a label defined nowhere: a misspelt name, or an extern not declared");
+        } else if dst == 97 {
+            mx_say("  -- the program is too big: ");
+            mx_say(mx_kasm_full(ksk_error_src(i)));
+            mx_say("\r\n");
+            return 1;                     // what follows comes from this one
         } else if dst == 98 {
             mx_say("  -- a label defined twice: two files of the build give the same name");
         } else {

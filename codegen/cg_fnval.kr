@@ -493,6 +493,8 @@ fn cg_drain_lambdas() -> i64 {
             cg_qs8(&fn_vesc, fn_count, 1);
             cg_qs8(&fn_islam, fn_count, 1);
             fn_count += 1;
+        } else if fn_count >= CG_MAX_FUNCS {
+            cg_table_full(f.data, "too many functions in the program (8192 at most): ", 0);
         }
         cg_lam_cur = q;
         cg_function(f);

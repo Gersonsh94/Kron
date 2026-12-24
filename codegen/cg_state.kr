@@ -83,6 +83,18 @@ var cg_bare: i64;                        // no runtime: bare metal, a system ima
 var cg_isr_slot: i64;                    // in an isr, where it keeps its frame's address; else 0
 var kt_cur: i64;                         // the function or isr being written
 var cg_debug: i64;                       // --debug
+// --- functions of one line computed where they are called (cg_inline.kr) ---
+var fn_inl: [u8; 8192];                  // 1: not such a function
+var in_used: [i64; 2];                   // slots in use: integers, reals
+var in_made: [i64; 2];                   // and set aside in this frame
+var in_idx: [i64; 96];                   // their variables, 48 of each
+var in_new: [i64; 48];                   // the slots of the calls being made
+var in_top: i64;
+var in_bound: i64;                       // names bound to them now,
+var in_tok: [i64; 8];                    // which,
+var in_var: [i64; 8];                    // and to which variable
+
+var cg_mt_used: i64;                     // some code reads or sets __kron_mt
 var cg_as_module: i64;                   // --module
 var cg_mod_tag: [u8; 72];                // '<name>_', what a module's labels carry
 var cg_lib: i64;                         // --lib
@@ -139,6 +151,7 @@ var pp_src_tok: i64;                     // or -1 and the constant's token
 var var_count: i64;
 var var_toks: [i64; 1024];               // name token
 var var_offs: [i64; 1024];               // offset below rbp
+var var_room: [i64; 1024];               // the slots it has there
 var var_structs: [i64; 1024];            // struct id, -1 none
 var var_elemsz: [i64; 1024];             // a pointer's element width, 0 none
 var var_isfloat: [i64; 1024];
@@ -170,10 +183,10 @@ var last_strlit_len: i64;                // bytes of the last "..." emitted
 
 // --- structs and enums ---
 var struct_count: i64;
-var struct_toks: [i64; 256];
-var struct_first: [i64; 256];
-var struct_nfield: [i64; 256];
-var struct_bytes: [i64; 256];
+var struct_toks: [i64; 1024];
+var struct_first: [i64; 1024];
+var struct_nfield: [i64; 1024];
+var struct_bytes: [i64; 1024];
 var struct_rounds: i64;
 var stream_struct_id: i64;
 var field_count: i64;
@@ -185,9 +198,9 @@ var field_vtag: [i64; 4096];
 var field_offs: [i64; 4096];
 var field_struct: [i64; 4096];
 var enum_count: i64;
-var enum_toks: [i64; 256];
-var enum_first: [i64; 256];
-var enum_nmem: [i64; 256];
+var enum_toks: [i64; 1024];
+var enum_first: [i64; 1024];
+var enum_nmem: [i64; 1024];
 var emem_count: i64;
 var emem_toks: [i64; 4096];
 var emem_vals: [i64; 4096];
@@ -220,12 +233,12 @@ var loop_cont: [i64; 64];
 
 // --- functions ---
 var fn_count: i64;
-var fn_toks: [i64; 4096];
-var fn_nodes: [i64; 4096];
-var fn_ret_float: [i64; 4096];
-var fn_ret_vtag: [i64; 4096];
-var fn_ret_unsig: [i64; 4096];
-var fn_multi: [i64; 4096];               // count | tags << 4 (12: a real)
+var fn_toks: [i64; 8192];
+var fn_nodes: [i64; 8192];
+var fn_ret_float: [i64; 8192];
+var fn_ret_vtag: [i64; 8192];
+var fn_ret_unsig: [i64; 8192];
+var fn_multi: [i64; 8192];               // count | tags << 4 (12: a real)
 var cg_in_raw: i64;
 var cg_root: i64;
 var cg_err_end: i64;                     // the last token of the operand it is about, or 0
@@ -260,9 +273,9 @@ var cg_ext_used: [i64; 1024];
 var cg_exp_count: i64;
 var cg_exp_used: i64;
 var cg_has_exp: i64;
-var cg_exp_toks: [i64; 4096];
-var cg_exp_name: [i64; 4096];
-var cg_exp_nlen: [i64; 4096];
+var cg_exp_toks: [i64; 8192];
+var cg_exp_name: [i64; 8192];
+var cg_exp_nlen: [i64; 8192];
 var cg_exp_buf: [u8; 65536];
 var cg_main_idx: i64;
 
@@ -284,26 +297,26 @@ var lp_offs_n: i64;                      // and whether there are more (2)      
 var cg_lp_off: i64;                      // 1: neither (a test of the slow path)
 var cg_lp_fn: i64;                       // the body of the function being generated
 var cg_prev_stmt: i64;                   // the statement before the one emitted now, in its block
-var fn_gtok: [i64; 4096];                // first access to a non-shared global
-var fn_root: [i64; 4096];                // passed to thread_start
-var fn_addr: [i64; 4096];                // its address is taken
-var fn_asval: [i64; 4096];               // used as a value: needs its __fnrec_
+var fn_gtok: [i64; 8192];                // first access to a non-shared global
+var fn_root: [i64; 8192];                // passed to thread_start
+var fn_addr: [i64; 8192];                // its address is taken
+var fn_asval: [i64; 8192];               // used as a value: needs its __fnrec_
 // Where a function's value goes, for the thread check: a function whose
 // value only goes as an argument to parameters that are only stored in
 // globals that are not shared can never be called by code in a thread.
-var fn_vesc: [u8; 4096];                 // its value goes anywhere else
+var fn_vesc: [u8; 8192];                 // its value goes anywhere else
 var vu_count: i64;                       // values given as arguments:
 var vu_fn: [i64; 16384];                 // which function,
 var vu_to: [i64; 16384];                 // to which parameter: F * 8 + k
-var pe_esc: [u8; 32768];                 // parameter F * 8 + k used otherwise
+var pe_esc: [u8; 65536];                 // parameter F * 8 + k used otherwise
 var cg_vd_nodes: [i64; 256];             // argument nodes being emitted as such
 var cg_vd_n: i64;
 var cg_par_store: i64;                   // a parameter being stored in such a global
-var fn_indir: [i64; 4096];               // it makes an indirect call to any address
+var fn_indir: [i64; 8192];               // it makes an indirect call to any address
 var ie_count: i64;                        // its calls through a fn value:
-var ie_from: [i64; 65536];                // who calls,
-var ie_key: [i64; 65536];                 // and the shape of the call (cg_fn_key)
-var ie_slot: [i64; 65536];                // and the global or parameter it calls through, 0 none
+var ie_from: [i64; 262144];                // who calls,
+var ie_key: [i64; 262144];                 // and the shape of the call (cg_fn_key)
+var ie_slot: [i64; 262144];                // and the global or parameter it calls through, 0 none
 // Where the fn value in a global or a parameter can come from (cg_run.kr,
 // cg_slot_*): sl_dst takes what sl_src holds -- a function, another global
 // or parameter. A call through a slot all of whose sources are known
@@ -313,17 +326,17 @@ var sl_dst: [i64; 16384];
 var sl_src: [i64; 16384];
 var sl_full: i64;                         // too many to keep: none is trusted
 var sl_gopen: [u8; 4096];                 // global G took a value from elsewhere
-var sl_popen: [u8; 262144];               // parameter F * 64 + k likewise
-var fn_ncall: [i64; 4096];                // the direct calls of a function,
-var fn_nrec: [i64; 4096];                 // and those whose arguments were noted
-var fn_export: [u8; 4096];                // exported: called from outside with any arguments
-var fn_islam: [u8; 4096];                 // a fn written as a value (its record is its last parameter)
+var sl_popen: [u8; 524288];               // parameter F * 64 + k likewise
+var fn_ncall: [i64; 8192];                // the direct calls of a function,
+var fn_nrec: [i64; 8192];                 // and those whose arguments were noted
+var fn_export: [u8; 8192];                // exported: called from outside with any arguments
+var fn_islam: [u8; 8192];                 // a fn written as a value (its record is its last parameter)
 var sl_seen: [i64; 16384];                // a walk over the slots: those met
-var sl_found: [u8; 4096];                 // and the functions found
-var fn_reach: [i64; 4096];               // can run in a thread
+var sl_found: [u8; 8192];                 // and the functions found
+var fn_reach: [i64; 8192];               // can run in a thread
 var ce_count: i64;
-var ce_from: [i64; 65536];
-var ce_to: [i64; 65536];
+var ce_from: [i64; 262144];
+var ce_to: [i64; 262144];
 var cg_dyn_thread: i64;
 var cg_thread_tok: i64;
 
@@ -364,9 +377,9 @@ var cg_lmap_line: i64;                   // the line lmap_lookup gave back
 
 // --- texts lent to a call (cg_lend.kr) ---
 var ld_done: i64;                        // the masks are worked out
-var ld_mask: [i64; 4096];                // per function: its READ parameters,
-var ld_vmask: [i64; 4096];               // and its VIEW ones
-var ld_fixed: [i64; 4096];               // 1: described by the table
+var ld_mask: [i64; 8192];                // per function: its READ parameters,
+var ld_vmask: [i64; 8192];               // and its VIEW ones
+var ld_fixed: [i64; 8192];               // 1: described by the table
 var ld_np: i64;                          // the function being worked on:
 var ld_ptok: [i64; 64];                  // its parameters' names,
 var ld_ptext: i64;                       // which are texts,
@@ -389,10 +402,10 @@ var ld_lvtext: [i64; 512];               // and whether each says 'text'
 var ld_lvc: [i64; 512];                  // and what each carries
 var ld_plan_lit: i64;                    // ld_plan's answer
 var ld_plan_fresh: i64;
-var ld_mmask: [i64; 4096];               // per function: the parameters it changes in place, not keeps
-var ld_emask: [i64; 4096];               // the same while it is being found (ld_edits)
+var ld_mmask: [i64; 8192];               // per function: the parameters it changes in place, not keeps
+var ld_emask: [i64; 8192];               // the same while it is being found (ld_edits)
 var ld_emode: i64;                       // the walk lets a parameter be changed in place
-var ld_fresh: [i64; 4096];               // 1: a function of the table that returns a new text
+var ld_fresh: [i64; 8192];               // 1: a function of the table that returns a new text
 
 // --- texts a local owns (cg_lend.kr, lo_*) ---
 var ld_lmode: i64;                       // the walk follows the text locals too

@@ -25,8 +25,7 @@ fn ks_emit_b(v: i64) -> i64 {
     if cur_section == 1 {
         n = kasm_data_len;
         if ks_ult(n, KASM_DATA_MAX) == 0 {
-            kasm_error = 1;
-            return 0;
+            return ks_full(2);
         }
         ks_bs(&kasm_data + n, v);
         kasm_data_len += 1;
@@ -34,8 +33,7 @@ fn ks_emit_b(v: i64) -> i64 {
     }
     n = kasm_code_len;
     if ks_ult(n, KASM_CODE_MAX) == 0 {
-        kasm_error = 1;
-        return 0;
+        return ks_full(1);
     }
     ks_bs(&kasm_code + n, v);
     kasm_code_len += 1;
@@ -150,6 +148,20 @@ fn ks_unknown_label() -> i64 {
         return 0;
     }
     return ks_err_record(99, 0, 1);
+}
+
+// a table is full (dst 97, and which): said once, and before anything
+// else, since the label that did not fit looks like one defined nowhere
+fn ks_full(which: i64) -> i64 {
+    kasm_error = 1;
+    if kasm_full != 0 {
+        return 0;
+    }
+    kasm_full = which;
+    if err_count > 63 {
+        err_count = 63;
+    }
+    return ks_err_record(97, which, 0);
 }
 
 // a label defined a second time (dst 98), reported in pass one
@@ -448,7 +460,7 @@ fn ks_find_extern(p: i64, n: i64) -> i64 {
 fn ks_add_extref(sym: i64) -> i64 {
     var c: i64 = extref_count;
     if ks_ult(c, 512) == 0 {
-        return 0;
+        return ks_full(6);
     }
     ks_qs(&extref_at, c, ks_u32(ks_here()));
     ks_qs(&extref_sym, c, ks_u32(sym));
@@ -475,8 +487,7 @@ fn ks_add_label(p: i64, n: i64) -> i64 {
     }
     i = lbl_count;
     if ks_ult(i, KASM_LBL_MAX) == 0 || ks_ult(lbl_names_len + n + 2, KASM_NAMES_MAX) == 0 {
-        kasm_error = 1;                  // never dropped without a word
-        return 0;
+        return ks_full(3);               // never dropped without a word
     }
     h = ks_hash_of(p, n);
     ks_qs(&lbl_chain, i, ks_q(&lbl_hash, h));
@@ -496,7 +507,7 @@ fn ks_add_label(p: i64, n: i64) -> i64 {
     return 0;
 }
 
-// the bucket of a name: h = h * 31 + c, folded to 16 bits
+// the bucket of a name: h = h * 31 + c, folded to the size of the hash
 fn ks_hash_of(p: i64, n: i64) -> i64 {
     var h: i64 = 0;
     var i: i64 = 0;
@@ -504,7 +515,7 @@ fn ks_hash_of(p: i64, n: i64) -> i64 {
         h = (h << 5) - h + ks_b(p + i);
         i += 1;
     }
-    return (h ^ (h >>> 16)) & 0xFFFF;
+    return (h ^ (h >>> 16)) & (KASM_HASH_SIZE - 1);
 }
 
 fn ks_find_label(p: i64, n: i64) -> i64 {
@@ -537,8 +548,7 @@ fn ks_find_label(p: i64, n: i64) -> i64 {
 fn ks_add_fixup(lbl: i64, kind: i64) -> i64 {
     var c: i64 = fix_count;
     if ks_ult(c, KASM_FIX_MAX) == 0 {
-        kasm_error = 1;
-        return 0;
+        return ks_full(4);
     }
     ks_qs(&fix_at, c, ks_u32(ks_here()));
     ks_qs(&fix_label, c, ks_u32(lbl));
@@ -1310,8 +1320,7 @@ fn ks_add_equ(p: i64, n: i64, v: i64) -> i64 {
     }
     i = equ_count;
     if ks_ult(i, KASM_EQU_MAX) == 0 || ks_ult(equ_names_len + n + 2, KASM_EQU_NAMES) == 0 {
-        kasm_error = 1;                  // never dropped without a word
-        return 0;
+        return ks_full(5);               // never dropped without a word
     }
     ks_qs(&equ_name_off, i, ks_u32(equ_names_len));
     d = &equ_names + equ_names_len;

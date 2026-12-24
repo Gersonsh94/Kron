@@ -212,7 +212,7 @@ fn md_phases() -> i64 {
     }
     if n >= SRC_BUFFER_SIZE {
         // read_file stops at the buffer: a file this long was cut
-        md_say("ERROR: the source file is longer than 16 MB.\r\n");
+        md_say("ERROR: the source file is longer than 64 MB.\r\n");
         return 2;
     }
     var e: i64 = expand_imports(src, n, exp);
@@ -341,13 +341,13 @@ fn md_import_error() -> i64 {
     if k == 2 {
         m = "imports nest deeper than 16 levels, at '";
     } else if k == 3 {
-        m = "too many modules (more than 64, or more than 16 imports in one file), at '";
+        m = "too many modules (more than 128, or more than 32 imports in one file), at '";
     } else if k == 4 {
-        m = "the line map is full: more than 128 runs of lines from the imports, at '";
+        m = "the line map is full: more than 512 runs of lines from the imports, at '";
     } else if k == 5 {
-        m = "the program with its imports is longer than 16 MB, at '";
+        m = "the program with its imports is longer than 64 MB, at '";
     } else if k == 6 {
-        m = "a module is longer than 16 MB, or the modules are longer than 64 MB together, at '";
+        m = "a module is longer than 64 MB, or the modules are longer than 64 MB together, at '";
     }
     md_say(m);
     md_say(mn_addr(A_IMP_ERRNAME));

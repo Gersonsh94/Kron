@@ -18,13 +18,29 @@ acquire_domain "std_math.kr";
 acquire_domain "std_math.kr";
 acquire_domain "std_math.kr";
 acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
+acquire_domain "std_math.kr";
 kron_definitions
 
 // =========================================================================
-// NEGATIVE TEST: more than 16 imports in one file
+// NEGATIVE TEST: more than 32 imports in one file
 //
-// The import pass takes at most 16 acquire_domain lines from one file. The
-// seventeenth is an error that names the file, so the program is rejected.
+// The import pass takes at most 32 acquire_domain lines from one file. The
+// thirty-third is an error that names the file, so the program is rejected.
 // =========================================================================
 
 fn main() -> i64 {

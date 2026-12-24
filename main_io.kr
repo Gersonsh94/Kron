@@ -36,7 +36,7 @@ extern "kronc" {
     fn os_exepath(buf: i64, cap: i64) -> i64;
 }
 
-const MI_SRC_SIZE: i64 = 16777216;    // SRC_BUFFER_SIZE: one file at most
+const MI_SRC_SIZE: i64 = 67108864;    // SRC_BUFFER_SIZE: one file at most
 const MI_POOL: i64 = 67108864;        // 64 MB for the modules' bytes
 
 var mi_pool: [u8; 67108864];          // each module read takes its own place

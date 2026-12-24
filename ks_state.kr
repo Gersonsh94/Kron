@@ -16,20 +16,20 @@ kron_definitions
 
 // capacities: a program with the whole standard library, its failure-trace
 // labels and tables, is several times the size the first limits were set for
-const KASM_CODE_MAX: i64 = 8388608;
-const KASM_DATA_MAX: i64 = 4194304;
-const KASM_NAMES_MAX: i64 = 4194304;
-const KASM_LBL_MAX: i64 = 131072;
-const KASM_HASH_SIZE: i64 = 65536;
-const KASM_FIX_MAX: i64 = 524288;
+const KASM_CODE_MAX: i64 = 33554432;
+const KASM_DATA_MAX: i64 = 16777216;
+const KASM_NAMES_MAX: i64 = 16777216;
+const KASM_LBL_MAX: i64 = 524288;
+const KASM_HASH_SIZE: i64 = 262144;
+const KASM_FIX_MAX: i64 = 2097152;
 const KASM_EXT_MAX: i64 = 512;
 const KASM_EQU_MAX: i64 = 8192;
 const KASM_EQU_NAMES: i64 = 262144;
 
 // --- the output ---
-var kasm_code: [u8; 8388608];            // the machine code
+var kasm_code: [u8; 50397184];           // the machine code, then the data
 var kasm_code_len: i64;
-var kasm_data: [u8; 4194304];            // .data
+var kasm_data: [u8; 16777216];           // .data
 var kasm_data_len: i64;
 var kasm_org: i64;                       // 'org N' of a flat binary
 var kasm_org_set: i64;                   // the source said 'org'
@@ -37,23 +37,23 @@ var p1_data_base: i64;                   // where .data and .bss went in pass on
 var p1_bss_base: i64;
 var kasm_bss_len: i64;                   // .bss: reserved, not written
 
-// --- the labels: names packed, NUL-ended; a hash of 65536 chains ---
-var lbl_names: [u8; 4194304];
+// --- the labels: names packed, NUL-ended; a hash of 262144 chains ---
+var lbl_names: [u8; 16777216];
 var lbl_names_len: i64;
-var lbl_name_off: [i64; 131072];
-var lbl_addr: [i64; 131072];
-var lbl_section: [i64; 131072];          // 0 text, 1 data, 2 bss
-var lbl_pass: [i64; 131072];             // the pass that last defined it
+var lbl_name_off: [i64; 524288];
+var lbl_addr: [i64; 524288];
+var lbl_section: [i64; 524288];          // 0 text, 1 data, 2 bss
+var lbl_pass: [i64; 524288];             // the pass that last defined it
 var lbl_is_equ: i64;                     // the label being defined is an equ
-var lbl_hash: [i64; 65536];              // index + 1 of the newest in a bucket
-var lbl_chain: [i64; 131072];            // the one before it in its bucket
+var lbl_hash: [i64; 262144];             // index + 1 of the newest in a bucket
+var lbl_chain: [i64; 524288];            // the one before it in its bucket
 var lbl_count: i64;
 
 // --- references resolved after pass two ---
-var fix_at: [i64; 524288];               // where in the code the field sits
-var fix_label: [i64; 524288];
-var fix_addend: [i64; 524288];           // +N of a [rel label+N]
-var fix_kind: [i64; 524288];
+var fix_at: [i64; 2097152];               // where in the code the field sits
+var fix_label: [i64; 2097152];
+var fix_addend: [i64; 2097152];           // +N of a [rel label+N]
+var fix_kind: [i64; 2097152];
 var fix_count: i64;
 var cur_fix_kind: i64;
 var data_base: i64;
@@ -82,6 +82,7 @@ var tok_c: [u8; 512];                    // the second operand
 var cur_section: i64;                    // 0 text, 1 data, 2 bss
 var kasm_pass: i64;                      // 1 or 2
 var kasm_error: i64;
+var kasm_full: i64;                      // which table is full, 0 none (ks_full)
 var op_size: i64;                        // a 'byte'/'word'/'dword'/'qword' prefix
 var db_quote: i64;                       // the quote that opened a run of text
 var db_phase: i64;                       // 0 walking tok_b, 1 tok_c

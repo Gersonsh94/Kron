@@ -517,8 +517,8 @@ vectors, then the library.
 `acquire_domain` chains. Before pasting anything, `imp_resolve` walks the
 imports depth-first (the program's, each module's...) and builds one list in
 dependency order, without repeats and cutting cycles. It is pasted whole at
-the program's first `acquire_domain`. Limits: 64 modules in total, 16 levels
-of nesting (8 until std_http3), 16 imports per file. An import that does not exist stops the
+the program's first `acquire_domain`. Limits: 128 modules in total, 16 levels
+of nesting (8 until std_http3), 32 imports per file. An import that does not exist stops the
 compilation with its name.
 
 - Each module declares in its header what it uses. Whoever imports it does not
@@ -1561,17 +1561,16 @@ called `text_free` itself.
   before a delivery.
 
 ## Known limits, still to fix
-- Limits of the program (raised 2026-10-27): the source with its imports is
-  at most 16 MB (`SRC_BUFFER_SIZE`), the generated code 16 MB
+- Limits of the program (raised 2026-10-27 and 2026-12-24, all of them in the
+  manual, 23): the source with its imports is
+  at most 64 MB (`SRC_BUFFER_SIZE`), the generated code 64 MB
   (`CODE_BUFFER_SIZE`), the token table 64 MB (`TOKEN_BUFFER_SIZE`, which is
   2796202 tokens: a dense program hits it first, at about 2.8 M tokens) and
   the AST 256 MB (`AST_BUFFER_SIZE`). Past each one the compiler stops with a
-  message that names the limit; a source file longer than 16 MB is refused
-  with "the source file is longer than 16 MB" (it was cut in silence before).
-  Still open: at most 4096 functions per program (`CG_MAX_FUNCS`); past that
-  a call to a function that exists reports "unknown function", which is the
-  wrong message. Until the buffers go to Kron, a program that exceeds a limit
-  is split with `--module`, or trimmed.
+  message that names the limit; a source file longer than 64 MB is refused
+  with "the source file is longer than 64 MB" (it was cut in silence before).
+  At most 8192 functions per program (`CG_MAX_FUNCS`), with an error of its
+  own.
 - Expansion of imports, moved to Kron (imports.kr): the same text, the same
   line map and the same error codes as the assembly it replaces, checked on
   the 812 corpus files and on error cases (missing module, cycle, too deep,
@@ -2846,3 +2845,34 @@ Tests: `test_regname`, `test_regname_bad`.
 
 Tests: `test_bare` (RUNTESTS builds it; run in qemu it gives
 tests/bare/test_bare.txt as a `.efi`, after mbr.asm and after boot.asm), `test_cpu_bad`, `test_isrframe_bad`. Not tried on a real PC.
+
+# Limits for a large program, and calls that cost less (24-12-2026)
+
+The game engine reached them: 17 MB of ARM64 assembly, 78,557 labels.
+
+- **A table that is full is an error that names it.** Several stayed silent and
+  the program came out wrong: structs, enums, fields, enum members, globals,
+  functions kept as values, lists. `cg_table_full` says it, once. kasm called
+  a full label table "a label defined nowhere", and karm wrote its code past
+  the end of its buffer; both name the limit now.
+- **A name declared twice in a function with structs of two sizes** kept the
+  first one's slots, and the second wrote over other locals. `var_room` holds
+  how many slots a name has: a bigger one gets its own.
+- **Tables by function go with CG_MAX_FUNCS**, also those that hold several
+  entries for each: `pe_esc` (8), `sl_popen` (64).
+- The compiler reserves 1.35 GB of address space (0.87 before); it touches
+  what the program needs.
+- **The heap's lock is taken once there are threads.** `__kron_mt` is 0 until
+  the first `thread_start`, which sets it for good before the thread exists;
+  a library, or a program with functions C calls, starts at 1. The library
+  starts no thread with that lock held, so nothing is given that was not
+  taken. Only `HP_LOCK`: a program's own locks are always taken.
+- **list_get and list_set look at the list themselves** and call the long way
+  only for what is wrong. With the lock, reading an element takes about a
+  third of the time it did.
+- **A function of one line is computed where it is called** (cg_inline.kr), if
+  nothing in it can fail, call or branch: so no failure loses its place, and
+  the order of what happens is the same. Its arguments go to slots of the
+  caller's frame, integers and reals apart. No division of integers.
+
+Tests: `test_inline`, `test_enums_many_bad`, `test_globals_many_bad`.

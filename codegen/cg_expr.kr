@@ -341,7 +341,7 @@ fn cg_global_note(d: ptr<Ast>) -> i64 {
     }
     i = g_count;
     if i >= CG_MAX_GLOBALS {
-        return 0;
+        return cg_table_full(d.data, "too many global variables in the program (4096 at most): ", "  hint: put several in one struct or one array\r\n");
     }
     if d.node_type == AST_VAR_DECL && cg_decl_infer_real(d) != 0 {
         c = d.col;
@@ -709,6 +709,7 @@ fn cg_find_func(t: i64) -> i64 {
 // the index of a local, from the last declared backwards, -1 when none
 fn cg_find_var_idx(t: i64) -> i64 {
     var i: i64 = var_count - 1;
+    if in_bound != 0 { return in_find(t); }
     while i >= 0 {
         if tok_equal(t, cg_q(&var_toks, i)) == 1 {
             return i;

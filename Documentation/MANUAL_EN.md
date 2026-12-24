@@ -2006,6 +2006,16 @@ written out. A function outside it is named in
 | Results per function | 6 |
 | Locks | 16 |
 | Thread stack (Linux, macOS, web) | 1 MB |
+| Modules in a program; imports in a file; nesting | 128; 32; 16 |
+| Functions; structs; enums | 8192; 1024; 1024 |
+| Global variables; struct fields; enum members | 4096; 4096; 4096 |
+| Locals per function | 1024 |
+| Lists, maps and slices: globals; struct fields; locals per function | 1024; 1024; 256 |
+| The source with its imports; the assembly it becomes | 64 MB; 64 MB |
+| Machine code; data; labels (Windows, Linux x86-64) | 32 MB; 16 MB; 524288 |
+| Machine code; data; labels (ARM64) | 32 MB; 16 MB; 262143 |
+
+Past any of them the compiler stops and names the limit.
 
 - Loops are made faster without changing what they do: `while i < N`
   with `i` counting up from a number 0 or more, `N` a number or a const,
@@ -2016,6 +2026,11 @@ written out. A function outside it is named in
   time, each computed in f64 as the one-at-a-time loop computes it (f32
   arrays widened and narrowed), the rest and any failing element one at a
   time as before.
+- A function that is one `return` of its `i64` or `f64` parameters, plain
+  globals and numbers with `+ - * & | ^ << >> >>>` (reals: `+ - * /`) is
+  computed where it is called, with no call (not with `--debug`).
+- Texts, lists and maps take a lock only once the program has started a
+  thread.
 - Reals print with six decimals; from 2⁶³ up they print as `d.dddddde+N`.
   A real inside `+` with a text, or inside a printed list or map, prints
   with the digits it needs: `2.5`, `1.62`.

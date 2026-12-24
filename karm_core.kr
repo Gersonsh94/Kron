@@ -77,14 +77,18 @@ extern "kronc" {
     fn kq_dc() -> i64;
 }
 
-const KA_LBL_MAX: i64 = 65535;
-const KA_HASH_MASK: i64 = 131071;
+const KA_LBL_MAX: i64 = 262143;
+const KA_HASH_MASK: i64 = 524287;
+const KA_POOL_MAX: i64 = 16777216;    // the bytes of the labels' names
 const KA_REL_MAX: i64 = 262144;
-const KA_MOVSZ_MAX: i64 = 1048575;
+const KA_MOVSZ_MAX: i64 = 4194303;
+const KA_CODE_MAX: i64 = 33554432;
+const KA_DATA_MAX: i64 = 16777216;
 
-var kc_code: [u8; 8388608];       // code; karm_build_image appends the data
-var kc_data: [u8; 4194304];
+var kc_code: [u8; 50397184];      // 32 MB of code; karm_build_image appends the data
+var kc_data: [u8; 16777216];
 var kc_code_len: i64;
+var kc_full_said: i64;            // a table is full: said once
 var kc_data_len: i64;
 var kc_bss_len: i64;
 var kc_final_code: i64;           // section lengths at the end of pass one
@@ -119,7 +123,7 @@ var kc_err_lines: [i64; 64];
 var kc_err_kind: [i64; 64];
 var kc_err_mnem: [u8; 1024];
 var kc_movseq: i64;
-var kc_movsz: [u8; 1048576];
+var kc_movsz: [u8; 4194304];
 var kc_unres_f: i64;
 var kc_ep: i64;                   // expression cursor
 var kc_everr: i64;
@@ -131,13 +135,13 @@ var kc_shamt_v: i64;              // kc_shiftop: the amount
 var kc_item_f: i64;               // kc_item found one
 // labels
 var kc_lb_count: i64;
-var kc_lb_noff: [i64; 65536];
-var kc_lb_nlen: [i64; 65536];
-var kc_lb_sec: [i64; 65536];
-var kc_lb_val: [i64; 65536];
-var kc_lb_pool: [u8; 2097152];
+var kc_lb_noff: [i64; 262144];
+var kc_lb_nlen: [i64; 262144];
+var kc_lb_sec: [i64; 262144];
+var kc_lb_val: [i64; 262144];
+var kc_lb_pool: [u8; 16777216];
 var kc_lb_pool_len: i64;
-var kc_lb_hash: [u8; 524288];     // u32 each: the label + 1
+var kc_lb_hash: [u8; 2097152];     // u32 each: the label + 1
 // the memory operand, filled by kc_mem
 var kc_km_base: i64;
 var kc_km_kind: i64;              // 0 [Xn], 1 [Xn, #imm], 2 [Xn, Rm{, ext}]
@@ -288,6 +292,7 @@ fn kc_assemble(text: i64, len: i64) -> i64 {
     kc_src = text;
     kc_len = len;
     kc_err_count = 0;
+    kc_full_said = 0;
     kc_reset_labels();
     kc_final_code = 0;
     kc_final_data = 0;
@@ -367,6 +372,10 @@ fn kc_get_error_text(i: i64) -> i64 {
     if k == 5 { return "label defined twice"; }
     if k == 6 { return "needs a value known on the first pass"; }
     if k == 7 { return "immediate cannot be encoded as an ARM64 bit mask"; }
+    if k == 8 { return "too many labels in the program (262143, or 16 MB of names, at most)"; }
+    if k == 10 { return "more than 32 MB of machine code"; }
+    if k == 11 { return "more than 16 MB of data"; }
+    if k == 9 { return "too many addresses in the program's data (262144 at most)"; }
     return "unknown section";
 }
 
@@ -750,7 +759,7 @@ fn kc_reset_labels() -> i64 {
     kc_lb_pool_len = 0;
     var h: i64 = &kc_lb_hash;
     var i: i64 = 0;
-    while i < 524288 {
+    while i < 2097152 {
         kc_p64(h + i, 0);
         i = i + 8;
     }
@@ -795,7 +804,8 @@ fn kc_find_exact(name: i64, len: i64) -> i64 {
 // a new label: its index, -1 when the table is full
 fn kc_add_label(name: i64, len: i64) -> i64 {
     var n: i64 = kc_lb_count;
-    if n >= KA_LBL_MAX {
+    if n >= KA_LBL_MAX || kc_lb_pool_len + len + 1 > KA_POOL_MAX {
+        kc_full(8);
         return -1;
     }
     var off: i64 = kc_lb_pool_len;
@@ -923,11 +933,22 @@ fn kc_pc() -> i64 {
 // emission
 // -------------------------------------------------------------------------
 
+// no room left: said once
+fn kc_full(kind: i64) -> i64 {
+    if kc_full_said != 0 {
+        return 0;
+    }
+    kc_full_said = 1;
+    return kc_err(kind);
+}
+
 fn kc_emit32(w: i64) -> i64 {
     if kc_sec == 0 {
+        if kc_code_len >= KA_CODE_MAX { return kc_full(10); }
         kc_p32(&kc_code + kc_code_len, w);
         kc_code_len = kc_code_len + 4;
     } else if kc_sec == 1 {
+        if kc_data_len + 4 > KA_DATA_MAX { return kc_full(11); }
         kc_p32(&kc_data + kc_data_len, w);
         kc_data_len = kc_data_len + 4;
     } else {
@@ -938,9 +959,11 @@ fn kc_emit32(w: i64) -> i64 {
 
 fn kc_emit8(b: i64) -> i64 {
     if kc_sec == 0 {
+        if kc_code_len >= KA_CODE_MAX { return kc_full(10); }
         kc_p8(&kc_code + kc_code_len, b);
         kc_code_len = kc_code_len + 1;
     } else if kc_sec == 1 {
+        if kc_data_len + 4 > KA_DATA_MAX { return kc_full(11); }
         kc_p8(&kc_data + kc_data_len, b);
         kc_data_len = kc_data_len + 1;
     } else {
@@ -1723,6 +1746,8 @@ fn kc_note_reloc() -> i64 {
         if kc_rel_n < KA_REL_MAX {
             kc_put(&kc_rel_off, kc_rel_n, kc_data_len);
             kc_rel_n = kc_rel_n + 1;
+        } else {
+            kc_full(9);
         }
     } else if kc_sec == 0 {
         kc_rel_text = kc_rel_text + 1;

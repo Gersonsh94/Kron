@@ -67,17 +67,18 @@ var prs_chain_head: i64;           // the splice chain of var a, b = f()
 var prs_chain_tail: i64;
 
 // --- names whose v[i] becomes a call: slice<T>, list<T>, map<T> ---
-var par_slice_toks: [i64; 64];     // in the function being parsed
-var par_slice_kind: [i64; 64];     // collection kind | element tag << 8
-var par_slice_stok: [i64; 64];     // list<S>: S
+var par_slice_toks: [i64; 256];     // in the function being parsed
+var par_slice_kind: [i64; 256];     // collection kind | element tag << 8
+var par_slice_stok: [i64; 256];     // list<S>: S
 var par_slice_n: i64;
-var par_gcoll_toks: [i64; 256];    // the globals
-var par_gcoll_kind: [i64; 256];
-var par_gcoll_stok: [i64; 256];
+var par_gcoll_toks: [i64; 1024];    // the globals
+var par_gcoll_kind: [i64; 1024];
+var par_gcoll_stok: [i64; 1024];
 var par_gcoll_n: i64;
-var par_fcoll_toks: [i64; 256];    // struct fields that are a list, a map or a slice
-var par_fcoll_kind: [i64; 256];
-var par_fcoll_stok: [i64; 256];
+var par_coll_full: i64;            // 1: one of these tables is full (par_custom_msg says which)
+var par_fcoll_toks: [i64; 1024];    // struct fields that are a list, a map or a slice
+var par_fcoll_kind: [i64; 1024];
+var par_fcoll_stok: [i64; 1024];
 var par_fcoll_n: i64;
 var par_coll_field: i64;           // 1: par_coll_add files a struct's field
 var par_coll_stok: i64;            // S of the entry made / found last
@@ -147,7 +148,7 @@ const PT_SLICEF_SET: i64 = 18;
 // =========================================================================
 
 const NG_MAXDECL: i64 = 16384;
-const NG_MAXMOD: i64 = 72;
+const NG_MAXMOD: i64 = 136;
 const NG_MAXT: i64 = 512;
 const NG_MAXI: i64 = 4096;
 const NG_MAXTOK: i64 = 2796202;     // TOKEN_BUFFER_SIZE / TOKEN_SIZE, rounded down
@@ -160,10 +161,10 @@ var ng_err_tok: i64;               // the token an error is about
 var ng_err_msg: i64;
 
 // --- modules ---
-var ng_mod_name: [i64; 72];        // the file's name without .kr
-var ng_mod_len: [i64; 72];
-var ng_mod_alias: [i64; 72];       // the program's name for it, or 0
-var ng_mod_alen: [i64; 72];
+var ng_mod_name: [i64; 136];        // the file's name without .kr
+var ng_mod_len: [i64; 136];
+var ng_mod_alias: [i64; 136];       // the program's name for it, or 0
+var ng_mod_alen: [i64; 136];
 var ng_nmod: i64;
 var ng_tokmod: [u8; 2796202];       // which module each token is from
 var ng_tokflag: [i64; 2796202];     // template t starts here: t + 1

@@ -293,7 +293,9 @@ fn par_coll_add(name: i64, kind: i64) -> i64 {
     var i: i64 = 0;
     if par_coll_field != 0 {
         i = par_fcoll_n;
-        if i >= 256 {
+        if i >= 1024 {
+            par_coll_full = 1;
+            par_custom_msg = "too many struct fields that are lists, maps or slices (1024 at most), before this";
             return 0;
         }
         tset(&par_fcoll_toks, i, name);
@@ -304,7 +306,9 @@ fn par_coll_add(name: i64, kind: i64) -> i64 {
     }
     if par_in_fn == 0 {
         i = par_gcoll_n;
-        if i >= 256 {
+        if i >= 1024 {
+            par_coll_full = 1;
+            par_custom_msg = "too many global variables that are lists, maps or slices (1024 at most), before this";
             return 0;
         }
         tset(&par_gcoll_toks, i, name);
@@ -314,7 +318,9 @@ fn par_coll_add(name: i64, kind: i64) -> i64 {
         return 0;
     }
     i = par_slice_n;
-    if i >= 64 {
+    if i >= 256 {
+        par_coll_full = 1;
+        par_custom_msg = "too many locals in one function that are lists, maps or slices (256 at most), before this";
         return 0;
     }
     tset(&par_slice_toks, i, name);
@@ -788,7 +794,7 @@ fn prs_run() -> i64 {
             par_hdr_phase = 0;
         } else {
             decl = prs_top_level();
-            if decl == 0 {
+            if decl == 0 || par_coll_full != 0 {
                 return 0;
             }
             if prog.left == 0 {
