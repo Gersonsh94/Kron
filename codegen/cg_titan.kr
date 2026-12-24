@@ -1,6 +1,7 @@
 kron_program
 kron_domain cg_titan;
 kron_imports
+acquire_domain "codegen/cg_bare.kr";
 kron_definitions
 
 // =========================================================================
@@ -152,7 +153,8 @@ fn cg_boot(n: ptr<Ast>) -> i64 {
         }
         e = e.right;
     }
-    return emit_cstr("    ret\n");
+    emit_cstr("    ret\n");
+    return cg_boot_entry(n);
 }
 
 // M03 - the paging hierarchy as exported data:
@@ -183,12 +185,13 @@ fn cg_routine_head(frame: i64) -> i64 {
     return emit_cstr("\n");
 }
 
-// M04 - an interrupt handler, executable: global __isr_<name> /
-// __isr_<name>: push rbp ... body ... iretq, and its vector exported as
-// __isrvec_<name>
+// M04 - an interrupt handler: its body, __isrbody_<name>, a function that
+// gets the address of the frame, and its vector exported as __isrvec_<name>.
+// What the IDT points to, __isr_<name>, is written at the end (cg_bare.kr).
 fn cg_isr_routine(n: ptr<Ast>) -> i64 {
     var ret: i64 = 0;
     var frame: i64 = 0;
+    var off: i64 = 0;
     if n.left != 0 {
         emit_cstr("section .data\n");
         emit_cstr("global ");
@@ -203,23 +206,38 @@ fn cg_isr_routine(n: ptr<Ast>) -> i64 {
         emit_cstr("\n");
     }
     emit_cstr("section .text\n");
+    ir_begin();
+    kt_on = 0;
+    kt_cur = n;
+    cg_cur_fn = -1;
+    cg_lp_fn = n.right;
+    lp_nsafe = 0;
     var_count = 0;
+    cur_ret_float = 0;
+    cur_fn_multi = 0;
+    cg_cur_sret = -1;
     ret = new_label();
     cur_ret_id = ret;
-    frame = cg_routine_frame(n.right);
-    emit_cstr("global ");
-    emit_cstr("__isr_");
+    frame = cg_routine_frame(n.right) + 16;
+    emit_cstr("__isrbody_");
     emit_tok(n.data);
-    emit_cstr("\n");
-    emit_cstr("__isr_");
-    emit_tok(n.data);
-    emit_cstr(":\n");
-    cg_routine_head(frame);
+    emit_cstr(":\n    push rbp\n    mov rbp, rsp\n");
+    ir_ctl(IR_FRAME, frame);
+    pending_struct = -1;
+    cg_add_fresh = 1;
+    off = cg_add_var(cg_tok(CT_TMP), 1);
+    cg_add_fresh = 0;
+    cg_isr_slot = off;
+    emit_cstr("    mov [rbp-");
+    emit_u32(off);
+    emit_cstr("], rcx\n");
     cg_emit(n.right);
+    cg_isr_slot = 0;
     ir_ctl(IR_RETLBL, ret);
-    emit_cstr("    mov rsp, rbp\n");
-    emit_cstr("    pop rbp\n");
-    return emit_cstr("    iretq\n");
+    emit_cstr("    mov rsp, rbp\n    pop rbp\n    ret\n");
+    cg_frame_fit();
+    ir_end();
+    return 0;
 }
 
 // the declarative modules: __cfg_<name>_count, _keys (the property names),

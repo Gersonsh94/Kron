@@ -1,0 +1,10 @@
+kron_program
+kron_domain test_isrframe_bad;
+kron_imports
+kron_definitions
+
+// isr_frame() outside an isr: there is no frame to read. Refused.
+
+fn main() -> i64 {
+    return isr_frame();
+}

@@ -48,6 +48,7 @@ extern "kronc" {
 }
 
 var pw_gui: i64;                      // 1: the GUI subsystem (--window)
+var pw_uefi: i64;                     // 1: for the firmware (--target=uefi)
 var pw_dll: i64;                      // 1: a DLL (--lib)
 var pw_dll_file: i64;                 // the DLL's own name, without its folder
 
@@ -57,6 +58,11 @@ fn pw_set_flags(gui: i64, dll: i64, file: i64) -> i64 {
     pw_dll = dll;
     pw_dll_file = file;
     return 0;
+}
+
+fn pw_set_uefi() -> i64 {
+    pw_uefi = 1;
+    return pw_set_flags(0, 0, 0);
 }
 
 fn pw_flag_gui() -> i64 {
@@ -330,6 +336,11 @@ fn pw_dll_tables() -> i64 {
     var page: i64 = 0;
     var rel_dir: i64 = 0;
     var rel_size: i64 = 0;
+    if pw_uefi != 0 {
+        // no exports, only the relocations
+        pw_zero(pw_buf + pw_idata_foff + pw_idata_size, 65536);
+        return pw_relocs((pw_idata_size + 3) & (0 - 4));
+    }
     n = cgk_export_count();
     pw_exp_n = n;
     // the order of the names: a sort of their numbers, by insertion
@@ -424,8 +435,19 @@ fn pw_dll_tables() -> i64 {
     // DataDirectory[0], the exports
     pw_put32(320, pw_exp_dir + pw_idata_rva);
     pw_put32(324, pw_exp_size);
-    // ---- the base relocations ----
-    r14 = (r14 + 3) & (0 - 4);
+    return pw_relocs((r14 + 3) & (0 - 4));
+}
+
+// the base relocations of every 'dq label', from there on in .idata
+fn pw_relocs(at: i64) -> i64 {
+    var r14: i64 = at;
+    var i: i64 = 0;
+    var fixn: i64 = 0;
+    var lbl: i64 = 0;
+    var rva: i64 = 0;
+    var page: i64 = 0;
+    var rel_dir: i64 = 0;
+    var rel_size: i64 = 0;
     pw_rel_dir = r14;
     rel_dir = r14;
     pw_rel_page = -1;
@@ -727,8 +749,23 @@ fn pe_write(buf: i64) -> i64 {
         pw_put64(pw_iat_rva - pw_idata_rva + pw_idata_foff + i * 8, pw_q(&pw_hint, i));
         i += 1;
     }
-    if dllflag != 0 {
+    if dllflag != 0 || pw_uefi != 0 {
         pw_dll_tables();
+    }
+    if pw_uefi != 0 {
+        // a program of the firmware's: loaded where it likes, no imports
+        pw_put16(206, 34);                // EXEC | LARGE_ADDR
+        pw_put16(276, 10);                // EFI application
+        pw_put16(278, 320);               // relocated, no code in the data
+        pw_put32(328, 0);
+        pw_put32(332, 0);
+        pw_put32(416, 0);
+        pw_put32(420, 0);
+        if pw_rel_size == 0 {
+            pw_put32(360, 0);             // nothing to correct
+        }
+        pw_put64(528, 109330211107374);   // ".reloc" (the first 8 bytes)
+        pw_put32(564, 1107296320);        // R+INIT_DATA+DISCARDABLE
     }
     // .idata sizes
     pw_put32(536, pw_idata_size);

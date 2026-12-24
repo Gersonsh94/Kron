@@ -45,6 +45,7 @@ optimization is in Kron. Parts 1 to 5:
 | HTTPS (23-12-2026) | std_http: HTTP and HTTPS requests through WinHTTP (Windows) and libcurl (macOS, Linux); certificates checked by the system, redirects, timeouts, downloads to a file. The compiler is unchanged |
 | Web servers, names, texts changed by functions (23-12-2026) | std_server: an HTTP server in threads (fields, forms, cookies, files with ranges and ETag, connections kept), std_tls: its https on Linux through OpenSSL; std_dns: TCP by name; std_http on the web target through the browser. Compiler: a text local given to a function of the program that changes it in place and does not keep it stays owned and is freed (it leaked), and what such a function builds counts as new |
 | WebSockets (23-12-2026) | std_websocket: a client, ws and wss (libcurl on Linux and macOS, Schannel on Windows, the browser's on the web target); std_server_ws: on std_server, looked after by a few threads, with rooms; std_ws: the protocol (RFC 6455, permessage-deflate RFC 7692); std_deflate: DEFLATE both ways. Linux ARM64: the system call poll (net_wait, std_server) answered -1, since that kernel only has ppoll: translated now |
+| Kernels without assembly (24-12-2026) | the processor's instructions as functions (`cpu_load_idt`, `cpu_read_cr`, `cpu_id`...), `isr` that keeps every register, with `&Name`, `isr_frame()` and `isr_error()`; arrays checked and `fail` in `--bare`; ports of 16 and 32 bits; functions as values in an image loaded anywhere; `boot` blocks called; `--target=uefi`. Run in qemu, from UEFI and from a flat image |
 | Any name for a function (24-12-2026) | `bl`, `sp`, `rax`, `times`, `db`, `ExitProcess`...: a function may be called like a register, a word of the assembler or a function of Windows |
 | HTTP/3 (24-12-2026) | std_quic (QUIC version 1 over UDP, with its own TLS 1.3 handshake, std_quic_tls), std_cipher (the system's cryptography: libcrypto, CNG), std_qpack; std_http3: `server_http3` for std_server; std_http3_client: `http3_get` and connections. Against Chromium and aioquic both ways, with loss and disorder, 13,000 malformed packets; Windows (wine), Linux and ARM64. Compiler: imports nest up to 16 levels |
 | TLS everywhere, HTTP/2 (23-12-2026) | std_tls on Windows (Schannel, std_tls_win) and macOS (OpenSSL or LibreSSL) as on Linux; HTTP/2 for std_server (std_http2, std_hpack), chosen by ALPN: h2spec 146 of 147, one skipped; std_http and std_websocket on phones: TLS by Java on Android, by CFStream on iOS (std_phone_net), HTTP/1.1 in Kron over it (std_http_own). Libraries: PT_GNU_STACK; a thread can keep its own stack (Java wants it). macOS: fcntl's O_NONBLOCK, the timeouts and broadcast of a socket, socketpair |
@@ -623,7 +624,7 @@ Ordered by how much each one enables:
    GoLink everywhere, tests included; the own MBR boots (BUILDOS.bat).
 2. **Under way since 19-10-2026**: the compiler in Kron, part by part. The
    lexer is done.
-3. **UEFI** — the MBR covers BIOS machines; new PCs boot through UEFI.
+3. **UEFI** — done 24-12-2026 (`--target=uefi`): the MBR covers BIOS machines.
 4. **Parameters beyond the fourth** — the ABI requires passing them on the stack.
 5. **Register allocation** — everything currently goes to the stack; this is
    where the most performance is left unclaimed.

@@ -95,9 +95,11 @@ set SLOWLIST=tri bmp solidcube cube3d
 REM ---- Tests that must only COMPILE (declarations, no main) ----
 set COMPILELIST=test_arena test_mmu2 test_mmu3 test_pool test_boot2
 set COMPILELIST=%COMPILELIST% kron_alloc
+REM  kernels: built for --target=uefi (test_bare.kr says how to run it)
+set BARELIST=test_bare
 
 REM ---- Negative tests: the compiler MUST reject them ----
-set BADLIST=test_bad_syntax test_arena_bad test_arena_dup test_arena_zero test_arenatok_bad test_mmu_bad test_pgf_bad test_pool_bad test_boot_bad test_arena_ovl
+set BADLIST=test_bad_syntax test_arena_bad test_arena_dup test_arena_zero test_arenatok_bad test_mmu_bad test_pgf_bad test_pool_bad test_boot_bad test_arena_ovl test_cpu_bad test_isrframe_bad
 REM  --- diagnostics: each one exercises a different message ---
 REM    test_diag   parser, 'expected X, found Y'
 REM    test_diag2  semantic, 'undeclared name'
@@ -159,6 +161,7 @@ if "%SLOW%"=="1" (
 echo.
 echo --- compile and assemble only ^(no main^) ---
 for %%T in (%COMPILELIST%) do call :comptest %%T
+for %%T in (%BARELIST%) do call :baretest %%T
 
 echo.
 echo --- negative tests ^(must be rejected^) ---
@@ -326,6 +329,20 @@ if not exist "%TMPDIR%\%N%_c.exe" (
 del "%TMPDIR%\%N%_c.exe" >nul 2>&1
 
 echo   PASS  %N%  ^(compiles and assembles^)
+set /a PASS+=1
+goto :eof
+
+:baretest
+set "N=%~1"
+if exist "%TMPDIR%\%N%.efi" del "%TMPDIR%\%N%.efi" >nul 2>&1
+"%JC%" "%N%.kr" --target=uefi -o "%TMPDIR%\%N%.efi" >"%TMPDIR%\%N%.build" 2>&1
+if not exist "%TMPDIR%\%N%.efi" (
+    echo   FAIL  %N%  ^(does not build for UEFI - see %TMPDIR%\%N%.build^)
+    set /a FAIL+=1
+    goto :eof
+)
+del "%TMPDIR%\%N%.efi" >nul 2>&1
+echo   PASS  %N%  ^(builds for UEFI^)
 set /a PASS+=1
 goto :eof
 

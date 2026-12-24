@@ -37,6 +37,8 @@ fn cg_run(root: ptr<Ast>) -> i64 {
         cg_emit_hdr();
         cg_emit_hdrtrace();
     }
+    var text_at: i64 = cg_ptr;               // what follows is the program's
+    cg_isr_slot = 0;
     // the pre-pass: every function name, so &fn resolves in any order;
     // structs and enums, so a field may be of a type declared further down;
     // every global with its 'shared' mark; the extern blocks
@@ -152,7 +154,9 @@ fn cg_run(root: ptr<Ast>) -> i64 {
             cg_emit_hdrlib_win();
         }
     }
+    cg_isr_stubs(text_at);
     cg_emit_fnrecs();
+    cg_bare_end();
     cg_emit_extrecs();
     if cg_had_error != 0 {
         return 0 - dbg_which;

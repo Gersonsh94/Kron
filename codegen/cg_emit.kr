@@ -636,6 +636,11 @@ fn cg_e_addr(n: ptr<Ast>) -> i64 {
             emit_fn(n.data);
             return emit_cstr("]\n");
         }
+        if cg_find_global(n.data) == -1 && cg_block_named(n.data, AST_ISR_DEF) != 0 {
+            emit_cstr("    lea rax, [rel __isr_");   // what goes in the IDT
+            emit_tok(n.data);
+            return emit_cstr("]\n");
+        }
         cg_emit_gpre("    lea rax, [rel __g_");
         cg_emit_gtok(n.data);
         emit_cstr("]\n");
@@ -1221,6 +1226,7 @@ fn cg_e_call(n: ptr<Ast>) -> i64 {
     if cg_c_call(n) != 0 { return 0; }       // c_call(p, ...): C at an address
     if cg_list_call(n) != 0 { return 0; }    // on a list<S>: the _n versions
     if cg_intrinsic(n) != 0 { return 0; }    // vec4_add(...) and the like
+    if cg_bare_call(n) == 1 { return 0; }    // the processor's, a boot block
     kind = cg_call_kind(n);                  // 0 a function, 1 through a value
     if kind == 2 {
         return 0;                            // no such function: reported

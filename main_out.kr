@@ -53,6 +53,8 @@ extern "kronc" {
     fn ks_build_image() -> i64;
     fn ksk_code() -> i64;
     fn ksk_error_count() -> i64;
+    fn ksk_ext_count() -> i64;
+    fn ksk_ext_name(i: i64) -> i64;
     fn ksk_error_line_at(i: i64) -> i64;
     fn ksk_error_mnem(i: i64) -> i64;
     fn ksk_error_dst(i: i64) -> i64;
@@ -77,6 +79,7 @@ extern "kronc" {
     fn xarm_error_insn() -> i64;
     // the writers
     fn pe_write(buf: i64) -> i64;
+    fn pw_set_uefi() -> i64;
     fn el_write(out: i64) -> i64;
     fn el_write_so(out: i64, arm: i64) -> i64;
     fn el_write_arm(out: i64) -> i64;
@@ -270,7 +273,7 @@ fn mx_output() -> i64 {
     if t == T_WEB && s == 0 {
         return mx_web_out();
     }
-    if s == 0 && (t == T_PE || t == T_ELF) {
+    if s == 0 && (t == T_PE || t == T_ELF || t == T_UEFI) {
         return mx_direct_exe(t);
     }
     return mx_write_asm();
@@ -491,6 +494,18 @@ fn mx_direct_exe(t: i64) -> i64 {
     // --window: no console; --lib: a DLL, which needs its own name,
     // without its folder
     var file: i64 = 0;
+    if t == T_UEFI {
+        // a .efi: nobody is there to give it a function it does not have
+        if ksk_ext_count() != 0 {
+            mx_say("\r\nERROR: without an operating system there is no '");
+            mx_say(ksk_ext_name(0));
+            mx_say("'\r\n  hint: the runtime's texts, lists, threads and files need one\r\n");
+            return 1;
+        }
+        pw_set_uefi();
+        mx_ext(".efi");
+        return mx_direct_name(pe_write(code));
+    }
     if lib != 0 {
         mx_ext(".dll");
         mc_build_bin_name();

@@ -133,6 +133,7 @@ fn kt_fn_begin(n: i64) -> i64 {
     if cg_bare == 0 {
         kt_on = 1;
     }
+    kt_cur = n;
     kt_cnt = 0;
     kt_last = 0;
     kt_pend = 0;
@@ -143,7 +144,7 @@ fn kt_fn_begin(n: i64) -> i64 {
 
 // the statement's line becomes the pending one
 fn kt_mark(s: ptr<Ast>) -> i64 {
-    if kt_on == 0 || s == 0 {
+    if s == 0 || (kt_on == 0 && cg_bare == 0) {
         return 0;
     }
     if s.line != 0 {
@@ -182,6 +183,9 @@ fn kt_flush() -> i64 {
 // the call to __fail_raise, with r8 = the address just after it, so the
 // trace knows the line that failed
 fn kt_failcall() -> i64 {
+    if cg_bare != 0 && cg_as_module == 0 {
+        return cg_bare_failcall();
+    }
     kt_flush();
     emit_cstr("    lea r8, [rel .kx");
     emit_u32(kt_x);

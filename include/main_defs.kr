@@ -60,5 +60,6 @@ const T_BARE: i64 = 3;
 const T_ARM64: i64 = 4;
 const T_WEB: i64 = 5;
 const T_MACOS: i64 = 6;
+const T_UEFI: i64 = 7;                // bare metal, in a .efi file
 
 const LMAP_MAX: i64 = 128;            // runs of lines in the line map

@@ -185,6 +185,9 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     // main also gives the globals whose first value is not a plain number
     // that value, before anything else runs
     if cg_is_entry(n.data) != 0 {
+        if cg_bare != 0 && cg_as_module == 0 {
+            emit_cstr("    call __bare_init\n");
+        }
         cg_emit_global_inits();
     }
     lo_begin();                          // the texts its locals own (cg_lend.kr)
@@ -198,7 +201,12 @@ fn cg_function(n: ptr<Ast>) -> i64 {
         if cg_target == TARGET_ELF {
             emit_cstr("    mov rcx, rax\n    call __main_exit\n");
         } else if cg_bare != 0 {
-            emit_cstr("    cli\n    hlt\n");
+            // a failure nobody took is said; hlt ends with an interrupt that
+            // cannot be masked: once more
+            if cg_as_module == 0 {
+                emit_cstr("    call __fail_left\n");
+            }
+            emit_cstr("    cli\n.kend:\n    hlt\n    jmp .kend\n");
         } else {
             emit_cstr("    mov rcx, rax\n    sub rsp, 32\n    call __main_exit\n");
         }

@@ -127,7 +127,7 @@ fn mc_scan_flag(k: i64) -> i64 {
     return 0;
 }
 
-// --target=windows | linux | linux-arm64 | macos | web | krn | bare |
+// --target=windows | linux | linux-arm64 | macos | web | krn | bare | uefi |
 // android | ios (default: windows); --bare is kept as a shorthand for
 // --target=bare. Anything else after --target= is 255: an error, never a
 // silent Windows build.
@@ -169,6 +169,7 @@ fn mc_target_name(t: i64) -> i64 {
         return T_MACOS;
     }
     if mc_word(t, "bare") != 0 { return T_BARE; }
+    if mc_word(t, "uefi") != 0 { return T_UEFI; }
     return 255;
 }
 

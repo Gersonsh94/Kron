@@ -1,0 +1,32 @@
+start
+cpuid 1
+values 56
+boot 1
+cr0 51
+taken
+fail: index out of range
+hint: the index has to go from 0 to the array size minus one
+  at get (test_bare.kr:70)
+fail: no such control register
+hint: they are 0, 2, 3, 4 and 8
+  at cpu_read_cr, cpu_write_cr
+same 1
+hits 50
+error 64
+page 0
+address 1
+were on 0
+spoiled 0
+halt 1
+were on 1
+waits 1
+long mode 5
+msr 1
+pci 1
+fail: index out of range
+hint: the index has to go from 0 to the array size minus one
+  at get (test_bare.kr:70)
+fail: index out of range
+hint: the index has to go from 0 to the array size minus one
+  at get (test_bare.kr:70)
+end

@@ -39,7 +39,7 @@ kronc.exe program.kr --target=web              program.wasm, program.html, kron_
 | `-S` | write the assembly instead of the executable |
 | `--check` | check the program, write nothing (what the editor uses on save) |
 | `--window` | Windows: no console window behind the program (for `std_window`) |
-| `--target=windows \| linux \| linux-arm64 \| macos \| web \| krn \| bare` | the platform |
+| `--target=windows \| linux \| linux-arm64 \| macos \| web \| krn \| bare \| uefi` | the platform |
 
 ### A first program
 
@@ -778,7 +778,7 @@ copied, std_web has the same thirteen.
 | `loadfile("name", addr, capacity)` | read a file; returns the bytes read, 0 if it cannot be opened |
 | `ticks()` `ticks_per_sec()` | a clock for measuring |
 | `arg_count()` `arg_get(i)` | command-line arguments (`arg_get` gives a NUL-terminated string) |
-| `target_os()` | 1 Windows, 2 Linux (macOS and the web too: they run the Linux program), 3 krn, 4 bare |
+| `target_os()` | 1 Windows, 2 Linux (macOS and the web too: they run the Linux program), 3 krn, 4 bare and uefi |
 | `readkey()` `beep(hz, ms)` | console |
 | `vec2_load/add/sub/mul/div/store` | two `f64` per instruction |
 | `vec4_load(&a[i])` `vec4_store(&a[i], v)` | four `f32` of an `[f32; N]` at once |
@@ -793,6 +793,57 @@ A string literal is the address of NUL-terminated bytes; `var s: stream =
 Compare strings with `str_equals`, never by address.
 
 ---
+
+### Without an operating system
+
+`--bare` writes the assembly of a program that runs with nothing under it, and
+`--assemble` turns that into its bytes, which run at any address.
+`--target=uefi` writes a `.efi` that the firmware of a PC starts; there, and
+when another loader does the same, `main(image, system)` gets what the firmware
+passes.
+
+| Function | |
+|---|---|
+| `cpu_load_idt(address)` `cpu_load_gdt(address)` | from the ten bytes there: limit, base |
+| `cpu_set_segments(code, data)` | CS, and DS ES SS FS GS |
+| `cpu_load_task(selector)` | the task register |
+| `cpu_interrupts(on)` | lets them in or not; 1 when they were let in before |
+| `cpu_halt()` | stops until an interrupt |
+| `cpu_wait()` | lets them in and stops, with nothing in between: for an idle loop |
+| `cpu_read_cr(n)` `cpu_write_cr(n, v)` | CR0, 2, 3, 4 and 8 |
+| `cpu_flush_page(address)` | forgets a page's translation |
+| `cpu_read_msr(n)` `cpu_write_msr(n, v)` | 64 bits |
+| `cpu_id(leaf, sub, address)` | EAX, EBX, ECX, EDX: four `u32` at address |
+| `inb inw ind(port)` `outb outw outd(port, v)` | ports of 8, 16 and 32 bits |
+
+All but the ports go inside `raw { }`. A function of the program with one of
+these names comes first.
+
+```
+isr Page vector 14 {
+    raw { report(cpu_read_cr(2), isr_error(), peek(isr_frame())); }
+}
+...
+raw { gate(14, &Page); }
+```
+
+`&Page` is what goes in the IDT. The handler keeps every register of the
+interrupted program (the real ones too when the program uses any), takes the
+error code away and returns with `iretq`. `isr_error()` is that code, 0 for the
+vectors without one: the vector is the number written in the header.
+`isr_frame()` is the address of RIP, CS, RFLAGS, RSP and SS; below it, 8 bytes
+apart, are the error code, rax, rcx, rdx, rbx, rbp, rsi, rdi and r8 to r15, and
+what is written there is what the program goes on with.
+
+Arrays are checked and `fail`, `failed` and `print_fail` work; a failure says
+its function, file and line, not who called. One nobody took is shown when
+`main` or the isr ends. What `print` and `print_fail` write goes to the text
+screen at 0xB8000, or to the program's own `fn bare_print(s: i64)`, called with
+the address of a text ending in 0. A machine started by UEFI has no text
+screen, so there it is needed. `boot Cold { ... }` runs with `Cold();`.
+
+There are no texts, lists, threads or files, nor functions that keep names of
+where they were written. `test_bare.kr` is an example.
 
 ## 14. Modules
 

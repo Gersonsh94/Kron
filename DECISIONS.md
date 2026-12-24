@@ -2819,3 +2819,28 @@ tried.
   still an error there. Traces and the debugger show the name as written.
 
 Tests: `test_regname`, `test_regname_bad`.
+
+# What a kernel needs (24-12-2026)
+
+- **The instructions are calls of the preamble**, `__cpu_...`, not text in the
+  middle of a function: the register allocator sees a call like any other. The
+  names are not reserved; the program's own come first.
+- **An isr is two pieces**: its body, compiled as a function with the
+  allocator, and an entry that keeps the registers. `fxsave` only when the word
+  xmm is anywhere in the program: a kernel of whole numbers does not pay for
+  it, nor needs SSE turned on. An error code or a 0 in its place makes the
+  frame the same for every vector.
+- The number after `ring` was taken for the vector: `vector 13 ring 3` said 3.
+- **An isr has a failure of its own**: the interrupted program's waits outside,
+  so a tick between a call and its `if failed()` changes nothing.
+- **No address in the data**: `__fnrec_*` start at 0 and `main` fills them, and
+  the place of a failure is a text, not a table to walk. So a `--bare` program
+  has no list of addresses to correct, but for the tables of `isa` and of the
+  declarative modules. A `.efi` has relocations for those.
+- **bare_print** and not a driver for the serial port: only the kernel knows
+  where its words go.
+- `--target=uefi` is the `--bare` program in a PE of the firmware's kind.
+
+Tests: `test_bare` (RUNTESTS builds it; run in qemu it gives
+tests/bare/test_bare.txt, both as a `.efi` and as a flat image after a loader
+of its own), `test_cpu_bad`, `test_isrframe_bad`. Not tried on a real PC.

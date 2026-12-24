@@ -145,7 +145,7 @@ fn md_start() -> i64 {
     // ARM64 goes to karm
     var t: i64 = mc_scan_target(cmd);
     if t == 255 {
-        md_say("ERROR: unknown target\r\n  hint: use --target=windows, --target=linux, --target=linux-arm64, --target=web, --target=krn or --target=bare\r\n");
+        md_say("ERROR: unknown target\r\n  hint: use --target=windows, --target=linux, --target=linux-arm64, --target=web, --target=krn, --target=bare or --target=uefi\r\n");
         return 1;
     }
     md_p8(mn_addr(A_OUT_TARGET), t);
@@ -154,6 +154,9 @@ fn md_start() -> i64 {
     var cg: i64 = t;
     if t == T_WEB || t == T_MACOS || t == T_ARM64 {
         cg = T_ELF;
+    }
+    if t == T_UEFI {
+        cg = T_BARE;                          // the same program, in a .efi
     }
     cgk_set_target(cg);
     // --lib: a library, for a system that loads them

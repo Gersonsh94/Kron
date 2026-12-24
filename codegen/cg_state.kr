@@ -80,6 +80,8 @@ var cg_had_error: i64;
 // --- what main sets ---
 var cg_target: i64;                      // TARGET_*
 var cg_bare: i64;                        // no runtime: bare metal, a system image
+var cg_isr_slot: i64;                    // in an isr, where it keeps its frame's address; else 0
+var kt_cur: i64;                         // the function or isr being written
 var cg_debug: i64;                       // --debug
 var cg_as_module: i64;                   // --module
 var cg_mod_tag: [u8; 72];                // '<name>_', what a module's labels carry

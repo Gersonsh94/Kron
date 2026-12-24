@@ -106,6 +106,11 @@ fn emit_fn(t: ptr<Tok>) -> i64 {
             emit_cstr("__f_");
         }
     }
+    if cg_bare != 0 && cg_cpu_args(t) != -1 {
+        if cg_find_func(t) == -1 {
+            emit_cstr("__");                 // the preamble's (cg_bare.kr)
+        }
+    }
     return emit_tok(t);
 }
 

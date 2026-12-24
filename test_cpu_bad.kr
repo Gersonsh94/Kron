@@ -1,0 +1,12 @@
+kron_program
+kron_domain test_cpu_bad;
+kron_imports
+kron_definitions
+
+// The processor's own functions in a program for a system: refused. There
+// the processor is the system's, and hlt ends the program.
+
+fn main() -> i64 {
+    raw { cpu_halt(); }
+    return 0;
+}

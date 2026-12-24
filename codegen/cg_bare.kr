@@ -1,0 +1,418 @@
+kron_program
+kron_domain cg_bare;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// WITHOUT AN OPERATING SYSTEM (--bare, --target=uefi, --target=krn)
+//
+// What a program has there in place of a system: failures (fail, the bounds
+// of the arrays, failed, print_fail), the processor's instructions as
+// functions, the entry of an interrupt handler, and the records of the
+// functions used as values, filled when the program starts, since nobody
+// corrects addresses in an image that is loaded anywhere.
+// =========================================================================
+
+// the processor's functions, with how many arguments they take. Their code
+// is in the preamble (cg_emit_barecpu), labelled __<name>.
+fn cg_cpu_list() -> i64 {
+    return "cpu_load_idt1 cpu_load_gdt1 cpu_set_segments2 cpu_load_task1 cpu_interrupts1 cpu_halt0 cpu_wait0 cpu_read_cr1 cpu_write_cr2 cpu_flush_page1 cpu_read_msr1 cpu_write_msr2 cpu_id3 inw1 ind1 outw2 outd2 ";
+}
+
+// how many arguments the function of that name takes, -1 when it is none of
+// them
+fn cg_cpu_args(t: ptr<Tok>) -> i64 {
+    var p: i64 = cg_cpu_list();
+    var n: i64 = t.length;
+    if n < 3 {
+        return -1;
+    }
+    while cg_b(p) != 0 {
+        if cg_memeq(p, t.value, n) != 0 && cg_b(p + n + 1) == 32 {
+            return cg_b(p + n) - 48;
+        }
+        while cg_b(p) != 32 {
+            p += 1;
+        }
+        p += 1;
+    }
+    return -1;
+}
+
+fn cg_tok_reads(t: ptr<Tok>, s: i64, n: i64) -> i64 {
+    if t.length != n {
+        return 0;
+    }
+    return cg_memeq(t.value, s, n);
+}
+
+// 1 when a boot block (AST_BOOT_DEF) or an isr (AST_ISR_DEF) has that name
+fn cg_block_named(t: i64, kind: i64) -> i64 {
+    var p: ptr<Ast> = cg_root;
+    var d: ptr<Ast> = 0;
+    while p != 0 {
+        if p.node_type != AST_PROGRAM {
+            break;
+        }
+        d = p.left;
+        if d != 0 {
+            if d.node_type == kind && d.data != 0 {
+                if tok_equal(d.data, t) == 1 {
+                    return 1;
+                }
+            }
+        }
+        p = p.right;
+    }
+    return 0;
+}
+
+// a call of what only exists here: 1 when it was one (written, or an error
+// said), 2 when it goes on as an ordinary call -- its label is __<name> --
+// and 0 when it is none. The program's own functions and variables of that
+// name come first.
+fn cg_bare_call(c: ptr<Ast>) -> i64 {
+    var t: i64 = c.data;
+    var n: i64 = 0;
+    if t == 0 || c.owner_type == FNVAL_MARK {
+        return 0;
+    }
+    if cg_find_func(t) != -1 || cg_find_var_idx(t) != -1 || cg_find_global(t) != -1 {
+        return 0;
+    }
+    n = cg_cpu_args(t);
+    if n != -1 {
+        if cg_bare == 0 {
+            cg_ext_error("the processor is the system's here: ", "  hint: these functions are for --bare, --target=uefi and --target=krn\r\n", c);
+            return 1;
+        }
+        // the ports, like inb and outb, are free; the rest is not
+        if cg_b(cg_tok_text(t)) == 99 && cg_in_raw == 0 {
+            cg_ext_error("an instruction of the processor's outside raw { }: ", "  hint: raw { cpu_halt(); }\r\n", c);
+            return 1;
+        }
+        if cg_count_list(c.right) != n {
+            cg_ext_error("another number of arguments than it takes: ", 0, c);
+            return 1;
+        }
+        return 2;
+    }
+    if cg_tok_reads(t, "isr_frame", 9) != 0 || cg_tok_reads(t, "isr_error", 9) != 0 {
+        if cg_isr_slot == 0 {
+            cg_ext_error("only an isr has a frame: ", "  hint: read it in the body of the isr, and pass it to who needs it\r\n", c);
+            return 1;
+        }
+        if c.right != 0 {
+            cg_ext_error("another number of arguments than it takes: ", 0, c);
+            return 1;
+        }
+        ir_ldloc(cg_isr_slot);
+        if cg_tok_reads(t, "isr_error", 9) != 0 {
+            emit_cstr("    mov rax, [rax-8]\n");
+        }
+        return 1;
+    }
+    if cg_block_named(t, AST_BOOT_DEF) != 0 {
+        if c.right != 0 {
+            cg_ext_error("a boot block takes no arguments: ", 0, c);
+            return 1;
+        }
+        emit_cstr("    sub rsp, 32\n    call __bootcall_");
+        emit_tok(t);
+        emit_cstr("\n    add rsp, 32\n");
+        return 1;
+    }
+    return 0;
+}
+
+fn cg_tok_text(t: ptr<Tok>) -> i64 {
+    return t.value;
+}
+
+// what a call of a boot block goes to: the registers of who calls stay
+// theirs, whatever the block sets (not rsp)
+fn cg_boot_entry(n: ptr<Ast>) -> i64 {
+    emit_cstr("__bootcall_");
+    emit_tok(n.data);
+    emit_cstr(":\n    push rbx\n    push rbp\n    push rsi\n    push rdi\n    push r12\n    push r13\n    push r14\n    push r15\n    call __boot_");
+    emit_tok(n.data);
+    return emit_cstr("\n    pop r15\n    pop r14\n    pop r13\n    pop r12\n    pop rdi\n    pop rsi\n    pop rbp\n    pop rbx\n    ret\n");
+}
+
+// ---- failures -------------------------------------------------------------
+
+// the call that notes a failure, with r8 = where: "function (file:line)".
+// There is no stack to walk with tables of addresses, so the place is said
+// alone, without who called.
+fn cg_bare_failcall() -> i64 {
+    var p: i64 = 0;
+    var c: i64 = 0;
+    var f: ptr<Ast> = kt_cur;
+    p = cg_lmap(kt_pend);
+    emit_cstr("section .data\n.kw");
+    emit_u32(kt_x);
+    emit_cstr(": db \"");
+    if f != 0 {
+        emit_tok(f.data);
+    }
+    emit_cstr("\", ");
+    emit_cstr("32, 40, ");
+    if p != 0 {
+        c = cg_b(p);
+        while c != 0 {
+            emit_uint(c);
+            emit_cstr(", ");
+            p += 1;
+            c = cg_b(p);
+        }
+    }
+    emit_cstr("58\n    db \"");
+    emit_u32(cg_u32(cg_lmap_line));
+    emit_cstr("\", 41, 0\nsection .text\n    lea r8, [rel .kw");
+    emit_u32(kt_x);
+    emit_cstr("]\n    call __fail_raise\n");
+    kt_x += 1;
+    return 0;
+}
+
+// __fail_state: 0 none, 1 one is waiting, 2 it was shown; its message, its
+// hint and where. The first one is kept until somebody takes it.
+fn cg_emit_barefail() -> i64 {
+    emit_cstr("section .bss\n__fail_state: resq 4\n");
+    emit_cstr("section .data\n__bounds_msg: db 'index out of range', 0\n");
+    emit_cstr("__bounds_hint: db 'the index has to go from 0 to the array size minus one', 0\n");
+    emit_cstr("__cr_msg: db 'no such control register', 0\n__cr_hint: db 'they are 0, 2, 3, 4 and 8', 0\n__cr_where: db 'cpu_read_cr, cpu_write_cr', 0\n");
+    emit_cstr("__pf_fail: db 'fail: ', 0\n__pf_hint: db 'hint: ', 0\n__pf_at: db '  at ', 0\n__pf_nl: db 10, 0\n");
+    emit_cstr("section .text\n");
+    emit_cstr("__fail_raise:\n    cmp qword [rel __fail_state], 1\n    je .fr_out\n");
+    emit_cstr("    mov [rel __fail_state+8], rcx\n    mov [rel __fail_state+16], rdx\n    mov [rel __fail_state+24], r8\n");
+    emit_cstr("    mov rax, 1\n    mov [rel __fail_state], rax\n.fr_out:\n    ret\n");
+    emit_cstr("__fail_take:\n    mov rcx, [rel __fail_state]\n    xor rax, rax\n    mov [rel __fail_state], rax\n");
+    emit_cstr("    test rcx, rcx\n    jz .ft_out\n    mov rax, 1\n.ft_out:\n    ret\n");
+    // main ended, or an isr did: what nobody took is said
+    emit_cstr("__fail_left:\n    cmp qword [rel __fail_state], 1\n    je __print_fail\n    ret\n");
+    emit_cstr("__print_fail:\n    push rbx\n    mov rbx, [rel __fail_state]\n    test rbx, rbx\n    jz .pf_done\n");
+    emit_cstr("    lea rcx, [rel __pf_fail]\n    call __print_str\n    mov rcx, [rel __fail_state+8]\n    call __print_str\n    lea rcx, [rel __pf_nl]\n    call __print_str\n");
+    emit_cstr("    mov rcx, [rel __fail_state+16]\n    test rcx, rcx\n    jz .pf_where\n");
+    emit_cstr("    lea rcx, [rel __pf_hint]\n    call __print_str\n    mov rcx, [rel __fail_state+16]\n    call __print_str\n    lea rcx, [rel __pf_nl]\n    call __print_str\n");
+    emit_cstr(".pf_where:\n    lea rcx, [rel __pf_at]\n    call __print_str\n    mov rcx, [rel __fail_state+24]\n    call __print_str\n    lea rcx, [rel __pf_nl]\n    call __print_str\n");
+    return emit_cstr("    mov rax, 2\n    mov [rel __fail_state], rax\n.pf_done:\n    pop rbx\n    ret\n");
+}
+
+// ---- the processor ----------------------------------------------------------
+
+// arguments in rcx, rdx, r8; the instructions only a system uses are written
+// as bytes
+fn cg_emit_barecpu() -> i64 {
+    emit_cstr("__cpu_load_idt:\n    db 0x0F, 0x01, 0x19\n    ret\n");              // lidt [rcx]
+    emit_cstr("__cpu_load_gdt:\n    db 0x0F, 0x01, 0x11\n    ret\n");              // lgdt [rcx]
+    // the data segments from edx: ds es ss fs gs; then the code's, with a
+    // far return to who called
+    emit_cstr("__cpu_set_segments:\n    db 0x8E, 0xDA, 0x8E, 0xC2, 0x8E, 0xD2, 0x8E, 0xE2, 0x8E, 0xEA\n");
+    emit_cstr("    pop rax\n    push rcx\n    push rax\n    db 0x48, 0xCB\n");
+    emit_cstr("__cpu_load_task:\n    db 0x0F, 0x00, 0xD9\n    ret\n");             // ltr cx
+    // on or off; 1 when they were on
+    emit_cstr("__cpu_interrupts:\n    db 0x9C\n    pop rax\n    shr rax, 9\n    and rax, 1\n    test rcx, rcx\n    jz .ci_off\n    db 0xFB\n    ret\n.ci_off:\n    cli\n    ret\n");
+    emit_cstr("__cpu_halt:\n    hlt\n    ret\n");
+    // sti takes effect after the instruction that follows it: no interrupt
+    // fits between the two
+    emit_cstr("__cpu_wait:\n    db 0xFB\n    hlt\n    ret\n");
+    emit_cstr("__cpu_read_cr:\n");
+    cg_cr_case(0, "0x0F, 0x20, 0xC0");
+    cg_cr_case(2, "0x0F, 0x20, 0xD0");
+    cg_cr_case(3, "0x0F, 0x20, 0xD8");
+    cg_cr_case(4, "0x0F, 0x20, 0xE0");
+    cg_cr_case(8, "0x44, 0x0F, 0x20, 0xC0");
+    emit_cstr("    jmp __cr_none\n__cpu_write_cr:\n    xor rax, rax\n");
+    cg_cr_case(0, "0x0F, 0x22, 0xC2");
+    cg_cr_case(2, "0x0F, 0x22, 0xD2");
+    cg_cr_case(3, "0x0F, 0x22, 0xDA");
+    cg_cr_case(4, "0x0F, 0x22, 0xE2");
+    cg_cr_case(8, "0x44, 0x0F, 0x22, 0xC2");
+    emit_cstr("__cr_none:\n    lea rcx, [rel __cr_msg]\n    lea rdx, [rel __cr_hint]\n    lea r8, [rel __cr_where]\n    call __fail_raise\n    xor rax, rax\n    ret\n");
+    emit_cstr("__cpu_flush_page:\n    db 0x0F, 0x01, 0x39\n    ret\n");            // invlpg [rcx]
+    emit_cstr("__cpu_read_msr:\n    db 0x0F, 0x32\n    shl rdx, 32\n    or rax, rdx\n    ret\n");
+    emit_cstr("__cpu_write_msr:\n    mov rax, rdx\n    shr rdx, 32\n    db 0x0F, 0x30\n    ret\n");
+    // four numbers of 32 bits at r8: eax, ebx, ecx, edx
+    emit_cstr("__cpu_id:\n    push rbx\n    mov rax, rcx\n    mov rcx, rdx\n    db 0x0F, 0xA2\n");
+    emit_cstr("    mov [r8], eax\n    mov rax, rbx\n    mov [r8+4], eax\n    mov rax, rcx\n    mov [r8+8], eax\n    mov rax, rdx\n    mov [r8+12], eax\n    pop rbx\n    ret\n");
+    emit_cstr("__inw:\n    mov rdx, rcx\n    xor rax, rax\n    db 0x66, 0xED\n    ret\n");
+    emit_cstr("__ind:\n    mov rdx, rcx\n    db 0xED\n    ret\n");
+    emit_cstr("__outw:\n    mov rax, rdx\n    mov rdx, rcx\n    db 0x66, 0xEF\n    ret\n");
+    return emit_cstr("__outd:\n    mov rax, rdx\n    mov rdx, rcx\n    db 0xEF\n    ret\n");
+}
+
+fn cg_cr_case(n: i64, bytes: i64) -> i64 {
+    var l: i64 = new_label();
+    emit_cstr("    cmp rcx, ");
+    emit_u32(n);
+    emit_cstr("\n    jne .cr");
+    emit_u32(l);
+    emit_cstr("\n    db ");
+    emit_cstr(bytes);
+    emit_cstr("\n    ret\n.cr");
+    emit_u32(l);
+    return emit_cstr(":\n");
+}
+
+// ---- interrupts -------------------------------------------------------------
+
+// 1 when the processor puts an error code on the stack for that vector
+fn cg_vec_error(t: ptr<Tok>) -> i64 {
+    var v: i64 = 0;
+    var i: i64 = 0;
+    var c: i64 = 0;
+    var base: i64 = 10;
+    if t == 0 {
+        return 0;
+    }
+    if t.length > 2 {
+        c = cg_b(t.value + 1) | 32;
+        if c == 120 { base = 16; i = 2; }
+        if c == 98 { base = 2; i = 2; }
+    }
+    while i < t.length {
+        c = cg_b(t.value + i);
+        if c >= 48 && c <= 57 { v = v * base + c - 48; }
+        else if base == 16 && (c | 32) >= 97 && (c | 32) <= 102 { v = v * 16 + (c | 32) - 87; }
+        i += 1;
+    }
+    return v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30;
+}
+
+// __isr_<name>, what goes in the IDT: every register of the interrupted
+// program kept -- the xmm too, when the program uses any -- and its failure,
+// if it has one waiting; then the body, a function that gets the address of
+// the frame the processor made: RIP, CS, RFLAGS, RSP, SS. Under it, at -8,
+// the error code (0 when there is none), then rax rcx rdx rbx rbp rsi rdi r8
+// to r15, each 8 bytes further down.
+fn cg_isr_stub(n: ptr<Ast>, xmm: i64) -> i64 {
+    var i: i64 = 0;
+    var fails: i64 = cg_bare != 0 && cg_as_module == 0;
+    var down: i64 = 0;                       // what is kept beside the registers
+    var shadow: i64 = 40;
+    emit_cstr("global __isr_");
+    emit_tok(n.data);
+    emit_cstr("\n__isr_");
+    emit_tok(n.data);
+    emit_cstr(":\n");
+    if cg_vec_error(n.left) == 0 {
+        emit_cstr("    db 0x6A, 0\n");     // push 0, in its place
+    }
+    emit_cstr("    push rax\n    push rcx\n    push rdx\n    push rbx\n    push rbp\n    push rsi\n    push rdi\n    push r8\n    push r9\n    push r10\n    push r11\n    push r12\n    push r13\n    push r14\n    push r15\n");
+    emit_cstr("    db 0xFC\n");              // cld
+    if xmm != 0 {
+        // fxsave64 [rsp]: 512 bytes, on 16; the control words go with them
+        emit_cstr("    sub rsp, 520\n    db 0x48, 0x0F, 0xAE, 0x04, 0x24\n");
+        shadow = 32;
+        down += 520;
+    }
+    if fails != 0 {
+        i = 0;
+        while i < 32 {
+            emit_cstr("    mov rax, [rel __fail_state+");
+            emit_u32(i);
+            emit_cstr("]\n    push rax\n");
+            i += 8;
+        }
+        emit_cstr("    xor rax, rax\n    mov [rel __fail_state], rax\n");
+        down += 32;
+    }
+    // the call finds the stack on 16
+    emit_cstr("    sub rsp, ");
+    emit_u32(shadow);
+    emit_cstr("\n    lea rcx, [rsp+");
+    emit_u32(shadow + down + 128);
+    emit_cstr("]\n    call __isrbody_");
+    emit_tok(n.data);
+    emit_cstr("\n");
+    if fails != 0 {
+        emit_cstr("    call __fail_left\n");
+    }
+    emit_cstr("    add rsp, ");
+    emit_u32(shadow);
+    emit_cstr("\n");
+    if fails != 0 {
+        i = 24;
+        while i >= 0 {
+            emit_cstr("    pop rax\n    mov [rel __fail_state+");
+            emit_u32(i);
+            emit_cstr("], rax\n");
+            i -= 8;
+        }
+    }
+    if xmm != 0 {
+        emit_cstr("    db 0x48, 0x0F, 0xAE, 0x0C, 0x24\n    add rsp, 520\n");
+    }
+    emit_cstr("    pop r15\n    pop r14\n    pop r13\n    pop r12\n    pop r11\n    pop r10\n    pop r9\n    pop r8\n    pop rdi\n    pop rsi\n    pop rbp\n    pop rbx\n    pop rdx\n    pop rcx\n    pop rax\n");
+    return emit_cstr("    add rsp, 8\n    iretq\n");
+}
+
+// "xmm" in what was written for the program from there on
+fn cg_uses_xmm(from_p: i64) -> i64 {
+    var p: i64 = from_p;
+    while p + 3 < cg_ptr {
+        if cg_b(p) == 120 && cg_b(p + 1) == 109 && cg_b(p + 2) == 109 {
+            return 1;
+        }
+        p += 1;
+    }
+    return 0;
+}
+
+// the entries of the isrs, once the whole program is written
+fn cg_isr_stubs(from_p: i64) -> i64 {
+    var xmm: i64 = cg_uses_xmm(from_p);
+    var p: ptr<Ast> = cg_root;
+    var d: ptr<Ast> = 0;
+    emit_cstr("section .text\n");
+    while p != 0 {
+        if p.node_type != AST_PROGRAM {
+            break;
+        }
+        d = p.left;
+        if d != 0 {
+            if d.node_type == AST_ISR_DEF {
+                cg_isr_stub(d, xmm);
+            }
+        }
+        p = p.right;
+    }
+    return 0;
+}
+
+// ---- the end of the program's text --------------------------------------------
+
+// __bare_init, which main calls first: the records of the functions used as
+// values. __print_str: to the screen of a PC in text mode, or to the
+// program's own bare_print(text), when it has one.
+fn cg_bare_end() -> i64 {
+    var i: i64 = 0;
+    var t: ptr<Tok> = 0;
+    var own: i64 = -1;
+    if cg_bare == 0 || cg_as_module != 0 {
+        return 0;
+    }
+    emit_cstr("section .text\n__bare_init:\n");
+    while i < fn_count {
+        t = cg_q(&fn_toks, i);
+        if cg_q(&fn_asval, i) != 0 {
+            emit_cstr("    lea rax, [rel ");
+            emit_fn(t);
+            emit_cstr("]\n    mov [rel __fnrec_");
+            emit_tok(t);
+            emit_cstr("], rax\n");
+        }
+        if cg_tok_reads(t, "bare_print", 10) != 0 {
+            own = i;
+        }
+        i += 1;
+    }
+    emit_cstr("    ret\n__print_str:\n");
+    if own == -1 {
+        return emit_cstr("    jmp __vga_str\n");
+    }
+    emit_cstr("    push rbp\n    mov rbp, rsp\n    push rcx\n    push rdx\n    push rsi\n    push rdi\n    push r8\n    push r9\n    push r10\n    push r11\n");
+    emit_cstr("    and rsp, -16\n    sub rsp, 32\n    call bare_print\n    lea rsp, [rbp-64]\n");
+    return emit_cstr("    pop r11\n    pop r10\n    pop r9\n    pop r8\n    pop rdi\n    pop rsi\n    pop rdx\n    pop rcx\n    pop rbp\n    ret\n");
+}

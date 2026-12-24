@@ -1272,6 +1272,8 @@ fn cg_emit_hdrbare() -> i64 {
     emit_cstr("__chbuf: resb 2\n");
     emit_cstr("section .text\n");
     emit_cstr("    jmp kmain\n");
+    cg_emit_barefail();
+    cg_emit_barecpu();
     emit_cstr("__print_int:\n");
     emit_cstr("    push rbp\n");
     emit_cstr("    mov rbp, rsp\n");
@@ -1311,7 +1313,7 @@ fn cg_emit_hdrbare() -> i64 {
     emit_cstr("    mov rsp, rbp\n");
     emit_cstr("    pop rbp\n");
     emit_cstr("    ret\n");
-    emit_cstr("__print_str:\n");
+    emit_cstr("__vga_str:\n");
     emit_cstr("    push rbx\n");
     emit_cstr("    push rsi\n");
     emit_cstr("    push rdi\n");

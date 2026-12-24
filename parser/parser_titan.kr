@@ -361,6 +361,7 @@ fn prs_config() -> ptr<Ast> {
 fn prs_isr() -> ptr<Ast> {
     var name: i64 = 0;
     var vec: i64 = 0;
+    var ring: i64 = 0;
     var b: ptr<Ast> = 0;
     var n: ptr<Ast> = 0;
     var k: i64 = 0;
@@ -376,8 +377,12 @@ fn prs_isr() -> ptr<Ast> {
         if k == TOK_EOF {
             return 0;
         }
-        if prs_is_num(k) == 1 {
+        if prs_is_num(k) == 1 && ring == 0 {
             vec = prs_cur();
+        }
+        ring = 0;
+        if prs_cur_is("ring", 4) == 1 {
+            ring = 1;                        // the number after it is the ring's
         }
         prs_adv();
     }
