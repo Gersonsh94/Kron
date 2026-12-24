@@ -1,0 +1,89 @@
+kron_program
+kron_domain https_check;
+kron_imports
+acquire_domain "std_web.kr";
+acquire_domain "std_tls.kr";
+acquire_domain "std_server_events.kr";
+acquire_domain "std_server_ws.kr";
+acquire_domain "std_os.kr";
+kron_definitions
+
+// =========================================================================
+// CHECK: https, wss and the rest of the network against a real browser
+//
+//     kronc https_check.kr
+//     https_check.exe              then open https://localhost:8443
+//     https_check.exe ec           the same with an elliptic key
+//
+// From the repository's folder. The certificate is the tests' own, signed by
+// nobody, so the browser warns once: go on. The page tries everything by
+// itself and shows each result, which is printed here too. Ctrl+C ends it.
+// =========================================================================
+
+shared var bad: i64;
+
+fn echo(w: i64, kind: i64, x: text) -> i64 {
+    if kind == WS_TEXT { ws_send(w, x); }
+    if kind == WS_BINARY { ws_send_bytes(w, x); }
+    return 0;
+}
+
+fn page(q: i64) -> i64 {
+    var p: i64 = web_page("Kron: https");
+    web_style(p, WEB_SWISS);
+    web_panel(p, "");
+        web_title(p, "Kron on https");
+        web_text(p, "Each line is tried by this page as it opens. All of them should say ok.");
+        web_html(p, "<ol id=\"list\"></ol><h2 id=\"end\">Working...</h2>");
+    web_end(p);
+    web_html(p, "<script src=\"/check.js\"></script>");
+    return server_html(q, 200, web_done(p));
+}
+
+fn app(q: i64) -> i64 {
+    var i: i64 = 0;
+    if server_is(q, "GET", "/") { return page(q); }
+    if server_is(q, "GET", "/check.js") { return server_reply(q, 200, "text/javascript; charset=utf-8", file_read_all("tests/https/check.js")); }
+    if server_is(q, "GET", "/big") { return server_text(q, 200, text_repeat("ten bytes ", 20000)); }
+    if server_is(q, "GET", "/say") { return server_text(q, 200, "number " + server_query(q, "n")); }
+    if server_is(q, "GET", "/echo") { return ws_accept(q, echo); }
+    if server_is(q, "GET", "/events") {
+        var e: i64 = server_events(q);
+        while i < 3 {
+            i = i + 1;
+            event_send(e, "tick", text_from_int(i));
+            time_sleep(50);
+        }
+        return 1;
+    }
+    if server_is(q, "GET", "/cut") {
+        server_begin(q, 200, "text/plain");
+        server_write(q, "half");
+        time_sleep(100);
+        fail "cut on purpose" hint "this one is part of the check";
+    }
+    if server_is(q, "POST", "/upload") {
+        var u: i64 = server_upload(q, "file");
+        if u == 0 { return server_text(q, 400, "no file"); }
+        var all: text = upload_data(u);
+        return server_text(q, 200, text_from_int(text_len(all)) + " " + text_from_int(crc32(all)));
+    }
+    if server_is(q, "POST", "/result") {
+        say("  " + server_body(q));
+        return server_text(q, 200, "");
+    }
+    return server_text(q, 404, "");
+}
+
+fn main() -> i64 {
+    var kind: text = "rsa";
+    if arg_count() > 1 { kind = arg_get(1); }
+    server_tls("tests/tls/" + kind + ".crt", "tests/tls/" + kind + ".key");
+    if failed() { print_fail(); return 1; }
+    server_max_upload(100000000, "tests/tmp");
+    say("Open https://localhost:8443 (the browser warns: go on)");
+    say("Ctrl+C ends it");
+    server_run(8443, app);
+    if failed() { print_fail(); return 1; }
+    return 0;
+}
