@@ -197,7 +197,7 @@ fn kt_fn_name(f: ptr<Ast>) -> i64 {
     if name_is_main(f.data) == 1 {
         return emit_cstr("main");
     }
-    return emit_tok(f.data);
+    return emit_fn(f.data);
 }
 
 // a file's number in __kron_file_N (0 when the table is full)
@@ -253,7 +253,7 @@ fn kt_fn_end(f: ptr<Ast>) -> i64 {
         i += 1;
     }
     emit_cstr(".kfn: db \"");
-    kt_fn_name(f);
+    emit_tok(f.data);
     emit_cstr("\", 0\nsection .text\n");
     kt_prev = f;
     return 0;

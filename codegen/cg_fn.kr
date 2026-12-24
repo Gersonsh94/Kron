@@ -148,7 +148,7 @@ fn cg_function(n: ptr<Ast>) -> i64 {
             emit_cstr("main:\n");
         }
     } else {
-        emit_tok(n.data);
+        emit_fn(n.data);
         emit_cstr(":\n");
     }
     emit_cstr("    push rbp\n");

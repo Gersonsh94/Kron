@@ -95,6 +95,20 @@ fn emit_tok(t: ptr<Tok>) -> i64 {
     return emit_bytes(t.value, t.length);
 }
 
+// a function's label: its name, but for the words the assemblers read as
+// something else -- call r8 jumps to what r8 holds, times: repeats -- which
+// get letters before them. An exported one is called so by others: as it is
+fn emit_fn(t: ptr<Tok>) -> i64 {
+    var f: i64 = 0;
+    if cg_is_asmword(t) != 0 {
+        f = cg_find_func(t);
+        if f == -1 || f >= CG_MAX_FUNCS || cg_q8(&fn_export, f) == 0 {
+            emit_cstr("__f_");
+        }
+    }
+    return emit_tok(t);
+}
+
 // a real literal as written, but 2e6 comes out as 2.0e6: the assembler
 // reads a real only with a point in it
 fn cg_emit_ftok(t: ptr<Tok>) -> i64 {

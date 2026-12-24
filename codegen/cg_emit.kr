@@ -632,8 +632,8 @@ fn cg_e_addr(n: ptr<Ast>) -> i64 {
         f = cg_find_func(n.data);
         if f != -1 {
             cg_note_addr(f);
-            emit_cstr("    lea rax, [rel ");          // functions: their bare name
-            emit_tok(n.data);
+            emit_cstr("    lea rax, [rel ");          // functions: their label
+            emit_fn(n.data);
             return emit_cstr("]\n");
         }
         cg_emit_gpre("    lea rax, [rel __g_");
@@ -1274,7 +1274,7 @@ fn cg_e_call(n: ptr<Ast>) -> i64 {
     } else {
         emit_cstr("    call ");
         if n.data != 0 {
-            emit_tok(n.data);
+            emit_fn(n.data);
         }
         emit_cstr("\n");
     }

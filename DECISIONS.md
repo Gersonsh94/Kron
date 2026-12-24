@@ -2804,3 +2804,18 @@ server, with Retry; what no client should send (28 cases, each its error);
 13,000 packets of noise and broken hellos; Chromium, `https_check h3` 9 of 9;
 90,000 requests with no memory left behind. Real Windows and macOS are to be
 tried.
+
+# Any name for a function (24-12-2026)
+
+- A function's label is its name, and three kinds of names meant something
+  else: a register (`r8`, `bl`, `RAX`; an error since 18-10-2026), a word of
+  karm's (`times`, `db`, `equ`, `resq`, which did not link for ARM64), and a
+  function of Windows (`ExitProcess`, `WriteFile`: it linked, and the runtime
+  called the program's instead of the system's, so it ended without a word).
+- **Those get `__f_` before their label** (`cg_is_asmword`, `emit_fn`); all the
+  others are as they were, so the assembly reads the same. With a capital at
+  the start all of them do: no list of Windows' functions to keep.
+- An exported one keeps its name, others call it by that; so a register is
+  still an error there. Traces and the debugger show the name as written.
+
+Tests: `test_regname`, `test_regname_bad`.

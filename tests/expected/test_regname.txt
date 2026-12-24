@@ -1,0 +1,15 @@
+42
+10
+3.000000
+42
+118
+0
+17
+3
+64
+14
+sp failed
+fail: on purpose
+hint: none
+  at sp (test_regname.kr:29)
+  called from main (test_regname.kr:48)

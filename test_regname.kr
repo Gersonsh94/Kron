@@ -1,0 +1,52 @@
+kron_program
+kron_domain test_regname;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// TEST: a function may be called as a register, as a word of the
+// assembler's, or as a function of Windows that the program's runtime uses:
+// called, by itself, as a value, by its address, and in a trace. It was an
+// error, a program that did not link, or one that ended without a word.
+//
+// Expected output: tests/expected/test_regname.txt
+// =========================================================================
+
+fn r8(x: i64) -> i64 { return x + 1; }
+fn bl(x: i64) -> i64 {
+    if x <= 0 { return 0; }
+    return bl(x - 1) + 2;
+}
+fn RAX(x: f64) -> f64 { return x * 2.0; }
+fn times(a: i64, b: i64) -> i64 { return a * b; }
+fn db(x: i64) -> i64 { return x + 100; }
+fn equ(a: i64, b: i64) -> i64 { return a == b; }
+fn resq(x: i64) -> i64 { return x * 8; }
+fn _start(x: i64) -> i64 { return x - 1; }
+fn ExitProcess(x: i64) -> i64 { return x + 7; }
+fn WriteFile(x: i64) -> i64 { return x + 8; }
+fn sp(x: i64) -> i64 {
+    fail "on purpose" hint "none";
+    return x;
+}
+
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 { return f(f(x)); }
+
+fn main() -> i64 {
+    print(r8(41));                           // 42
+    print(bl(5));                            // 10
+    print(RAX(1.5));                         // 3.000000
+    print(times(6, 7));                      // 42
+    print(db(1) + equ(2, 2) + resq(2));      // 118
+    print(_start(1));                        // 0
+    print(ExitProcess(1) + WriteFile(1));    // 17
+    print(twice(r8, 1));                     // 3
+    print(twice(resq, 1));                   // 64
+    print(twice(ExitProcess, 0));            // 14
+    sp(1);
+    if failed() { print("sp failed\n"); }
+    sp(2);
+    print_fail();                            // its name in the trace: sp
+    if failed() { }
+    return 0;
+}

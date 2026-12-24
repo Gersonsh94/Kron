@@ -419,7 +419,7 @@ fn cg_emit_lambda(n: ptr<Ast>) -> i64 {
     emit_cstr("\n");
     emit_cstr("    sub rsp, 32\n    call __clo_alloc\n    add rsp, 32\n");
     emit_cstr("    lea rdx, [rel ");
-    emit_tok(n.data);
+    emit_fn(n.data);
     emit_cstr("]\n    mov [rax], rdx\n    push rax\n");
     while w < ncap {
         id = cg_node(AST_IDENTIFIER);
@@ -536,7 +536,7 @@ fn cg_emit_fnrecs() -> i64 {
             emit_cstr("__fnrec_");
             emit_tok(cg_q(&fn_toks, i));
             emit_cstr(": dq ");
-            emit_tok(cg_q(&fn_toks, i));
+            emit_fn(cg_q(&fn_toks, i));
             emit_cstr("\n");
             emit_cstr("section .text\n");
         }
