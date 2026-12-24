@@ -2,7 +2,7 @@ kron_program
 kron_domain https_check;
 kron_imports
 acquire_domain "std_web.kr";
-acquire_domain "std_tls.kr";
+acquire_domain "std_http3.kr";
 acquire_domain "std_server_events.kr";
 acquire_domain "std_server_ws.kr";
 acquire_domain "std_os.kr";
@@ -14,6 +14,10 @@ kron_definitions
 //     kronc https_check.kr
 //     https_check.exe              then open https://localhost:8443
 //     https_check.exe ec           the same with an elliptic key
+//     https_check.exe h3           by HTTP/3. A browser wants a certificate
+//                                  it trusts for that, so it has to be
+//                                  opened with the command that is printed:
+//                                  a window of its own that believes this one
 //
 // From the repository's folder. The certificate is the tests' own, signed by
 // nobody, so the browser warns once: go on. The page tries everything by
@@ -77,11 +81,25 @@ fn app(q: i64) -> i64 {
 
 fn main() -> i64 {
     var kind: text = "rsa";
-    if arg_count() > 1 { kind = arg_get(1); }
-    server_tls("tests/tls/" + kind + ".crt", "tests/tls/" + kind + ".key");
+    var h3: i64 = 0;
+    var i: i64 = 1;
+    while i < arg_count() {
+        var a: text = arg_get(i);
+        if text_same(a, "h3") { h3 = 1; } else { kind = a; }
+        i = i + 1;
+    }
+    server_http3("tests/tls/" + kind + ".crt", "tests/tls/" + kind + ".key");
     if failed() { print_fail(); return 1; }
     server_max_upload(100000000, "tests/tmp");
-    say("Open https://localhost:8443 (the browser warns: go on)");
+    if h3 {
+        // the hash of the certificate's public key
+        var pin: text = "vhQs1eyvaV9y6DKsLg6TRikzUAIYf8qsNh9/3oL+7Bo=";
+        if text_same(kind, "ec") { pin = "alzjyGVsk6Xuhnggne+NkzHj65O5jldPJ/1WzukEc3Q="; }
+        say("In another PowerShell (chrome or msedge instead of brave too):");
+        say("Start-Process brave \"--user-data-dir=$env:TEMP\\kron_h3 --no-first-run --origin-to-force-quic-on=localhost:8443 --ignore-certificate-errors-spki-list=" + pin + " https://localhost:8443/?h3\"");
+    } else {
+        say("Open https://localhost:8443 (the browser warns: go on)");
+    }
     say("Ctrl+C ends it");
     server_run(8443, app);
     if failed() { print_fail(); return 1; }

@@ -1,0 +1,525 @@
+kron_program
+kron_domain std_http3_client;
+kron_imports
+acquire_domain "std_http.kr";
+acquire_domain "std_quic.kr";
+acquire_domain "std_qpack.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- asking a server by HTTP/3 (RFC 9114).
+//
+//     var r: i64 = http3_get("https://example.com/");
+//     if failed() { ... }                     // no answer that way
+//     print(http_status(r));
+//     say(http_body(r));
+//     http_free(r);
+//
+//   http3_get(url)
+//   http3_request(method, url, headers, body)
+//                                  as http_get and http_request: redirects
+//                                  are followed, and the response is one of
+//                                  std_http's: http_status, http_body,
+//                                  http_header, http_free...
+// Several requests to one server, over one connection
+//   http3_open(url)                a connection to the server of url
+//   http3_ask(c, method, path, headers, body)
+//                                  "/a?b=c", or a whole address; its answer
+//                                  as it is, redirects not followed
+//   http3_close(c)
+//   http3_trust(file)              believe the certificates of a PEM file
+//                                  too, for one's own server. 1, or 0 when
+//                                  there is none in it
+//
+// Not every server speaks HTTP/3, and not every network lets UDP through: a
+// program that has to get its answer asks with http_get when this fails (one
+// that can says so in the header Alt-Svc of its answers).
+//
+// The certificate is checked against the system's list and there is no
+// switch not to. http_set_timeout and http_set_max_body count here too. A
+// connection is one thread's at a time. Windows, Linux and macOS (OpenSSL's
+// libcrypto on the last two); not phones, and on a web page the browser
+// chooses by itself: http_get.
+// =========================================================================
+
+// a connection is a list
+const HC_END: i64 = 0;                   // std_quic's endpoint
+const HC_CONN: i64 = 1;                  // and connection
+const HC_SITE: i64 = 2;                  // a text: "https://host:port"
+const HC_TOLD: i64 = 3;                  // our settings were sent
+
+// why it did not work, beyond std_http's HE_
+const HE_NO_H3: i64 = 20;
+const HE_REFUSED: i64 = 21;
+
+shared var hc_ready: i64;
+
+fn hc_start_up() -> i64 {
+    if hc_ready { return 1; }
+    if ht_is_web() { return 0; }
+    if cy_ready() == 0 { return 0; }
+    net_init();
+    if failed() { return 0; }
+    lock_take(CY_LOCK);
+    qp_start_up();
+    lock_give(CY_LOCK);
+    hc_ready = 1;
+    return 1;
+}
+
+fn hc_fail(why: i64) -> i64 {
+    switch why {
+        case 1: { fail "HTTP/3 is not available here" hint "Linux needs OpenSSL (Debian, Ubuntu: apt install libssl3), macOS too (brew install openssl@3); on a phone or a web page use http_get"; }
+        case 20: { fail "the server gave no answer by HTTP/3" hint "it may not speak it, or UDP does not get through: http_get asks the same by HTTP/2 or 1.1"; }
+        case 21: { fail "the server took back the request" hint "it may be stopping: ask again, or with http_get"; }
+    }
+    return ht_raise(why);
+}
+
+// ------------------------------------------------------- a connection ---
+
+// c moves on: what came is taken in, what waits is sent. 0 once it is over
+fn hc_turn(e: i64, c: i64, ms: i64) -> i64 {
+    var i: i64 = 0;
+    q_send_all(e);
+    q_wait(e, -1, ms);
+    // theirs of one way: nothing in them changes what we do
+    while i < q_count(c) {
+        var s: i64 = q_stream(c, i);
+        if (qg(s, QS_ID) & 3) == 3 { q_took(s, q_heard(s)); }
+        i = i + 1;
+    }
+    q_send_all(e);
+    return qg(c, QC_STATE) < QC_IS_CLOSING;
+}
+
+// a connection to the server of url, which is clean; 0 and the reason at why
+fn hc_connect(url: i64, why: i64) -> i64 {
+    var all: [i64; 64];
+    var sa: [i64; 4];
+    var host: text = ht_origin(url);
+    var port: i64 = 443;
+    var i: i64 = 0;
+    var n: i64 = 0;
+    raw { poke(why, HE_NO_H3); }
+    if ht_host_at(url) != 8 {
+        raw { poke(why, -1); }
+        return 0;
+    }
+    if hc_start_up() == 0 {
+        raw { poke(why, HE_LIB); }
+        return 0;
+    }
+    host = text_part(host, 8, text_len(host) - 8);
+    var colon: i64 = text_find(host, "]");   // after an IPv6 address
+    colon = text_find_after(host, ":", q_max(colon, 0));
+    if colon >= 0 {
+        port = text_to_int_or(text_part(host, colon + 1, text_len(host) - colon - 1), 0);
+        host = text_part(host, 0, colon);
+        if port < 1 || port > 65535 {
+            raw { poke(why, -1); }
+            return 0;
+        }
+    }
+    raw { n = dns_all(host, &all[0]); }
+    if n == 0 {
+        raw { poke(why, HE_NAME); }
+        return 0;
+    }
+    if text_starts(host, "[") { host = text_part(host, 1, text_len(host) - 2); }
+    while i < n && i < 4 {
+        var kind: i64 = all[i * 4];
+        var s: i64 = net_sys_open(kind, NET_SOCK_DGRAM);
+        if s != -1 {
+            raw {
+                // a port of ours, of the same kind
+                var len: i64 = ip_sockaddr(&sa[0], kind, 0, 0, 0, 0);
+                net_sys_bind_at(s, &sa[0], len);
+                len = ip_sockaddr(&sa[0], kind, all[i * 4 + 1], all[i * 4 + 2], all[i * 4 + 3], port);
+                var e: i64 = q_endpoint(0);
+                q_socket(e, s, kind);
+                var alpn: i64 = text("h3");
+                var c: i64 = q_connect(e, s, &sa[0], len, host, alpn);
+                var quiet: i64 = 1500;       // the next address may answer
+                if i + 1 == n || i == 3 { quiet = 5000; }
+                var until: i64 = time_ms() + q_min(quiet, ht_timeout);
+                var most: i64 = time_ms() + ht_timeout;
+                while c != 0 && qg(c, QC_STATE) == QC_IS_NEW {
+                    if time_ms() > most || (qg(c, QC_SPOKEN) == 0 && time_ms() > until) { break; }
+                    hc_turn(e, c, 50);
+                }
+                var state: i64 = QC_IS_DEAD;
+                if c != 0 {
+                    state = qg(c, QC_STATE);
+                    qs(qg(c, QC_TLS), QT_ALPN, 0);
+                }
+                text_free(alpn);
+                if state == QC_IS_OPEN {
+                    var h: i64 = list_new();
+                    list_add(h, e);
+                    list_add(h, c);
+                    list_add(h, text(ht_origin(url)));
+                    list_add(h, 0);
+                    return h;
+                }
+                if c != 0 {
+                    if qg(qg(c, QC_TLS), QT_ALERT) == 42 || qg(qg(c, QC_TLS), QT_ALERT) == 51 { poke(why, HE_CERT); }
+                }
+                q_end_all(e);
+                if peek(why) == HE_CERT { return 0; }
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn http3_open(url: i64) -> i64 {
+    var why: [i64; 1];
+    var h: i64 = 0;
+    var clean: text = ht_clean(url);
+    raw { h = hc_connect(clean, &why[0]); }
+    if h == 0 { return hc_fail(why[0]); }
+    return h;
+}
+
+fn http3_close(h: i64) -> i64 {
+    if h == 0 { return 0; }
+    q_close(list_get(h, HC_CONN), 1, 0x100);
+    q_end_all(list_get(h, HC_END));
+    text_free(list_get(h, HC_SITE));
+    list_free(h);
+    return 1;
+}
+
+fn http3_trust(file: i64) -> i64 {
+    if hc_start_up() == 0 { return hc_fail(HE_LIB); }
+    return cy_trust(file);
+}
+
+// ----------------------------------------------------------- a request ---
+
+fn hc_put(s: i64, x: i64) -> i64 {
+    raw { return q_write(s, text_view(x), text_len(x)); }
+    return 0;
+}
+
+// the frame of its headers; headers are tidy, one a line
+fn hc_frame(site: i64, method: i64, path: i64, headers: i64, n: i64, zip: i64) -> i64 {
+    var b: i64 = text_new();
+    var l: i64 = text_lines(headers);
+    var i: i64 = 0;
+    qp_begin(b);
+    qp_write(b, ":method", method);
+    qp_write(b, ":scheme", "https");
+    qp_write(b, ":authority", text_part(site, 8, text_len(site) - 8));
+    qp_write(b, ":path", path);
+    while i < list_len(l) {
+        var line: i64 = list_get(l, i);
+        var c: i64 = text_find(line, ":");
+        if c > 0 {
+            var name: text = text_lower(text_part(line, 0, c));
+            // these are the connection's, and it has its own ways
+            if text_same(name, "host") == 0 && text_same(name, "connection") == 0 && text_same(name, "transfer-encoding") == 0 && text_same(name, "keep-alive") == 0 && text_same(name, "upgrade") == 0 && text_same(name, "content-length") == 0 {
+                qp_write(b, name, text_trim(text_part(line, c + 1, text_len(line) - c - 1)));
+            }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    if zip { qp_write(b, "accept-encoding", "gzip"); }
+    if n > 0 || text_same(method, "POST") || text_same(method, "PUT") || text_same(method, "PATCH") {
+        qp_write(b, "content-length", text_from_int(n));
+    }
+    var t: i64 = qp_frame(1, b);
+    text_free(b);
+    return t;
+}
+
+// The next frames of an answer. st: 0 the status, 1 what is left of a frame,
+// 2 it is of the body, 3 the headers are over. 1 all is well, else why not
+fn hc_read(s: i64, st: i64, head: i64, page: i64) -> i64 {
+    var r: [i64; 3];
+    raw {
+        while q_heard(s) > 0 {
+            var p: i64 = q_heard_at(s);
+            var n: i64 = q_heard(s);
+            if peek(st + 8) > 0 {
+                n = q_min(n, peek(st + 8));
+                if peek(st + 16) {
+                    if text_len(page) + n > ht_max_body { return HE_BIG; }
+                    lock_take(16);
+                    tx_add_bytes(page, p, n);
+                    hp_take_err();
+                    lock_give(16);
+                }
+                q_took(s, n);
+                poke(st + 8, peek(st + 8) - n);
+                continue;
+            }
+            r[0] = p;
+            r[1] = p + n;
+            r[2] = 0;
+            var kind: i64 = qr_int(&r[0]);
+            var len: i64 = qr_int(&r[0]);
+            if r[2] { return 1; }
+            var size: i64 = r[0] - p;
+            if kind == 1 && peek(st + 24) == 0 {
+                if len > HK_MOST { return HE_BROKEN; }
+                if n < size + len { return 1; }
+                var x: i64 = text_from_bytes(p + size, len);
+                var status: i64 = hc_heads(x, head);
+                text_free(x);
+                if status < 100 { return HE_BROKEN; }
+                q_took(s, size + len);
+                // 103 and its kind come before the answer
+                if status >= 200 {
+                    poke(st, status);
+                    poke(st + 24, 1);
+                }
+                continue;
+            }
+            if (kind == 0 && peek(st + 24) == 0) || (kind >= 3 && kind <= 9) { return HE_BROKEN; }
+            q_took(s, size);
+            poke(st + 8, len);
+            poke(st + 16, kind == 0);
+        }
+    }
+    return 1;
+}
+
+// a block of headers: the status, 0 when it is malformed
+fn hc_heads(x: i64, head: i64) -> i64 {
+    var l: i64 = list_new();
+    var i: i64 = 0;
+    var status: i64 = 0;
+    text_clear(head);
+    if qp_read(x, l) == 1 {
+        while i < list_len(l) {
+            if text_same(list_get(l, i), ":status") {
+                status = text_to_int_or(list_get(l, i + 1), 0);
+            } else if text_at(list_get(l, i), 0) != 58 {
+                // a line's end in a value would make two headers of one
+                text_add(head, list_get(l, i));
+                text_add(head, ": ");
+                text_add(head, text_replace(text_replace(list_get(l, i + 1), "\r", " "), "\n", " "));
+                text_add(head, "\n");
+            }
+            i = i + 2;
+        }
+    }
+    list_free_texts(l);
+    return status;
+}
+
+// one request over h: 0, or why not. The status at st, the rest in the texts
+fn hc_ask(h: i64, method: i64, path: i64, headers: i64, body: i64, st: i64, head: i64, page: i64) -> i64 {
+    var e: i64 = list_get(h, HC_END);
+    var c: i64 = list_get(h, HC_CONN);
+    var s: i64 = 0;
+    var t: i64 = 0;
+    var told: i64 = time_ms();
+    var r: i64 = 1;
+    var data: i64 = 0;
+    raw { hp_zero(st, 32); }
+    if list_get(h, HC_TOLD) == 0 {
+        s = q_open(c, 1);
+        if s == 0 { return HE_BROKEN; }
+        t = text_new();
+        ht_byte(t, 0);                       // the control stream: settings,
+        ht_byte(t, 4);                       // none
+        ht_byte(t, 0);
+        hc_put(s, t);
+        text_free(t);
+        list_set(h, HC_TOLD, 1);
+    }
+    s = q_open(c, 0);
+    while s == 0 {
+        // as many as it allows are open
+        if hc_turn(e, c, 100) == 0 || time_ms() - told > ht_timeout { return HE_BROKEN; }
+        s = q_open(c, 0);
+    }
+    var id: i64 = qg(s, QS_ID);
+    var n: i64 = text_len(body);
+    var zip: i64 = ht_own_encoding(headers) == 0;
+    t = hc_frame(list_get(h, HC_SITE), method, path, headers, n, zip);
+    hc_put(s, t);
+    if n > 0 {
+        text_clear(t);
+        qp_int(t, 0);
+        qp_int(t, n);
+        hc_put(s, t);
+    }
+    text_free(t);
+    var at: i64 = 0;
+    var ended: i64 = 0;
+    told = time_ms();
+    while r == 1 {
+        while at < n && q_waiting(s) < 2097152 {
+            var k: i64 = q_min(n - at, 262144);
+            raw { q_write(s, text_view(body) + at, k); }
+            at = at + k;
+        }
+        if at == n && ended == 0 {
+            q_end(s);
+            ended = 1;
+        }
+        var before: i64 = qg(c, QC_HEARD);
+        var alive: i64 = hc_turn(e, c, 200);
+        if qg(s, QS_STOPPED) && qg(s, QS_CODE) != 0x100 && ended == 0 { r = HE_REFUSED; }
+        if qg(s, QS_STOPPED) { at = n; ended = 1; }
+        if q_heard(s) > 0 {
+            told = time_ms();
+            r = hc_read(s, st, head, page);
+        }
+        if r != 1 { break; }
+        if q_ended(s) == 2 {
+            r = HE_BROKEN;
+            if qg(s, QS_CODE) == 0x10B { r = HE_REFUSED; }
+            break;
+        }
+        if q_ended(s) == 1 {
+            // whole, or cut in the middle of a frame
+            r = 0;
+            raw { if peek(st) == 0 || peek(st + 8) > 0 { r = HE_BROKEN; } }
+            break;
+        }
+        if alive == 0 { r = HE_BROKEN; }
+        // a body that is still going counts as news
+        if qg(c, QC_HEARD) > before && at < n { told = time_ms(); }
+        if time_ms() - told > ht_timeout { r = HE_TIME; }
+        if q_now() - q_max(qg(c, QC_HEARD), qg(c, QC_SENT_AT)) > 10000000 { qs(c, QC_PING, 4); }
+    }
+    if qg(c, QC_STATE) == QC_IS_OPEN {
+        s = q_find(c, id);
+        if s != 0 {
+            if ended == 0 || r != 0 { q_reset(s, 0x10C); }
+            q_leave(s);
+        }
+        q_send_all(e);
+    }
+    if r != 0 { return r; }
+    if n > 0 { data = 1; }
+    if zip {
+        var u: [i64; 8];
+        u[HS_HEAD] = head;
+        u[HS_BODY] = page;
+        raw { r = ht_undo(&u[0]); }
+    }
+    return r;
+}
+
+fn hc_response(status: i64, head: i64, page: i64, url: i64) -> i64 {
+    var r: i64 = list_new();
+    list_add(r, status);
+    list_add(r, head);
+    list_add(r, page);
+    list_add(r, url);
+    return r;
+}
+
+// what of an address goes in the request
+fn hc_path(url: i64) -> text {
+    var e: i64 = ht_host_end(url);
+    var p: text = text_part(url, e, text_len(url) - e);
+    if text_starts(p, "/") { return p; }
+    return "/" + p;
+}
+
+fn http3_ask(h: i64, method: i64, path: i64, headers: i64, body: i64) -> i64 {
+    var st: [i64; 4];
+    var good: [i64; 1];
+    var why: i64 = 0;
+    var url: text = "";
+    if ht_host_at(path) { url = ht_clean(path); } else { url = ht_clean(ht_resolve(list_get(h, HC_SITE), path)); }
+    if text_len(url) == 0 { return hc_fail(-1); }
+    if text_same(ht_origin(url), list_get(h, HC_SITE)) == 0 {
+        fail "that address is another server's" hint "a connection asks the server it was opened to: http3_open another";
+    }
+    var tidy: i64 = 0;
+    raw { tidy = ht_tidy(headers, 0, &good[0]); }
+    var head: i64 = text_new();
+    var page: i64 = text_new();
+    if good[0] == 0 || ht_method_ok(method) == 0 {
+        why = HE_HEAD;
+    } else {
+        var send: i64 = text(body);          // read by address
+        raw { why = hc_ask(h, method, hc_path(url), tidy, send, &st[0], head, page); }
+        text_free(send);
+    }
+    text_free(tidy);
+    if why != 0 {
+        text_free(head);
+        text_free(page);
+        return hc_fail(why);
+    }
+    return hc_response(st[0], head, page, text(url));
+}
+
+fn http3_get(url: i64) -> i64 {
+    return http3_request("GET", url, "", "");
+}
+
+fn http3_request(method: i64, url: i64, headers: i64, body: i64) -> i64 {
+    var st: [i64; 4];
+    var good: [i64; 1];
+    var why: [i64; 1];
+    var now: text = ht_clean(url);
+    var verb: text = text(method);
+    var send: i64 = text(body);
+    var head: i64 = text_new();
+    var page: i64 = text_new();
+    var h: i64 = 0;
+    var hops: i64 = 0;
+    var other: i64 = 0;
+    var r: i64 = 0;
+    why[0] = 0;
+    if text_len(now) == 0 { why[0] = -1; }
+    if ht_method_ok(verb) == 0 { why[0] = HE_HEAD; }
+    while why[0] == 0 && r == 0 {
+        var tidy: i64 = 0;
+        raw { tidy = ht_tidy(headers, other, &good[0]); }
+        if good[0] == 0 { why[0] = HE_HEAD; }
+        if why[0] == 0 && h == 0 {
+            raw { h = hc_connect(now, &why[0]); }
+            if h != 0 { why[0] = 0; }
+        }
+        if why[0] == 0 {
+            text_clear(page);
+            raw { why[0] = hc_ask(h, verb, hc_path(now), tidy, send, &st[0], head, page); }
+        }
+        text_free(tidy);
+        if why[0] != 0 { break; }
+        var code: i64 = st[0];
+        var to: text = "";
+        if code == 301 || code == 302 || code == 303 || code == 307 || code == 308 { to = http_find_header(head, "location"); }
+        if text_len(to) == 0 {
+            r = hc_response(code, head, page, text(now));
+        } else {
+            var next: text = ht_clean(ht_resolve(now, to));
+            hops = hops + 1;
+            if text_len(next) == 0 || hops > 10 {
+                why[0] = 11;
+            } else if ht_host_at(next) == 7 {
+                why[0] = 12;
+            } else {
+                if text_same(ht_origin(now), ht_origin(next)) == 0 {
+                    other = 1;
+                    http3_close(h);
+                    h = 0;
+                }
+                if code == 303 || (code < 303 && text_same(verb, "POST")) {
+                    if text_same(verb, "HEAD") == 0 { verb = "GET"; }
+                    text_clear(send);
+                }
+                now = next;
+            }
+        }
+    }
+    if h != 0 { http3_close(h); }
+    text_free(send);
+    if r != 0 { return r; }
+    text_free(head);
+    text_free(page);
+    return hc_fail(why[0]);
+}

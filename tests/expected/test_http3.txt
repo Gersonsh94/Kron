@@ -1,0 +1,46 @@
+QPACK
+1
+  :path = /index.html
+1
+  :method = GET
+  :path = /
+  :authority = www.example.com
+  custom-key = custom-value
+0
+0
+0
+0
+0000d9f55f1d03612f6225782d6f776e03796573
+the first keys
+c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea
+1f369613dd76d5467730efcbe3b1a22d
+fa044b2f42a3fd3b46fb255c
+9f50449e04a0e810283a1e9933adedd2
+437b9aec36
+ranges
+0-5 10-12 14-38 
+1
+who signs is not known yet
+  asked: no
+1
+asking
+  a query and a cookie: 200 hello ana, v
+  a redirect: 200 hello moved, 
+  in parts: 200 part 0|part 1|part 2|part 3|
+  events: 200 data: first||data: second||
+  nothing there: 404 not found|
+  who asks: 200 1
+one connection
+  200 1 1000000
+  201 1
+  50000 gzip
+  200 0 1000000
+  300 more: 300
+many visitors
+20
+over a bad wire
+  200 1
+  201 1
+the end
+the server stopped
+1

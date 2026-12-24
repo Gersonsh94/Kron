@@ -832,6 +832,8 @@ Imports chain: a module brings in what it imports itself, each one once.
 | `std_server.kr` | a web server: `server_run` `server_is` `server_query` `server_form` `server_upload` `server_uploads` `server_max_upload` `server_header` `server_cookie` `server_body` `server_text` `server_html` `server_json` `server_reply` `server_begin` `server_write` `server_redirect` `server_file` `server_stop`; below |
 | `std_tls.kr` | `server_tls(cert, key)`: https and HTTP/2 for that server |
 | `std_http2.kr` | `server_http2()`: HTTP/2 without TLS too, for a proxy; `server_tls` brings it |
+| `std_http3.kr` | `server_http3(cert, key)`: instead of `server_tls`, HTTP/3 too; below |
+| `std_http3_client.kr` | asking by HTTP/3: `http3_get` `http3_request` `http3_open` `http3_ask` `http3_close` `http3_trust`; below |
 | `std_websocket.kr` | WebSocket, as a client: `ws_open` `ws_open_with` `ws_wait` `ws_data` `ws_send` `ws_send_bytes` `ws_close` `ws_code`; below |
 | `std_server_ws.kr` | WebSockets on a server: `ws_accept` `ws_join` `ws_leave` `ws_send_room` `ws_send_room_but` `ws_send_all` `ws_count` `ws_allow_origin`; below |
 | `std_deflate.kr` | `deflate(x)` `inflate(x, max)`: raw DEFLATE |
@@ -927,6 +929,32 @@ install openssl@3`), Schannel on Windows, which keeps the key in the user's
 key store. To have certificates renewed by themselves, put Caddy or nginx in
 front of `server_run_local`. A server without std_tls is one file on Linux,
 with no library needed.
+
+`server_http3("fullchain.pem", "privkey.pem")` (std_http3) in its place adds
+HTTP/3, on the same port of UDP, which a firewall has to let in. The app does
+not change. A browser comes by HTTP/2 first, reads in the answer that there is
+HTTP/3 and goes on with it: a lost packet no longer holds up everything else,
+and a phone that leaves the wifi keeps its connection. Browsers want a
+certificate from an authority everybody knows for that; with another they stay
+with HTTP/2. To try one's own, `https_check h3` prints how to open them.
+
+```
+acquire_domain "std_http3_client.kr";
+
+var r: i64 = http3_get("https://example.com/");
+if failed() { r = http_get("https://example.com/"); }   // no HTTP/3 there
+say(http_body(r));
+http_free(r);
+
+var c: i64 = http3_open("https://example.com");         // several, one connection
+var a: i64 = http3_ask(c, "GET", "/a", "", "");
+var b: i64 = http3_ask(c, "POST", "/b", "Content-Type: text/plain", "hello");
+http3_close(c);
+```
+
+The answers are std_http's (`http_status`, `http_header`...). `http3_trust`
+takes a PEM file with an authority of one's own. It is there on Windows, Linux
+and macOS, not on phones; on a web page the browser chooses by itself.
 
 ### Web pages
 

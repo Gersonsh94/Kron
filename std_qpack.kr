@@ -1,0 +1,171 @@
+kron_program
+kron_domain std_qpack;
+kron_imports
+acquire_domain "std_hpack.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- QPACK (RFC 9204), how HTTP/3 writes headers, and
+// the numbers of its frames. std_http3 and std_http3_client use it; programs
+// do not call this module.
+//
+//   qp_start_up()                  once, before threads
+//   qp_begin(t)                    a new block of headers at the end of t
+//   qp_write(t, name, value)       a header in it
+//   qp_status(t, n)                ":status"
+//   qp_read(x, out)                a block of headers: names and values, new
+//                                  texts, into the list out. 1, 0 when it is
+//                                  malformed, -1 when it is too long
+//   qp_frame(kind, x)              a new text: x as a frame of that kind
+//
+// We say that we remember nothing, so a block needs no other: a header is
+// one of the fixed table's, or is written whole.
+// =========================================================================
+
+shared var qp_table: i64;                // names and values, one after another
+
+fn qp_fixed() -> i64 {
+    return ":authority=|:path=/|age=0|content-disposition=|content-length=0|cookie=|date=|etag=|if-modified-since=|if-none-match=|last-modified=|link=|location=|referer=|set-cookie=|:method=CONNECT|:method=DELETE|:method=GET|:method=HEAD|:method=OPTIONS|:method=POST|:method=PUT|:scheme=http|:scheme=https|:status=103|:status=200|:status=304|:status=404|:status=503|accept=*/*|accept=application/dns-message|accept-encoding=gzip, deflate, br|accept-ranges=bytes|access-control-allow-headers=cache-control|access-control-allow-headers=content-type|access-control-allow-origin=*|cache-control=max-age=0|cache-control=max-age=2592000|cache-control=max-age=604800|cache-control=no-cache|cache-control=no-store|cache-control=public, max-age=31536000|content-encoding=br|content-encoding=gzip|content-type=application/dns-message|content-type=application/javascript|content-type=application/json|content-type=application/x-www-form-urlencoded|content-type=image/gif|content-type=image/jpeg|content-type=image/png|content-type=text/css|content-type=text/html; charset=utf-8|content-type=text/plain|content-type=text/plain;charset=utf-8|range=bytes=0-|strict-transport-security=max-age=31536000|strict-transport-security=max-age=31536000; includesubdomains|strict-transport-security=max-age=31536000; includesubdomains; preload|vary=accept-encoding|vary=origin|x-content-type-options=nosniff|x-xss-protection=1; mode=block|:status=100|:status=204|:status=206|:status=302|:status=400|:status=403|:status=421|:status=425|:status=500|accept-language=|access-control-allow-credentials=FALSE|access-control-allow-credentials=TRUE|access-control-allow-headers=*|access-control-allow-methods=get|access-control-allow-methods=get, post, options|access-control-allow-methods=options|access-control-expose-headers=content-length|access-control-request-headers=content-type|access-control-request-method=get|access-control-request-method=post|alt-svc=clear|authorization=|content-security-policy=script-src 'none'; object-src 'none'; base-uri 'none'|early-data=1|expect-ct=|forwarded=|if-range=|origin=|purpose=prefetch|server=|timing-allow-origin=*|upgrade-insecure-requests=1|user-agent=|x-forwarded-for=|x-frame-options=deny|x-frame-options=sameorigin";
+}
+
+fn qp_start_up() -> i64 {
+    if qp_table != 0 { return 1; }
+    hk_start_up();
+    var t: i64 = list_new();
+    var all: i64 = text_split(qp_fixed(), "|");
+    var i: i64 = 0;
+    while i < list_len(all) {
+        var one: i64 = list_get(all, i);
+        var e: i64 = text_find(one, "=");
+        var a: i64 = text_part(one, 0, e);
+        var b: i64 = text_part(one, e + 1, text_len(one) - e - 1);
+        list_add(t, a);
+        list_add(t, b);
+        i = i + 1;
+    }
+    list_free_texts(all);
+    qp_table = t;
+    return 1;
+}
+
+// ------------------------------------------------------------- writing ---
+
+fn qp_begin(t: i64) -> i64 {
+    ht_byte(t, 0);                           // needs nothing from before
+    return ht_byte(t, 0);
+}
+
+fn qp_write(t: i64, name: i64, value: i64) -> i64 {
+    var low: text = text_lower(name);
+    var i: i64 = 0;
+    var same: i64 = -1;
+    while i < 198 {
+        if text_same(list_get(qp_table, i), low) {
+            if text_same(list_get(qp_table, i + 1), value) { return hk_put_int(t, 0xC0, 6, i / 2); }
+            if same < 0 { same = i / 2; }
+        }
+        i = i + 2;
+    }
+    if same >= 0 {
+        hk_put_int(t, 0x50, 4, same);
+    } else {
+        hk_put_int(t, 0x20, 3, text_len(low));
+        text_add(t, low);
+    }
+    hk_put_int(t, 0, 7, text_len(value));
+    text_add(t, value);
+    return 1;
+}
+
+fn qp_status(t: i64, n: i64) -> i64 {
+    var x: text = text_new();
+    text_add_int(x, n);
+    return qp_write(t, ":status", x);
+}
+
+// v as QUIC and HTTP/3 write numbers
+fn qp_int(t: i64, v: i64) -> i64 {
+    var n: i64 = 8;
+    var top: i64 = 3;
+    if v < 64 { n = 1; top = 0; }
+    else if v < 16384 { n = 2; top = 1; }
+    else if v < 1073741824 { n = 4; top = 2; }
+    ht_byte(t, ((v >> ((n - 1) * 8)) & 63) | (top << 6));
+    n = n - 1;
+    while n > 0 {
+        n = n - 1;
+        ht_byte(t, (v >> (n * 8)) & 255);
+    }
+    return 1;
+}
+
+fn qp_frame(kind: i64, x: i64) -> i64 {
+    var t: i64 = text_new();
+    qp_int(t, kind);
+    qp_int(t, text_len(x));
+    text_add(t, x);
+    return t;
+}
+
+// ------------------------------------------------------------- reading ---
+
+// a string whose length has that many bits in its first byte: a new text, 0
+// when it is malformed, and where the next thing starts
+fn qp_string(x: i64, i: i64, bits: i64) -> (i64, i64) {
+    var n: i64 = 0;
+    var at: i64 = 0;
+    var t: i64 = 0;
+    if i >= text_len(x) { return 0, i; }
+    n, at = hk_int(x, i, bits);
+    if n < 0 || at + n > text_len(x) { return 0, at; }
+    if (text_at(x, i) >> bits) & 1 {
+        t = hk_huffman(x, at, n);
+    } else {
+        t = text_part(x, at, n);
+    }
+    return t, at + n;
+}
+
+fn qp_known(k: i64, value: i64) -> i64 {
+    if k < 0 || k > 98 { return 0; }
+    var r: i64 = text(list_get(qp_table, k * 2 + value));
+    return r;
+}
+
+fn qp_read(x: i64, out: i64) -> i64 {
+    var at: i64 = 0;
+    var n: i64 = text_len(x);
+    var total: i64 = 0;
+    var k: i64 = 0;
+    k, at = hk_int(x, 0, 8);
+    if k != 0 { return 0; }                  // it leans on what we never kept
+    k, at = hk_int(x, at, 7);
+    if k < 0 { return 0; }
+    while at < n {
+        var b: i64 = text_at(x, at);
+        var name: i64 = 0;
+        var value: i64 = 0;
+        if (b & 0xC0) == 0xC0 {
+            k, at = hk_int(x, at, 6);
+            name = qp_known(k, 0);
+            value = qp_known(k, 1);
+        } else {
+            if (b & 0xD0) == 0x50 {
+                k, at = hk_int(x, at, 4);
+                name = qp_known(k, 0);
+            } else if (b & 0xE0) == 0x20 {
+                name, at = qp_string(x, at, 3);
+            }
+            if name != 0 { value, at = qp_string(x, at, 7); }
+        }
+        if name == 0 || value == 0 {
+            if name != 0 { text_free(name); }
+            return 0;
+        }
+        list_add(out, name);
+        list_add(out, value);
+        total = total + text_len(name) + text_len(value) + 32;
+        if total > HK_MOST { return -1; }
+    }
+    return 1;
+}

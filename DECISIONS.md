@@ -517,8 +517,8 @@ vectors, then the library.
 `acquire_domain` chains. Before pasting anything, `imp_resolve` walks the
 imports depth-first (the program's, each module's...) and builds one list in
 dependency order, without repeats and cutting cycles. It is pasted whole at
-the program's first `acquire_domain`. Limits: 64 modules in total, 8 levels
-of nesting, 16 imports per file. An import that does not exist stops the
+the program's first `acquire_domain`. Limits: 64 modules in total, 16 levels
+of nesting (8 until std_http3), 16 imports per file. An import that does not exist stops the
 compilation with its name.
 
 - Each module declares in its header what it uses. Whoever imports it does not
@@ -2486,8 +2486,7 @@ std_http in Chromium with and without CORS.
 - **A datagram wakes the threads.** Its mark is cleared after it is read,
   not before; the other way round a wake could be lost, and was.
 - **poll on Linux ARM64** is ppoll; the table had no entry for it.
-- Not here: WebSockets over HTTP/2 and HTTP/3 (RFC 8441, 9220), which need
-  those protocols first.
+- Not here: WebSockets over HTTP/2 and HTTP/3 (RFC 8441, 9220).
 
 Tests: `test_websocket` (both sides, all of the above that fits). By hand:
 the Python `websockets` and node `ws` libraries on the other side; 78 frames
@@ -2524,8 +2523,8 @@ Chromium; inflate against zlib on 600 inputs, half of them damaged.
   moves to a stack of its own, so pn_thread makes threads whose stack, as the
   system sees it, is already laid out as Kron's, with a mark; __lib_stack
   sees the mark and stays.
-- **HTTP/3 is not here**: QUIC needs its own transport and TLS's insides,
-  which the systems' libraries do not give in one way.
+- **HTTP/3 was not here** yet: QUIC needs its own transport and TLS's insides,
+  which the systems' libraries do not give in one way (see its section, below).
 
 Tests: `test_http2` (RFC 7541's examples; a server spoken to by hand),
 `test_tls` (RSA and elliptic; under wine the elliptic key is refused, since
@@ -2769,3 +2768,39 @@ passed there, the elliptic key and the 3 MB each way included.
 
 Tests: `test_tlspair` (on every system, it only reads the files), `test_tls`,
 `test_secure`.
+
+# HTTP/3 (24-12-2026)
+
+- **QUIC is Kron's own** (std_quic), one source for every system: msquic and
+  OpenSSL's QUIC are not on every computer, nor alike. Only the cryptography
+  is the system's, behind std_cipher: SHA-256, AES-GCM, the exchange of keys,
+  signatures and certificates, by libcrypto or by CNG.
+- **One suite**, AES-128-GCM with SHA-256, which every QUIC has to speak;
+  X25519, or P-256 where the system has no X25519 (then a client that did not
+  send that half is asked again, which costs a round trip).
+- **One thread has all the connections of a server**, so nothing in std_quic
+  is locked. What app answers goes to it through a box; a datagram wakes it,
+  as with the parking. app runs in std_server's workers, eight at a time for
+  a visitor, so one of them does not take all.
+- **Each request is a connection of std_server** (SC_H3): app, forms, answers
+  in parts and events are the ones there were; std_http2 reads the headers.
+- **Two sockets**, IPv4 and IPv6, instead of one for both: an answer leaves
+  with the address the system chooses, so on a computer with several
+  addresses of one kind the question may have come to another; browsers then
+  stay with HTTP/2.
+- **No table of headers** (QPACK's capacity 0), no 0-RTT, no Retry of our own,
+  no server push, no priorities: streams send in turns.
+- **CUBIC, spread over the round trip**, 1200 bytes a packet and 1452 when a
+  try arrives. When it starts and the round trips grow, it goes slower instead
+  of stopping there: a computer that is busy for a moment looks the same.
+- **Chrome takes HTTP/3 only from an authority everybody knows**; its log says
+  QUIC_CERT_ROOT_NOT_KNOWN. No setting of the server changes that.
+- **Imports nest 16 levels** (they did 8): std_http3's go to 11.
+
+Tests: `test_http3` (RFC 9204's and 9001's examples; a server and a client,
+twenty at once, and over a wire that loses one packet of 13), the same output
+on Linux, ARM64 (qemu) and Windows (wine). By hand: aioquic as client and as
+server, with Retry; what no client should send (28 cases, each its error);
+13,000 packets of noise and broken hellos; Chromium, `https_check h3` 9 of 9;
+90,000 requests with no memory left behind. Real Windows and macOS are to be
+tried.

@@ -48,7 +48,8 @@ kron_definitions
 //                                  scripts, wasm; not what is compressed
 //                                  already, like images. A file is
 //                                  compressed once and kept in memory
-//   HTTPS: server_tls(cert, key), in std_tls.kr, and HTTP/2 with it
+//   HTTPS: server_tls(cert, key), in std_tls.kr, and HTTP/2 with it;
+//          server_http3(cert, key), in std_http3.kr, HTTP/3 too
 //   WebSockets: ws_accept(q, handler), in std_server_ws.kr
 //   Events sent to a page while it is open: std_server_events.kr
 // What was asked (texts q owns: copy with text(x) what outlives app)
@@ -150,7 +151,9 @@ const SC_MOST: i64 = 13;                 // for this long; 0 no limit
 const SC_TIRED: i64 = 14;                // that has passed
 const SC_FULL: i64 = 15;                 // its peer takes no more now: news for
                                          // it can wait
-const SC_SIZE: i64 = 16;
+const SC_H3: i64 = 16;                   // 1: std_http3's, one request's alone
+const SC_PEER: i64 = 17;                 // and who is there, a text
+const SC_SIZE: i64 = 18;
 
 const SP_RUNS: i64 = 0;                  // a worker has it
 const SP_PARKED: i64 = 1;
@@ -202,6 +205,14 @@ shared var sv_h2_on: i64;
 shared var sv_h2: fn(i64, i64) -> i64;               // a connection, bytes read
 shared var sv_h2_answer: fn(i64, i64, i64, i64, i64, i64) -> i64;
 shared var sv_tls_h2: fn(i64) -> i64;                // did both sides choose it
+
+// what std_http3 puts here; sv_h3_on 1 when it did. What is wanted, a
+// number: 1 the server starts, 2 it stops, 3 a feed of that connection has
+// news, 4 app is to be asked for it
+shared var sv_h3_on: i64;
+shared var sv_h3: fn(i64, i64) -> i64;
+shared var sv_alt: i64;                  // a text for the others: where it is
+shared var sv_local: i64;                // for this computer only
 
 // what std_server_ws puts here; sv_sockets 1 when it did
 shared var sv_sockets: i64;
@@ -276,11 +287,13 @@ fn server_max_upload(bytes: i64, folder: i64) -> i64 {
 fn server_run(port: i64, app: fn(i64) -> i64) -> i64 {
     sv_app = app;
     sv_also = -1;
+    sv_local = 0;
     return sv_start(net_listen(port), port);
 }
 
 fn server_run_local(port: i64, app: fn(i64) -> i64) -> i64 {
     sv_app = app;
+    sv_local = 1;
     // "localhost" is both: a browser may try either first
     var also: i64 = net_listen_ip("::1", port);
     if failed() { also = -1; }
@@ -307,6 +320,14 @@ fn sv_start(listener: i64, port: i64) -> i64 {
     sv_away = 0;
     sv_more_threads = list_new();
     sv_on = 1;
+    if sv_h3_on {
+        if sv_h3(1, port) == 0 {
+            sv_on = 0;
+            net_close(listener);
+            if sv_also != -1 { net_close(sv_also); }
+            fail "the server could not take the port for HTTP/3" hint "it is UDP's: another program may have it";
+        }
+    }
     while i < sv_n {
         h[n] = thread_start(&sv_worker, i);
         if failed() == 0 { n = n + 1; }
@@ -325,6 +346,7 @@ fn sv_start(listener: i64, port: i64) -> i64 {
         i = i + 1;
     }
     sv_end_parking();
+    if sv_h3_on { sv_h3(2, 0); }
     if sv_sockets { sv_over(0); }
     net_close(listener);
     if sv_also != -1 { net_close(sv_also); }
@@ -607,6 +629,7 @@ fn sv_enqueue(cn: i64) -> i64 {
 // a feed of cn has news; SV_PARK is held. 1 when the workers have to be woken
 fn sv_touch(cn: i64) -> i64 {
     raw {
+        if peek(cn + SC_H3 * 8) { return sv_h3(3, cn); }
         if peek(cn + SC_STATE * 8) == SP_PARKED { return sv_enqueue(cn); }
         poke(cn + SC_TOUCHED * 8, 1);
     }
@@ -869,6 +892,7 @@ fn sv_end_parking() -> i64 {
 fn sv_resume(cn: i64) -> i64 {
     var go: i64 = 0;
     raw {
+        if peek(cn + SC_H3 * 8) != 0 { return sv_h3(4, cn); }
         if peek(cn + SC_H2 * 8) != 0 {
             go = sv_h2(cn, peek(cn + SC_BUF * 8));
         } else {
@@ -1176,7 +1200,7 @@ fn sv_open_feed(q: i64, status: i64, kind: i64, alive: i64) -> i64 {
     list_set(q, SQ_KEEP, 2);
     list_set(q, SQ_CONN, 0);
     sv_go_away();
-    sv_hand(cn);
+    raw { if peek(cn + SC_H3 * 8) == 0 { sv_hand(cn); } }
     return id;
 }
 
@@ -1731,7 +1755,10 @@ fn server_header(q: i64, name: i64) -> text {
 fn server_ip(q: i64) -> text {
     var s: i64 = 0;
     if list_get(q, SQ_IP) != 0 { return text(list_get(q, SQ_IP)); }
-    raw { s = peek(list_get(q, SQ_CONN) + SC_SOCK * 8); }
+    raw {
+        if peek(list_get(q, SQ_CONN) + SC_H3 * 8) { return text(peek(list_get(q, SQ_CONN) + SC_PEER * 8)); }
+        s = peek(list_get(q, SQ_CONN) + SC_SOCK * 8);
+    }
     return net_peer(s);
 }
 
@@ -1846,6 +1873,10 @@ fn sv_head(q: i64, t: i64, status: i64, kind: i64, n: i64) -> i64 {
     if list_get(q, SQ_KEEP) == 0 || sv_on == 0 {
         text_add(t, "Connection: close\r\n");
         list_set(q, SQ_KEEP, 0);
+    }
+    if sv_alt != 0 {
+        // the next time it can come by HTTP/3
+        raw { if peek(list_get(q, SQ_CONN) + SC_H3 * 8) == 0 { text_add(t, sv_alt); } }
     }
     text_add(t, list_get(q, SQ_EXTRA));
     text_add(t, "\r\n");

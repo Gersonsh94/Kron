@@ -31,7 +31,7 @@ extern "kronc" {
 }
 
 const IP_MAX: i64 = 64;        // modules a program can pull in, in total
-const IP_DEPTH: i64 = 8;       // how deep imports may nest
+const IP_DEPTH: i64 = 16;      // how deep imports may nest
 const IP_KIDS: i64 = 16;       // imports one file may declare
 const IP_NAME: i64 = 256;      // a name, with its zero byte
 const IP_LMAP: i64 = 128;      // runs in the line map (main_buf.kr keeps 128)
@@ -40,13 +40,13 @@ var ip_names: [u8; 16384];     // the modules, in dependency order (64 x 256)
 var ip_count: i64;
 var ip_err: i64;
 var ip_errname: [u8; 256];
-var ip_dfs_name: [u8; 2048];   // the frame stack: its module names (8 x 256)
-var ip_dfs_kids: [u8; 32768];  // each frame's imports (8 x 16 x 256)
-var ip_nkids: [i64; 8];
-var ip_ki: [i64; 8];
+var ip_dfs_name: [u8; 4096];   // the frame stack: its module names (16 x 256)
+var ip_dfs_kids: [u8; 65536];  // each frame's imports (16 x 16 x 256)
+var ip_nkids: [i64; 16];
+var ip_ki: [i64; 16];
 var ip_debug: i64;             // 1 for --debug: the debugger's module comes in
-var ip_dptr: [i64; 8];         // each frame's file: where its bytes are ...
-var ip_dlen: [i64; 8];         // ... and how long
+var ip_dptr: [i64; 16];        // each frame's file: where its bytes are ...
+var ip_dlen: [i64; 16];        // ... and how long
 var ip_mptr: [i64; 64];        // each listed module's file, the same way
 var ip_mlen: [i64; 64];
 

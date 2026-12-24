@@ -25,7 +25,8 @@ kron_definitions
 // renewing them, start the server again. Where certificates should renew by
 // themselves, Caddy or nginx in front of server_run_local do that.
 //
-// HTTP/2 comes with it (std_http2.kr), for those who ask for it.
+// HTTP/2 comes with it (std_http2.kr), for those who ask for it. HTTP/3 too:
+// server_http3, in std_http3.kr, instead of this.
 //
 // This is the server's side. Asking an https address is std_http's.
 // =========================================================================

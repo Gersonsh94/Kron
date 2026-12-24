@@ -1,0 +1,920 @@
+kron_program
+kron_domain std_http3;
+kron_imports
+acquire_domain "std_tls.kr";
+acquire_domain "std_http2.kr";
+acquire_domain "std_quic.kr";
+acquire_domain "std_qpack.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- HTTP/3 (RFC 9114) for std_server.
+//
+//     server_http3("fullchain.pem", "privkey.pem");
+//     server_run(443, app);
+//
+//   server_http3(cert, key)        instead of server_tls: the server speaks
+//                                  https as with it, HTTP/1.1 and HTTP/2,
+//                                  and HTTP/3 on the same port of UDP
+//
+// The app gets the same requests and answers them the same way. A browser
+// comes by HTTP/2 the first time, reads in the answer that there is HTTP/3
+// (the header Alt-Svc), and uses it from then on; when UDP does not get
+// through, it stays with HTTP/2. A firewall has to let UDP in on that port.
+//
+// What it is good for: a lost packet holds up only what was in it, not
+// everything that is on its way, and a phone that changes from wifi to its
+// own network keeps its connections.
+//
+// The transport is Kron's own (std_quic.kr, over UDP) with the system's
+// cryptography (std_cipher.kr): OpenSSL's libcrypto on Linux and macOS, CNG
+// on Windows. One thread looks after all the connections; app runs in the
+// server's workers, up to eight at a time for each visitor.
+//
+// Browsers take HTTP/3 only from a certificate they trust, not from one the
+// user clicked through. WebSockets come over HTTP/1.1, as with HTTP/2.
+// Asking a server by HTTP/3: std_http3_client.kr.
+// =========================================================================
+
+// a visitor: std_http2's block (its streams, what they hold), and
+const H3_CONTROL: i64 = 136;             // which of theirs are there: 1 control,
+                                         // 2 and 4 QPACK's
+const H3_HELLO: i64 = 144;               // their settings came
+const H3_ASKS: i64 = 152;                // a list: what app was asked, H3R_
+const H3_QUIC: i64 = 160;                // std_quic's connection
+const H3_SIZE: i64 = 168;
+
+// a request: std_http2's list, and
+const HS3_S: i64 = 16;                   // std_quic's stream
+const HS3_STEP: i64 = 17;                // 0 headers come, 1 a body, 2 no more
+const HS3_LEFT: i64 = 18;                // what is left of a frame
+const HS3_SKIP: i64 = 19;                // which nobody wants
+const HS3_ASK: i64 = 20;                 // H3R_, 0 not yet asked
+
+// what app is asked: std_server's connection, and after it
+const H3R_STREAM: i64 = 18;              // the request, 0 when it is gone
+const H3R_VISITOR: i64 = 19;             // 0 when it is
+const H3R_DONE: i64 = 20;                // app has returned
+const H3R_METHOD: i64 = 21;              // four texts
+const H3R_PARTS: i64 = 25;
+const H3R_SIZE: i64 = 26;
+
+// an answer is a list: H3R_ (alone: app returned), the frame of headers, a
+// text or 0, a file or 0, from, to, a feed or 0
+const H3_AT_ONCE: i64 = 8;
+
+// errors, as the RFC numbers them
+const H3E_NONE: i64 = 0x100;
+const H3E_INTERNAL: i64 = 0x102;
+const H3E_STREAM: i64 = 0x103;
+const H3E_CLOSED: i64 = 0x104;
+const H3E_UNEXPECTED: i64 = 0x105;
+const H3E_FRAME: i64 = 0x106;
+const H3E_LOAD: i64 = 0x107;
+const H3E_SETTINGS: i64 = 0x109;
+const H3E_MISSING: i64 = 0x10A;
+const H3E_REJECTED: i64 = 0x10B;
+const H3E_CANCELLED: i64 = 0x10C;
+const H3E_INCOMPLETE: i64 = 0x10D;
+const H3E_MESSAGE: i64 = 0x10E;
+const H3E_HEADERS: i64 = 0x200;
+
+shared var h3_end: i64;                  // the endpoint
+shared var h3_bell: i64;                 // a datagram here wakes its thread
+shared var h3_rung: i64;
+shared var h3_box: i64;                  // a list: answers for it
+shared var h3_stop: i64;
+shared var h3_thread: i64;
+shared var h3_chain: i64;
+shared var h3_signer: i64;
+
+// ----------------------------------------------- from the other threads ---
+
+// SV_PARK is held
+fn h3_ring() -> i64 {
+    if h3_rung == 0 {
+        h3_rung = 1;
+        sv_ring(h3_bell);
+    }
+    return 0;
+}
+
+fn h3_post(x: i64) -> i64 {
+    lock_take(SV_PARK);
+    list_add(h3_box, x);
+    h3_ring();
+    lock_give(SV_PARK);
+    return 1;
+}
+
+// std_server's answer to request q, as h2_answer has it
+fn h3_answer(q: i64, head: i64, body: i64, f: i64, from_at: i64, to: i64) -> i64 {
+    var cn: i64 = list_get(q, SQ_CONN);
+    var mine: i64 = 0;
+    raw { mine = peek(cn + SC_H3 * 8); }
+    if mine == 0 { return h2_answer(q, head, body, f, from_at, to); }
+    var b: i64 = text_new();
+    var l: i64 = text_lines(head);
+    var i: i64 = 1;
+    qp_begin(b);
+    qp_status(b, text_to_int(text_part(head, 9, 3)));
+    while i < list_len(l) {
+        var line: i64 = list_get(l, i);
+        var e: i64 = text_find(line, ": ");
+        if e > 0 {
+            var name: text = text_part(line, 0, e);
+            if text_same(name, "Connection") == 0 { qp_write(b, name, text_part(line, e + 2, text_len(line) - e - 2)); }
+        }
+        i = i + 1;
+    }
+    list_free_texts(l);
+    var a: i64 = list_new();
+    list_add(a, cn);
+    list_add(a, qp_frame(1, b));
+    text_free(b);
+    list_add(a, body);
+    if f == -1 { list_add(a, 0); } else { list_add(a, f); }
+    list_add(a, from_at);
+    list_add(a, to);
+    if f == -1 { list_add(a, from_at); } else { list_add(a, 0); }
+    return h3_post(a);
+}
+
+// a worker asks app
+fn h3_ask(cn: i64) -> i64 {
+    var a: i64 = 0;
+    raw {
+        var x: i64 = cn + H3R_METHOD * 8;
+        sv_ask(cn, peek(x), peek(x + 8), peek(x + 16), peek(x + 24), 1, 1, peek(cn + H3R_PARTS * 8));
+    }
+    if failed() { }
+    a = list_new();
+    list_add(a, cn);
+    return h3_post(a);
+}
+
+fn h3_what(what: i64, x: i64) -> i64 {
+    switch what {
+        case 1: { return h3_start(x); }
+        case 2: { return h3_finish(); }
+        case 3: { return h3_ring(); }
+        case 4: { return h3_ask(x); }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------- the visitors ---
+
+// they broke the rules: the connection ends
+fn h3_wrong(v: i64, code: i64) -> i64 {
+    q_close(h2_get(v, H3_QUIC), 1, code);
+    return 0;
+}
+
+fn h3_new(c: i64) -> i64 {
+    var v: i64 = q_mem(H3_SIZE);
+    var s: i64 = q_open(c, 1);
+    var t: i64 = text_new();
+    if v == 0 || s == 0 {
+        text_free(t);
+        if v != 0 { df_drop(v); }
+        q_close(c, 1, H3E_STREAM);           // no room for our own words
+        return 0;
+    }
+    h2_set(v, H2_ALL, list_new());
+    h2_set(v, H3_ASKS, list_new());
+    h2_set(v, H3_QUIC, c);
+    // the control stream: headers of 64 KB at the most
+    qp_int(t, 6);
+    qp_int(t, HK_MOST);
+    var set: i64 = qp_frame(4, t);
+    text_clear(t);
+    ht_byte(t, 0);
+    text_add(t, set);
+    text_free(set);
+    h3_put(s, t);
+    text_free(t);
+    qs(s, QS_USER, 5);
+    qs(c, QC_USER, v);
+    return v;
+}
+
+fn h3_put(s: i64, x: i64) -> i64 {
+    raw { return q_write(s, text_view(x), text_len(x)); }
+    return 0;
+}
+
+// a number of theirs at p, n bytes there: it and its length, 0 when it is
+// not whole
+fn h3_num(p: i64, n: i64) -> (i64, i64) {
+    var r: [i64; 3];
+    var v: i64 = 0;
+    r[0] = p;
+    r[1] = p + n;
+    r[2] = 0;
+    raw { v = qr_int(&r[0]); }
+    if r[2] { return 0, 0; }
+    return v, r[0] - p;
+}
+
+// the kind and the length of a frame at p: these, and how long the two are,
+// 0 when they are not there yet
+fn h3_frame(p: i64, n: i64) -> (i64, i64, i64) {
+    var kind: i64 = 0;
+    var len: i64 = 0;
+    var a: i64 = 0;
+    var b: i64 = 0;
+    kind, a = h3_num(p, n);
+    if a == 0 { return 0, 0, 0; }
+    len, b = h3_num(p + a, n - a);
+    if b == 0 { return 0, 0, 0; }
+    return kind, len, a + b;
+}
+
+// one of their streams of one way. QS_USER: 0 its kind is to come, 1 control,
+// 2 and 4 QPACK's, 5 ours; under 0, what is left of a frame to skip
+fn h3_one_way(v: i64, s: i64) -> i64 {
+    var kind: i64 = qg(s, QS_USER);
+    var n: i64 = 0;
+    var len: i64 = 0;
+    var size: i64 = 0;
+    if kind == 5 { return 0; }
+    if kind == 0 {
+        kind, n = h3_num(q_heard_at(s), q_heard(s));
+        if n == 0 {
+            if q_ended(s) {
+                qs(s, QS_USER, 5);
+                q_leave(s);
+            }
+            return 0;
+        }
+        q_took(s, n);
+        if kind == 1 { return h3_wrong(v, H3E_STREAM); }     // only servers push
+        if kind == 0 { kind = 1; }
+        else if kind == 2 { kind = 2; }
+        else if kind == 3 { kind = 4; }
+        else {
+            qs(s, QS_USER, 5);               // unknown: not wanted
+            return q_leave(s);
+        }
+        if h2_get(v, H3_CONTROL) & kind { return h3_wrong(v, H3E_STREAM); }
+        h2_set(v, H3_CONTROL, h2_get(v, H3_CONTROL) | kind);
+        qs(s, QS_USER, kind);
+    }
+    if kind == 2 || kind == 4 {
+        q_took(s, q_heard(s));               // about a table nobody has
+        if q_ended(s) { return h3_wrong(v, H3E_CLOSED); }
+        return 0;
+    }
+    while q_heard(s) > 0 {
+        if qg(s, QS_USER) < 0 {
+            n = q_min(0 - qg(s, QS_USER), q_heard(s));
+            q_took(s, n);
+            n = qg(s, QS_USER) + n;
+            if n == 0 { n = 1; }
+            qs(s, QS_USER, n);
+            continue;
+        }
+        kind, len, size = h3_frame(q_heard_at(s), q_heard(s));
+        if size == 0 { break; }
+        if h2_get(v, H3_HELLO) == 0 && kind != 4 { return h3_wrong(v, H3E_MISSING); }
+        if kind == 4 {
+            if h2_get(v, H3_HELLO) { return h3_wrong(v, H3E_UNEXPECTED); }
+            if len > 4096 { return h3_wrong(v, H3E_LOAD); }
+            if q_heard(s) < size + len { break; }
+            h2_set(v, H3_HELLO, 1);
+            if h3_settings(q_heard_at(s) + size, len) == 0 { return h3_wrong(v, H3E_SETTINGS); }
+        } else if kind == 0 || kind == 1 || kind == 2 || kind == 5 || kind == 6 || kind == 8 || kind == 9 {
+            return h3_wrong(v, H3E_UNEXPECTED);
+        }
+        q_took(s, size);
+        if len > 0 { qs(s, QS_USER, 0 - len); }
+    }
+    if q_ended(s) { return h3_wrong(v, H3E_CLOSED); }
+    return 0;
+}
+
+// none of theirs matters to who sends no table and pushes nothing; the ones
+// of HTTP/2 are not allowed here
+fn h3_settings(p: i64, n: i64) -> i64 {
+    var r: [i64; 3];
+    r[0] = p;
+    r[1] = p + n;
+    r[2] = 0;
+    raw {
+        while r[0] < r[1] {
+            var id: i64 = qr_int(&r[0]);
+            qr_int(&r[0]);
+            if r[2] || id == 0 || (id >= 2 && id <= 5) { return 0; }
+        }
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------- the requests ---
+
+fn h3_request(v: i64, s: i64) -> i64 {
+    var h: i64 = h2_new_stream(v, qg(s, QS_ID));
+    list_add(h, s);
+    while list_len(h) <= HS3_ASK { list_add(h, 0); }
+    qs(s, QS_USER, h);
+    return h;
+}
+
+// a request is over, for us
+fn h3_over(v: i64, h: i64) -> i64 {
+    var l: i64 = h2_get(v, H2_ALL);
+    var s: i64 = list_get(h, HS3_S);
+    var cn: i64 = list_get(h, HS3_ASK);
+    qs(s, QS_USER, -1);
+    q_leave(s);
+    h2_end_stream(v, h);
+    list_remove(l, list_find(l, h));
+    if cn != 0 {
+        raw { poke(cn + H3R_STREAM * 8, 0); }
+        h3_ask_free(cn);
+    }
+    return 1;
+}
+
+// what app was asked goes when app is done with it and the visitor too
+fn h3_ask_free(cn: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        if peek(cn + H3R_DONE * 8) == 0 || peek(cn + H3R_STREAM * 8) != 0 { return 0; }
+        var v: i64 = peek(cn + H3R_VISITOR * 8);
+        if v != 0 { list_remove(h2_get(v, H3_ASKS), list_find(h2_get(v, H3_ASKS), cn)); }
+        while i < 4 {
+            text_free(peek(cn + (H3R_METHOD + i) * 8));
+            i = i + 1;
+        }
+        text_free(peek(cn + SC_PEER * 8));
+    }
+    df_drop(cn);
+    return 1;
+}
+
+// it does not go on: the other side is told why
+fn h3_cancel(v: i64, h: i64, code: i64) -> i64 {
+    var s: i64 = list_get(h, HS3_S);
+    q_reset(s, code);
+    q_stop(s, code);
+    return h3_over(v, h);
+}
+
+// a status alone, to what may still be coming
+fn h3_refuse(v: i64, h: i64, status: i64) -> i64 {
+    var b: i64 = text_new();
+    qp_begin(b);
+    qp_status(b, status);
+    qp_write(b, "content-length", "0");
+    var t: i64 = qp_frame(1, b);
+    h3_put(list_get(h, HS3_S), t);
+    text_free(t);
+    text_free(b);
+    q_end(list_get(h, HS3_S));
+    return h3_over(v, h);
+}
+
+// a whole frame of headers, x; 0 when the request is over
+fn h3_headers(v: i64, h: i64, x: i64) -> i64 {
+    var l: i64 = list_new();
+    var r: i64 = qp_read(x, l);
+    var step: i64 = list_get(h, HS3_STEP);
+    if r == 1 { if h2_request(h, l, step) == 0 { r = 2; } }
+    list_free_texts(l);
+    if r == 0 { return h3_wrong(v, H3E_HEADERS); }
+    if r < 0 {
+        h3_refuse(v, h, 431);
+        return 0;
+    }
+    if r == 2 {
+        h3_cancel(v, h, H3E_MESSAGE);
+        return 0;
+    }
+    list_set(h, HS3_STEP, step + 1);
+    if step == 0 && list_get(h, HS2_NEED) > sv_body_max {
+        r = 0;
+        if sv_big(list_get(h, HS2_HEAD), list_get(h, HS2_NEED)) {
+            r = up_new(up_boundary(http_find_header(list_get(h, HS2_HEAD), "content-type")), sv_upload_dir, sv_body_max);
+            list_set(h, HS2_FORM, r);
+        }
+        if r == 0 {
+            h3_refuse(v, h, 413);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// n bytes of a body at p; 0 when the request is over
+fn h3_body(v: i64, h: i64, p: i64, n: i64) -> i64 {
+    var need: i64 = list_get(h, HS2_NEED);
+    if list_get(h, HS2_FORM) != 0 {
+        var r: i64 = up_feed(list_get(h, HS2_FORM), p, n);
+        list_set(h, HS2_GOT, list_get(h, HS2_GOT) + n);
+        if r != 1 {
+            h3_refuse(v, h, sv_form_status(r));
+            return 0;
+        }
+        if list_get(h, HS2_GOT) <= need { return 1; }
+        h3_cancel(v, h, H3E_MESSAGE);
+        return 0;
+    }
+    h2_bytes(list_get(h, HS2_BODY), p, n);
+    h2_set(v, H2_HELD, h2_get(v, H2_HELD) + n);
+    if text_len(list_get(h, HS2_BODY)) > sv_body_max {
+        h3_refuse(v, h, 413);
+        return 0;
+    }
+    if h2_get(v, H2_HELD) > sv_body_max + 16777216 {
+        h3_cancel(v, h, H3E_LOAD);
+        return 0;
+    }
+    return 1;
+}
+
+// nothing more comes: it is ready for app
+fn h3_whole(v: i64, h: i64) -> i64 {
+    var need: i64 = list_get(h, HS2_NEED);
+    var got: i64 = text_len(list_get(h, HS2_BODY));
+    if list_get(h, HS2_FORM) != 0 { got = list_get(h, HS2_GOT); }
+    if list_get(h, HS3_STEP) == 0 || list_get(h, HS3_LEFT) > 0 || q_heard(list_get(h, HS3_S)) > 0 { return h3_cancel(v, h, H3E_INCOMPLETE); }
+    if need >= 0 && need != got { return h3_cancel(v, h, H3E_MESSAGE); }
+    if list_get(h, HS2_FORM) != 0 {
+        var parts: i64 = up_end(list_get(h, HS2_FORM));
+        list_set(h, HS2_FORM, 0);
+        list_set(h, HS2_GOT, 0);
+        if parts == 0 { return h3_refuse(v, h, 400); }
+        list_set(h, HS2_GOT, parts);
+    }
+    return list_set(h, HS2_ASKED, 1);
+}
+
+// what came of a request
+fn h3_read(v: i64, h: i64) -> i64 {
+    var s: i64 = list_get(h, HS3_S);
+    var kind: i64 = 0;
+    var len: i64 = 0;
+    var size: i64 = 0;
+    var n: i64 = 0;
+    if qg(s, QS_STOPPED) || q_ended(s) == 2 {
+        // taken back; doing that over and over is an attack
+        if h2_set(v, H2_RESETS, h2_get(v, H2_RESETS) + 1) > 1000 { return h3_wrong(v, H3E_LOAD); }
+        return h3_cancel(v, h, H3E_CANCELLED);
+    }
+    if list_get(h, HS2_ASKED) { return 0; }
+    while q_heard(s) > 0 {
+        if list_get(h, HS3_LEFT) > 0 {
+            n = q_min(list_get(h, HS3_LEFT), q_heard(s));
+            if list_get(h, HS3_SKIP) == 0 { if h3_body(v, h, q_heard_at(s), n) == 0 { return 0; } }
+            q_took(s, n);
+            list_set(h, HS3_LEFT, list_get(h, HS3_LEFT) - n);
+            continue;
+        }
+        kind, len, size = h3_frame(q_heard_at(s), q_heard(s));
+        if size == 0 { break; }
+        if kind == 1 {
+            if list_get(h, HS3_STEP) > 1 { return h3_wrong(v, H3E_UNEXPECTED); }
+            if len > HK_MOST { return h3_refuse(v, h, 431); }
+            if q_heard(s) < size + len { break; }
+            var x: i64 = 0;
+            raw { x = text_from_bytes(q_heard_at(s) + size, len); }
+            n = h3_headers(v, h, x);
+            text_free(x);
+            if n == 0 { return 0; }
+            q_took(s, size + len);
+            continue;
+        }
+        if kind == 0 && list_get(h, HS3_STEP) != 1 { return h3_wrong(v, H3E_UNEXPECTED); }
+        if (kind >= 2 && kind <= 9) || kind == 13 { return h3_wrong(v, H3E_UNEXPECTED); }
+        q_took(s, size);
+        list_set(h, HS3_LEFT, len);
+        list_set(h, HS3_SKIP, kind != 0);
+    }
+    if q_heard(s) == 0 || qg(s, QS_RX + QR_FINAL) == qg(s, QS_RX + QR_GOT) {
+        if qg(s, QS_RX + QR_FINAL) == qg(s, QS_RX + QR_GOT) { return h3_whole(v, h); }
+    }
+    return 0;
+}
+
+// a request to a worker, if this visitor does not have enough of them
+fn h3_give(v: i64, h: i64) -> i64 {
+    var asks: i64 = h2_get(v, H3_ASKS);
+    var c: i64 = h2_get(v, H3_QUIC);
+    var i: i64 = 0;
+    var runs: i64 = 0;
+    raw {
+        while i < list_len(asks) {
+            if peek(list_get(asks, i) + H3R_DONE * 8) == 0 { runs = runs + 1; }
+            i = i + 1;
+        }
+        if runs >= H3_AT_ONCE || sv_on == 0 { return 0; }
+        var cn: i64 = q_mem(H3R_SIZE * 8);
+        if cn == 0 { return 0; }
+        poke(cn + SC_SOCK * 8, -1);
+        poke(cn + SC_H3 * 8, 1);
+        poke(cn + SC_PEER * 8, ip_from_sockaddr(c + QC_ADDR, qg(c, QC_ADDR_N)));
+        poke(cn + H3R_STREAM * 8, h);
+        poke(cn + H3R_VISITOR * 8, v);
+        // app has them now, whatever comes of the visitor
+        i = 0;
+        while i < 4 {
+            poke(cn + (H3R_METHOD + i) * 8, list_get(h, HS2_METHOD + i));
+            i = i + 1;
+        }
+    }
+    h2_set(v, H2_HELD, h2_get(v, H2_HELD) - text_len(list_get(h, HS2_BODY)));
+    i = HS2_METHOD;
+    while i <= HS2_BODY {
+        list_set(h, i, text_new());
+        i = i + 1;
+    }
+    raw { poke(cn + H3R_PARTS * 8, list_get(h, HS2_GOT)); }
+    list_set(h, HS2_GOT, 0);
+    list_set(h, HS2_ASKED, 2);
+    list_set(h, HS3_ASK, cn);
+    list_add(asks, cn);
+    lock_take(SV_PARK);
+    sv_enqueue(cn);
+    lock_give(SV_PARK);
+    sv_wake_workers();
+    return 1;
+}
+
+// ----------------------------------------------------------- the answers ---
+
+// what the workers left in the box
+fn h3_take(e: i64) -> i64 {
+    var i: i64 = 0;
+    lock_take(SV_PARK);
+    var l: i64 = h3_box;
+    h3_box = list_new();
+    lock_give(SV_PARK);
+    while i < list_len(l) {
+        var a: i64 = list_get(l, i);
+        var cn: i64 = list_get(a, 0);
+        i = i + 1;
+        if list_len(a) == 1 {
+            raw { poke(cn + H3R_DONE * 8, 1); }
+            raw { if peek(cn + H3R_VISITOR * 8) != 0 { qs(h2_get(peek(cn + H3R_VISITOR * 8), H3_QUIC), QC_DIRTY, 1); } }
+            h3_ask_free(cn);
+        } else {
+            var h: i64 = 0;
+            raw { h = peek(cn + H3R_STREAM * 8); }
+            if h == 0 {
+                // who asked has gone
+                if list_get(a, 2) != 0 { text_free(list_get(a, 2)); }
+                if list_get(a, 3) != 0 { file_close(list_get(a, 3)); }
+                if list_get(a, 6) != 0 { sv_feed_free(list_get(a, 6)); }
+            } else {
+                h3_answered(h, a);
+            }
+            text_free(list_get(a, 1));
+        }
+        list_free(a);
+    }
+    list_free(l);
+    return 1;
+}
+
+fn h3_answered(h: i64, a: i64) -> i64 {
+    var s: i64 = list_get(h, HS3_S);
+    var t: i64 = text_new();
+    h3_put(s, list_get(a, 1));
+    list_set(h, HS2_ASKED, 3);
+    list_set(h, HS2_FEED, list_get(a, 6));
+    list_set(h, HS2_OUT, list_get(a, 2));
+    list_set(h, HS2_FILE, list_get(a, 3));
+    list_set(h, HS2_FROM, 0);
+    list_set(h, HS2_TO, 0);
+    if list_get(a, 6) == 0 {
+        if list_get(a, 3) != 0 {
+            list_set(h, HS2_FROM, list_get(a, 4));
+            list_set(h, HS2_TO, list_get(a, 5));
+        } else if list_get(a, 2) != 0 {
+            list_set(h, HS2_TO, text_len(list_get(a, 2)));
+        }
+        // one frame for all of it
+        var n: i64 = list_get(h, HS2_TO) - list_get(h, HS2_FROM);
+        if n > 0 {
+            qp_int(t, 0);
+            qp_int(t, n);
+            h3_put(s, t);
+        }
+    }
+    text_free(t);
+    qs(qg(s, QS_CONN), QC_DIRTY, 1);
+    return 1;
+}
+
+// more of an answer to its stream, so that there is always some on its way
+fn h3_write(v: i64, h: i64) -> i64 {
+    var s: i64 = list_get(h, HS3_S);
+    var room: [u8; 65536];
+    var most: i64 = q_max(262144, qg(h2_get(v, H3_QUIC), QC_WINDOW) * 2);
+    var feed: i64 = list_get(h, HS2_FEED);
+    var n: i64 = 0;
+    var t: i64 = 0;
+    while q_waiting(s) < most {
+        if feed != 0 {
+            raw { n = sv_feed_look(feed, &room[0], 65536); }
+            if n == 0 { return 0; }
+            if n < -1 { return h3_cancel(v, h, H3E_INTERNAL); }
+            if n == -1 { break; }
+            t = text_new();
+            qp_int(t, 0);
+            qp_int(t, n);
+            h3_put(s, t);
+            text_free(t);
+            raw { q_write(s, &room[0], n); }
+            sv_feed_sent(feed, n);
+            continue;
+        }
+        var at: i64 = list_get(h, HS2_FROM);
+        n = q_min(list_get(h, HS2_TO) - at, 65536);
+        if n <= 0 { break; }
+        raw {
+            if list_get(h, HS2_FILE) != 0 {
+                var got: i64 = file_read_at(list_get(h, HS2_FILE), at, &room[0], n);
+                // shorter than when it was measured
+                if failed() || got < n { return h3_cancel(v, h, H3E_INTERNAL); }
+                q_write(s, &room[0], n);
+            } else {
+                q_write(s, text_view(list_get(h, HS2_OUT)) + at, n);
+            }
+        }
+        list_set(h, HS2_FROM, at + n);
+    }
+    if q_waiting(s) >= most { return 0; }
+    q_end(s);
+    return h3_over(v, h);
+}
+
+// ------------------------------------------------------------ the thread ---
+
+// a connection that has news
+fn h3_look(c: i64) -> i64 {
+    var v: i64 = qg(c, QC_USER);
+    var i: i64 = 0;
+    if v == -1 || qg(c, QC_STATE) == QC_IS_NEW { return 0; }
+    if v == 0 && qg(c, QC_STATE) == QC_IS_OPEN { v = h3_new(c); }
+    if v == 0 { return 0; }
+    while i < q_count(c) && qg(c, QC_STATE) == QC_IS_OPEN {
+        var s: i64 = q_stream(c, i);
+        var h: i64 = qg(s, QS_USER);
+        if qg(s, QS_ID) & 2 {
+            h3_one_way(v, s);
+        } else if h != -1 {
+            if h == 0 {
+                if h2_get(v, H2_OVER) {
+                    qs(s, QS_USER, -1);
+                    q_reset(s, H3E_REJECTED);
+                    q_leave(s);
+                } else {
+                    h = h3_request(v, s);
+                }
+            }
+            if h > 0 { h3_step(v, h); }
+        }
+        // the next one may have taken its place
+        if i < q_count(c) { if q_stream(c, i) == s { i = i + 1; } }
+    }
+    if qg(c, QC_STATE) >= QC_IS_CLOSING { h3_gone(c); }
+    return 1;
+}
+
+fn h3_step(v: i64, h: i64) -> i64 {
+    var c: i64 = h2_get(v, H3_QUIC);
+    var id: i64 = list_get(h, HS2_ID);
+    h3_read(v, h);
+    // it may be over, and gone
+    var s: i64 = q_find(c, id);
+    if s == 0 || qg(c, QC_STATE) != QC_IS_OPEN { return 0; }
+    if qg(s, QS_USER) != h { return 0; }
+    if list_get(h, HS2_ASKED) == 1 { h3_give(v, h); }
+    if list_get(h, HS2_ASKED) == 3 { h3_write(v, h); }
+    return 1;
+}
+
+// the visitor left, or was sent away
+fn h3_gone(c: i64) -> i64 {
+    var v: i64 = qg(c, QC_USER);
+    var i: i64 = 0;
+    if v == 0 || v == -1 { return 0; }
+    var l: i64 = h2_get(v, H2_ALL);
+    while list_len(l) > 0 { h3_over(v, list_get(l, list_len(l) - 1)); }
+    list_free(l);
+    l = h2_get(v, H3_ASKS);
+    while i < list_len(l) {
+        raw { poke(list_get(l, i) + H3R_VISITOR * 8, 0); }
+        i = i + 1;
+    }
+    list_free(l);
+    df_drop(v);
+    qs(c, QC_USER, -1);
+    return 1;
+}
+
+// the server stops: no more requests, events end, what app is making not
+fn h3_goodbye(c: i64) -> i64 {
+    var v: i64 = qg(c, QC_USER);
+    var i: i64 = 0;
+    if qg(c, QC_STATE) != QC_IS_OPEN || v == 0 || v == -1 { return q_close(c, 1, H3E_NONE); }
+    var l: i64 = h2_get(v, H2_ALL);
+    if h2_get(v, H2_OVER) == 0 {
+        h2_set(v, H2_OVER, 1);
+        var t: i64 = text_new();
+        qp_int(t, qg(c, QC_THEIR_N) * 4);
+        var f: i64 = qp_frame(7, t);
+        while i < q_count(c) {
+            if qg(q_stream(c, i), QS_USER) == 5 && qg(q_stream(c, i), QS_NO_TX) == 0 { h3_put(q_stream(c, i), f); }
+            i = i + 1;
+        }
+        text_free(f);
+        text_free(t);
+        while i > 0 {
+            i = i - 1;
+            var h: i64 = qg(q_stream(c, i), QS_USER);
+            if h > 5 {
+                // not asked yet: it never will be
+                if list_get(h, HS2_ASKED) < 2 { h3_cancel(v, h, H3E_REJECTED); }
+            }
+        }
+    }
+    i = 0;
+    while i < list_len(l) {
+        if list_get(list_get(l, i), HS2_FEED) != 0 { h2_end_events(list_get(list_get(l, i), HS2_FEED)); }
+        i = i + 1;
+    }
+    if list_len(l) == 0 && list_len(h2_get(v, H3_ASKS)) == 0 {
+        // when the last answers have arrived
+        i = 0;
+        while i < q_count(c) {
+            if (qg(q_stream(c, i), QS_ID) & 2) == 0 { return 0; }
+            i = i + 1;
+        }
+        return q_close(c, 1, H3E_NONE);
+    }
+    return 0;
+}
+
+fn h3_run(k: i64) -> i64 {
+    var e: i64 = h3_end;
+    var all: i64 = qg(e, QE_ALL);
+    var until: i64 = 0;
+    while 1 {
+        var rung: i64 = 0;
+        var i: i64 = 0;
+        q_wait(e, h3_bell, 500);
+        lock_take(SV_PARK);
+        rung = h3_rung;
+        lock_give(SV_PARK);
+        if rung {
+            sv_empty(h3_bell);
+            lock_take(SV_PARK);
+            h3_rung = 0;
+            lock_give(SV_PARK);
+            h3_take(e);
+        }
+        var now: i64 = q_now();
+        while i < list_len(all) {
+            var c: i64 = list_get(all, i);
+            var v: i64 = qg(c, QC_USER);
+            i = i + 1;
+            if sv_on == 0 { h3_goodbye(c); }
+            if qg(c, QC_DIRTY) || rung || sv_on == 0 {
+                qs(c, QC_DIRTY, 0);
+                h3_look(c);
+            }
+            if v > 0 && qg(c, QC_USER) == v {
+                // who waits for a long answer is not to be given up
+                if list_len(h2_get(v, H2_ALL)) > 0 && now - q_max(qg(c, QC_HEARD), qg(c, QC_SENT_AT)) > 10000000 { qs(c, QC_PING, 4); }
+            }
+        }
+        q_send_all(e);
+        q_drop_dead(e);
+        if h3_stop {
+            if until == 0 { until = now + 3000000; }
+            i = 0;
+            var busy: i64 = 0;
+            while i < list_len(all) {
+                busy = busy | (qg(list_get(all, i), QC_STATE) < QC_IS_CLOSING);
+                i = i + 1;
+            }
+            if busy == 0 || now > until { break; }
+        }
+    }
+    while list_len(all) > 0 {
+        c = list_get(all, list_len(all) - 1);
+        q_close(c, 1, H3E_NONE);
+        h3_gone(c);
+        q_free(list_pop(all));
+    }
+    h3_take(e);
+    q_end_all(e);
+    return k;
+}
+
+// a UDP socket on the server's port, -1 when it cannot be; kind 4 or 6
+fn h3_udp(kind: i64, port: i64) -> i64 {
+    var a: [i64; 4];
+    var r: i64 = -1;
+    var s: i64 = net_sys_open(kind, NET_SOCK_DGRAM);
+    if s == -1 { return -1; }
+    raw {
+        var n: i64 = 0;
+        if kind == 6 {
+            net_sys_only6(s, 1);
+            n = ip_sockaddr(&a[0], 6, 0, sv_local << 56, 0, port);
+        } else {
+            n = ip_sockaddr(&a[0], 4, 0x0100007F * sv_local, 0, 0, port);
+        }
+        r = h3_bind(s, &a[0], n);
+    }
+    if r == 0 { return s; }
+    net_sys_close(s);
+    return -1;
+}
+
+// two servers on one port of UDP would share what comes: not here
+fn h3_bind(s: i64, a: i64, n: i64) -> i64 {
+    raw {
+        if target_os() == 1 { return net_int(call p_bind(s, a, n)); }
+        return syscall(NET_SYS_BIND, s, a, n);
+    }
+    return -1;
+}
+
+fn h3_start(port: i64) -> i64 {
+    var e: i64 = q_endpoint(1);
+    var s: i64 = h3_udp(4, port);
+    if s == -1 {
+        q_end_all(e);
+        return 0;
+    }
+    q_socket(e, s, 4);
+    s = h3_udp(6, port);
+    if s != -1 { q_socket(e, s, 6); }
+    q_identity(e, h3_chain, h3_signer);
+    qs(e, QE_ALPN, text("h3"));
+    h3_end = e;
+    h3_box = list_new();
+    h3_rung = 0;
+    h3_stop = 0;
+    h3_bell = sv_waker();
+    sv_parking();                            // its bell wakes the workers
+    var alt: i64 = text("Alt-Svc: h3=\":");
+    text_add_int(alt, port);
+    text_add(alt, "\"; ma=86400\r\n");
+    sv_alt = alt;
+    h3_thread = thread_start(&h3_run, 0);
+    return failed() == 0;
+}
+
+fn h3_finish() -> i64 {
+    lock_take(SV_PARK);
+    h3_stop = 1;
+    h3_ring();
+    lock_give(SV_PARK);
+    thread_wait(h3_thread);
+    net_close(h3_bell);
+    list_free(h3_box);
+    text_free(sv_alt);
+    sv_alt = 0;
+    return 1;
+}
+
+fn server_http3(cert: i64, key: i64) -> i64 {
+    var ok: i64 = server_tls(cert, key);
+    if failed() || ok == 0 {
+        fail "the certificate or its key cannot be used" hint "two PEM files made together: fullchain.pem and privkey.pem";
+    }
+    if cy_ready() == 0 {
+        fail "the system's cryptography is not there" hint "Debian, Ubuntu: apt install libssl3; macOS: brew install openssl@3";
+    }
+    var pem: text = file_read_all(cert);
+    var secret: text = file_read_all(key);
+    var chain: i64 = list_new();
+    var i: i64 = 0;
+    var der: i64 = tw_pem(pem, "CERTIFICATE", 0);
+    while text_len(der) > 0 && i < 10 {
+        list_add(chain, der);
+        i = i + 1;
+        der = tw_pem(pem, "CERTIFICATE", i);
+    }
+    text_free(der);
+    var k8: i64 = tw_key(secret);
+    var signer: i64 = 0;
+    if list_len(chain) > 0 && k8 != 0 { signer = cy_signer(list_get(chain, 0), k8); }
+    if signer == 0 {
+        fail "HTTP/3 cannot sign with that key" hint "RSA, or an elliptic one of P-256 or P-384";
+    }
+    h3_chain = chain;
+    h3_signer = signer;
+    qp_start_up();
+    sv_h2_answer = h3_answer;
+    sv_h3 = h3_what;
+    sv_h3_on = 1;
+    return 1;
+}

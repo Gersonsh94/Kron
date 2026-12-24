@@ -22,11 +22,11 @@ body:
 fail: on purpose
 hint: the reader has to notice
   at app (test_events.kr:49)
-  called from sv_ask (std_server.kr:1621)
-  called from sv_one (std_server.kr:1540)
-  called from sv_go (std_server.kr:468)
-  called from sv_serve (std_server.kr:460)
-  called from sv_worker (std_server.kr:402)
+  called from sv_ask (std_server.kr:1645)
+  called from sv_one (std_server.kr:1564)
+  called from sv_go (std_server.kr:490)
+  called from sv_serve (std_server.kr:482)
+  called from sv_worker (std_server.kr:424)
 1
 403
 body: not you

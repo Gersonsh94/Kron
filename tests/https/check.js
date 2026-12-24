@@ -37,7 +37,8 @@ function answer(w, x) { return new Promise((y, n) => { w.onmessage = e => y(e.da
             e = performance.getEntriesByType('resource').find(e => e.name.endsWith('/say?n=how'));
         }
         must(e, 'the browser does not tell');
-        must(e.nextHopProtocol == 'h2', 'not HTTP/2 but ' + e.nextHopProtocol); return 'HTTP/2';
+        const h3 = location.search == '?h3';
+        must(e.nextHopProtocol == (h3 ? 'h3' : 'h2'), 'not HTTP/' + (h3 ? 3 : 2) + ' but ' + e.nextHopProtocol); return h3 ? 'HTTP/3' : 'HTTP/2';
     });
     await one('compressed', async () => {
         const r = await fetch('/big'); must(r.headers.get('content-encoding') == 'gzip', 'no gzip');

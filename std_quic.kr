@@ -1,0 +1,3141 @@
+kron_program
+kron_domain std_quic;
+kron_imports
+acquire_domain "std_quic_tls.kr";
+acquire_domain "std_net.kr";
+acquire_domain "std_time.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- QUIC (RFC 9000, 9001, 9002), the transport under
+// HTTP/3: streams over UDP that do not wait for one another, inside TLS 1.3.
+// std_http3 is made on it; programs do not call this module.
+//
+//   q_endpoint(server)             e: sockets and their connections; it
+//                                  belongs to one thread
+//   q_identity(e, chain, signer)   a server's certificate and key
+//   q_socket(e, s, kind)           a UDP socket of its own, kind 4 or 6
+//   q_connect(e, s, addr, n, name, alpn)   a client's connection
+//   q_wait(e, bell, ms)            waits for datagrams, a timer or a byte at
+//                                  the socket bell (-1 none), and takes in
+//                                  what came
+//   q_send_all(e)                  everything that can go now goes
+//   q_drop_dead(e)                 frees the connections that are over
+//   q_end_all(e)                   and this everything
+//   q_close(c, app, code)          says goodbye with a code, app 1 for one of
+//                                  the protocol above
+//   q_open(c, uni)                 a new stream of ours, 0 when the other
+//                                  side allows no more now
+//   q_write(s, p, n)  q_end(s)     what goes at the end of it, and its end
+//   q_waiting(s)                   bytes of it that nobody has yet
+//   q_reset(s, code)               it stops being sent
+//   q_stop(s, code)                nothing more of it is wanted
+//   q_heard(s)                     bytes that came, in order, at
+//   q_heard_at(s)                  this address
+//   q_took(s, n)                   and n of them are done with
+//   q_ended(s)                     1 all of it was taken, 2 it was reset
+//   q_leave(s)                     who uses it is done; it goes when it can
+//
+// Version 1. Loss is found by packet and by time, and CUBIC says how much may
+// be on its way; it is spread out over the round trip. A connection may
+// change its address (a phone that leaves the wifi). Not here: 0-RTT and
+// Retry on the server's side.
+// =========================================================================
+
+const Q_MTU: i64 = 1200;                 // what every path carries
+const Q_MTU_MORE: i64 = 1452;            // tried once
+const Q_CID: i64 = 8;                    // bytes of our connection numbers
+const Q_IDLE: i64 = 30000;               // milliseconds
+const Q_STREAM_ROOM: i64 = 1048576;      // what a stream may have on its way to us
+const Q_CONN_ROOM: i64 = 4194304;
+const Q_STREAMS: i64 = 100;
+const Q_MOST: i64 = 10000;               // connections
+
+// an endpoint
+const QE_SERVER: i64 = 0;
+const QE_SOCK: i64 = 8;                  // two sockets, -1 none
+const QE_ALL: i64 = 24;                  // a list of connections
+const QE_KEYS: i64 = 32;                 // our numbers -> connections
+const QE_VALS: i64 = 40;
+const QE_CAP: i64 = 48;
+const QE_N: i64 = 56;
+const QE_CHAIN: i64 = 64;
+const QE_SIGNER: i64 = 72;
+const QE_RESET: i64 = 80;                // 32 bytes: the key of our reset tokens
+const QE_IN: i64 = 112;                  // a datagram that came
+const QE_OUT: i64 = 120;                 // and one that goes
+const QE_BODY: i64 = 128;                // three payloads
+const QE_ITEMS: i64 = 136;               // and what is in each: 32 items
+const QE_FROM: i64 = 144;                // 32 bytes: whose it is
+const QE_FROM_N: i64 = 176;
+const QE_FROM_S: i64 = 184;
+const QE_SAID: i64 = 192;                // resets said, and since when
+const QE_SAID_AT: i64 = 200;
+const QE_ALPN: i64 = 208;                // a text: what is spoken inside
+const QE_SIZE: i64 = 216;
+
+// a range set and a buffer have the same head: address, room, bytes
+const QB_P: i64 = 0;
+const QB_CAP: i64 = 8;
+const QB_N: i64 = 16;
+const QB_AT: i64 = 24;                   // those at its start that are done with
+
+// one direction that is sent
+const QX_BUF: i64 = 0;                   // the bytes from BASE on
+const QX_BASE: i64 = 32;                 // all before it was acknowledged
+const QX_NEXT: i64 = 40;                 // all before it was sent once
+const QX_END: i64 = 48;
+const QX_FIN: i64 = 56;                  // 1 it ends at END
+const QX_FIN_SENT: i64 = 64;
+const QX_FIN_DONE: i64 = 72;
+const QX_LOST: i64 = 80;                 // ranges to send again
+const QX_DONE: i64 = 112;                // ranges acknowledged beyond BASE
+const QX_SIZE: i64 = 144;
+
+// one that is received
+const QR_BUF: i64 = 0;                   // in order, not yet taken
+const QR_GOT: i64 = 32;                  // all before it came
+const QR_PIECES: i64 = 40;               // later ones: offset, length, address
+const QR_HELD: i64 = 72;                 // bytes in them
+const QR_FINAL: i64 = 80;                // where it ends, -1 not known
+const QR_MAX: i64 = 88;                  // how far it may go
+const QR_TOP: i64 = 96;                  // how far it went
+const QR_SIZE: i64 = 104;
+
+// a stream
+const QS_ID: i64 = 0;
+const QS_CONN: i64 = 8;
+const QS_TX: i64 = 16;
+const QS_RX: i64 = 160;
+const QS_LIMIT: i64 = 264;               // how far the other side lets us
+const QS_WAS_RESET: i64 = 272;           // 1 the other side gave it up
+const QS_CODE: i64 = 280;                // why
+const QS_STOPPED: i64 = 288;             // 1 nobody wants what we send
+const QS_NO_TX: i64 = 296;               // it is not ours to send on, or no more
+const QS_NO_RX: i64 = 304;
+const QS_LEFT: i64 = 312;
+const QS_USER: i64 = 320;                // the protocol's above
+const QS_SIZE: i64 = 328;
+
+// a number space: 0 Initial, 1 Handshake, 2 the connection's
+const QN_RX: i64 = 0;                    // AEAD, 0 when there are no keys
+const QN_RX_HP: i64 = 8;
+const QN_RX_IV: i64 = 16;
+const QN_TX: i64 = 32;
+const QN_TX_HP: i64 = 40;
+const QN_TX_IV: i64 = 48;
+const QN_NEXT: i64 = 64;
+const QN_TOP: i64 = 72;                  // the largest that came, -1 none
+const QN_TOP_AT: i64 = 80;
+const QN_CAME: i64 = 88;                 // a set of ranges
+const QN_FLOOR: i64 = 120;               // older ones count as come
+const QN_ASK: i64 = 128;                 // how many want an answer
+const QN_ASK_AT: i64 = 136;              // and until when it can wait
+const QN_SENT: i64 = 144;                // packets on their way, by number
+const QN_SENT_CAP: i64 = 152;
+const QN_HEAD: i64 = 160;
+const QN_COUNT: i64 = 168;
+const QN_FIRST: i64 = 176;               // the number of the first
+const QN_ACKED: i64 = 184;               // the largest acknowledged, -1
+const QN_LOSS_AT: i64 = 192;             // when the next counts as lost
+const QN_LAST: i64 = 200;                // when the last that asks was sent
+const QN_FLYING: i64 = 208;              // how many that ask are on their way
+const QN_TXD: i64 = 216;                 // the handshake's bytes
+const QN_RXD: i64 = 360;
+const QN_SIZE: i64 = 464;
+
+// a packet that was sent
+const QP_AT: i64 = 0;
+const QP_BYTES: i64 = 8;
+const QP_FLAGS: i64 = 16;                // 1 asks for an answer, 2 its size is a try
+const QP_N: i64 = 24;
+const QP_ITEMS: i64 = 32;                // kind, a, b, c
+const QI_HELLO: i64 = 1;                 // handshake bytes: offset, length
+const QI_STREAM: i64 = 2;                // stream, offset, length | end << 32
+const QI_WORD: i64 = 3;                  // a frame as it was: a text
+const QI_ACK: i64 = 4;                   // the largest it told
+
+// a connection
+const QC_END: i64 = 0;                   // its endpoint
+const QC_STATE: i64 = 8;                 // QC_IS_
+const QC_TLS: i64 = 16;
+const QC_LEVEL: i64 = 24;                // which secrets are in use
+const QC_SOCK: i64 = 32;
+const QC_ADDR: i64 = 40;                 // 32 bytes
+const QC_ADDR_N: i64 = 72;
+const QC_VALID: i64 = 80;                // the address is truly theirs
+const QC_IN: i64 = 88;                   // bytes from it and to it, until then
+const QC_OUT: i64 = 96;
+const QC_FIRST: i64 = 104;               // a text: the number the client began with
+const QC_MINE: i64 = 112;                // a list: number, sequence, ...
+const QC_MINE_NEXT: i64 = 120;
+const QC_PEER: i64 = 128;                // a text: the number they go by
+const QC_PEER_SEQ: i64 = 136;
+const QC_SPARE: i64 = 144;               // a list: sequence, text, token, ...
+const QC_PEER_CIDS: i64 = 152;           // how many of ours they keep
+const QC_RETRY: i64 = 160;               // a client: the text of its token
+const QC_RETRIED: i64 = 168;             // and the number that came with it
+const QC_ROOM: i64 = 176;                // what we may still send, as far as
+const QC_USED: i64 = 184;                // and did
+const QC_MAX: i64 = 192;                 // what they may, as far as
+const QC_CAME: i64 = 200;                // did
+const QC_TOOK: i64 = 208;                // and was taken
+const QC_STREAMS: i64 = 216;             // addresses in a row
+const QC_TURN: i64 = 248;                // whose turn it is to be sent
+const QC_THEIR_N: i64 = 256;             // streams they opened, two ways and one
+const QC_THEIR_MAX: i64 = 272;
+const QC_OUR_N: i64 = 288;               // and we
+const QC_OUR_MAX: i64 = 304;
+const QC_FIRST_LOCAL: i64 = 320;         // their first limits for a stream: ours
+const QC_FIRST_REMOTE: i64 = 328;        // two ways, theirs, one way
+const QC_FIRST_UNI: i64 = 336;
+const QC_WORDS: i64 = 344;               // a list of texts: frames to send
+const QC_SRTT: i64 = 352;                // microseconds, 0 not measured
+const QC_VAR: i64 = 360;
+const QC_MIN_RTT: i64 = 368;
+const QC_RTT: i64 = 376;
+const QC_ACK_DELAY: i64 = 384;           // theirs, microseconds
+const QC_ACK_EXP: i64 = 392;
+const QC_TRIES: i64 = 400;               // probes in a row
+const QC_PROBES: i64 = 408;              // packets that may go whatever is on its way
+const QC_WINDOW: i64 = 416;              // how much may be
+const QC_THRESH: i64 = 424;
+const QC_FLYING: i64 = 432;              // and is
+const QC_SINCE: i64 = 440;               // the last loss: older packets say nothing new
+const QC_W_MAX: i64 = 448;               // CUBIC's
+const QC_EPOCH: i64 = 456;
+const QC_K: i64 = 464;                   // milliseconds
+const QC_TOKENS: i64 = 472;              // bytes that may go at once
+const QC_TOKENS_AT: i64 = 480;
+const QC_MTU: i64 = 488;
+const QC_MTU_TRY: i64 = 496;             // 0 not yet, 1 on its way, 2 done
+const QC_HEARD: i64 = 504;               // when something came
+const QC_IDLE: i64 = 512;                // microseconds
+const QC_WHEN: i64 = 520;                // when it has to be looked at
+const QC_CODE: i64 = 528;                // why it closed
+const QC_APP: i64 = 536;                 // 1 the code is of the protocol above
+const QC_FAREWELLS: i64 = 544;           // how often it was said
+const QC_PHASE: i64 = 552;               // the keys' phase, and for each way
+const QC_KEYS_AT: i64 = 560;             // the first number of this phase
+const QC_KEYS_FROM: i64 = 568;           // and the first we sent
+const QC_OLD_RX: i64 = 576;              // the keys of before
+const QC_OLD_IV: i64 = 584;
+const QC_RX_SECRET: i64 = 600;           // 32 bytes each
+const QC_TX_SECRET: i64 = 632;
+const QC_CHALLENGE: i64 = 664;           // 8 bytes we asked the new address for
+const QC_ASKED: i64 = 672;
+const QC_SURE: i64 = 680;                // the handshake is confirmed
+const QC_USER: i64 = 688;
+const QC_DIRTY: i64 = 696;               // something new for who is above
+const QC_BORN: i64 = 704;
+const QC_SPACE: i64 = 712;               // three of them
+const QC_PEER_TOKEN: i64 = 2104;         // a text: what a reset by them ends with
+const QC_SPOKEN: i64 = 2112;             // something of theirs could be read
+const QC_FIRST_KEY: i64 = 2120;          // a server: QC_FIRST in the map, until the end
+const QC_CLOSE_AT: i64 = 2128;           // when a closed one is over
+const QC_SLOWER: i64 = 2136;             // round trips in a row that took longer
+const QC_PING: i64 = 2144;               // a word just to be answered
+const QC_TOLD_MAX: i64 = 2152;           // the streams they were told they may open
+const QC_REST: i64 = 2168;               // a mark for q_send_all: it may send more
+const QC_SENT_AT: i64 = 2176;            // when it last sent something that asks
+const QC_PRIOR: i64 = 2184;            // numbers of theirs under it are over
+const QC_SIZE: i64 = 2192;
+
+const QC_IS_NEW: i64 = 0;                // shaking hands
+const QC_IS_OPEN: i64 = 1;
+const QC_IS_CLOSING: i64 = 2;            // goodbye was said by us,
+const QC_IS_DRAINING: i64 = 3;           // or by them
+const QC_IS_DEAD: i64 = 4;
+
+// what goes wrong
+const QF_INTERNAL: i64 = 1;
+const QF_FLOW: i64 = 3;
+const QF_STREAM_LIMIT: i64 = 4;
+const QF_STREAM_STATE: i64 = 5;
+const QF_FINAL_SIZE: i64 = 6;
+const QF_ENCODING: i64 = 7;
+const QF_PARAMETER: i64 = 8;
+const QF_CID_LIMIT: i64 = 9;
+const QF_PROTOCOL: i64 = 10;
+const QF_BUFFER: i64 = 13;
+
+fn qg(c: i64, f: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(c + f); }
+    return v;
+}
+
+fn qs(c: i64, f: i64, v: i64) -> i64 {
+    raw { poke(c + f, v); }
+    return v;
+}
+
+fn q_mem(n: i64) -> i64 {
+    var p: i64 = df_mem(n);
+    if p != 0 { raw { hp_zero(p, n); } }
+    return p;
+}
+
+shared var q_tick: i64;
+
+// microseconds
+fn q_now() -> i64 {
+    if q_tick == 0 { q_tick = ticks_per_sec(); }
+    var t: i64 = ticks();
+    return t / q_tick * 1000000 + t % q_tick * 1000000 / q_tick;
+}
+
+fn q_min(a: i64, b: i64) -> i64 {
+    if a < b { return a; }
+    return b;
+}
+
+fn q_max(a: i64, b: i64) -> i64 {
+    if a > b { return a; }
+    return b;
+}
+
+// ------------------------------------------------------ bytes in a row ---
+
+fn qb_free(b: i64) -> i64 {
+    if qg(b, QB_P) != 0 { df_drop(qg(b, QB_P)); }
+    raw { hp_zero(b, 32); }
+    return 0;
+}
+
+// where its bytes are
+fn qb_at(b: i64) -> i64 {
+    return qg(b, QB_P) + qg(b, QB_AT);
+}
+
+// room for n more: where they go
+fn qb_more(b: i64, n: i64) -> i64 {
+    var have: i64 = qg(b, QB_N);
+    var cap: i64 = qg(b, QB_CAP);
+    var skip: i64 = qg(b, QB_AT);
+    if skip + have + n > cap {
+        if skip > 0 && have <= skip && have + n <= cap {
+            raw { hp_copy(qg(b, QB_P), qb_at(b), have); }
+        } else {
+            cap = q_max(cap * 2, have + n + 64);
+            var p: i64 = df_mem(cap);
+            if p == 0 { return 0; }
+            raw {
+                hp_copy(p, qb_at(b), have);
+                if qg(b, QB_P) != 0 { df_drop(qg(b, QB_P)); }
+            }
+            qs(b, QB_P, p);
+            qs(b, QB_CAP, cap);
+        }
+        qs(b, QB_AT, 0);
+    }
+    qs(b, QB_N, have + n);
+    return qb_at(b) + have;
+}
+
+fn qb_add(b: i64, p: i64, n: i64) -> i64 {
+    if n <= 0 { return 1; }
+    var at: i64 = qb_more(b, n);
+    if at == 0 { return 0; }
+    raw { hp_copy(at, p, n); }
+    return 1;
+}
+
+// the first n bytes go
+fn qb_cut(b: i64, n: i64) -> i64 {
+    var left: i64 = qg(b, QB_N) - n;
+    if left <= 0 {
+        qs(b, QB_N, 0);
+        qs(b, QB_AT, 0);
+        // a large one that is empty gives its memory back
+        if qg(b, QB_CAP) > 262144 { qb_free(b); }
+        return 0;
+    }
+    qs(b, QB_AT, qg(b, QB_AT) + n);
+    return qs(b, QB_N, left);
+}
+
+// n bytes at p + by come down to p
+fn q_shift(p: i64, by: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        if by >= 8 {
+            while i + 8 <= n {
+                poke(p + i, peek(p + by + i));
+                i = i + 8;
+            }
+        }
+        while i < n {
+            poke8(p + i, peek8(p + by + i));
+            i = i + 1;
+        }
+    }
+    return n;
+}
+
+// ---- sets of ranges: from, to (not in it), the lowest first
+
+fn rs_add(b: i64, from: i64, to: i64) -> i64 {
+    var lo: i64 = from;
+    var hi: i64 = to;
+    if lo >= hi { return 0; }
+    raw {
+        var n: i64 = qg(b, QB_N) / 16;
+        var p: i64 = qg(b, QB_P);
+        // mostly it makes the last one longer
+        var i: i64 = n;
+        while i > 0 && peek(p + (i - 1) * 16) > hi { i = i - 1; }
+        // those from j to i touch it
+        var j: i64 = i;
+        while j > 0 && peek(p + (j - 1) * 16 + 8) >= lo {
+            j = j - 1;
+            lo = q_min(lo, peek(p + j * 16));
+            hi = q_max(hi, peek(p + j * 16 + 8));
+        }
+        if j == i {
+            if qb_more(b, 16) == 0 { return 0; }
+            p = qg(b, QB_P);
+            var k: i64 = n;
+            while k > i {
+                poke(p + k * 16, peek(p + k * 16 - 16));
+                poke(p + k * 16 + 8, peek(p + k * 16 - 8));
+                k = k - 1;
+            }
+        } else if i - j > 1 {
+            q_shift(p + (j + 1) * 16, (i - j - 1) * 16, (n - i) * 16);
+            qs(b, QB_N, (n - (i - j - 1)) * 16);
+        }
+        poke(p + j * 16, lo);
+        poke(p + j * 16 + 8, hi);
+    }
+    return 1;
+}
+
+fn rs_sub(b: i64, from: i64, to: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < qg(b, QB_N) / 16 {
+            var p: i64 = qg(b, QB_P) + i * 16;
+            var lo: i64 = peek(p);
+            var hi: i64 = peek(p + 8);
+            if hi <= from {
+                i = i + 1;
+                continue;
+            }
+            if lo >= to { return 1; }
+            if lo < from && hi > to {
+                poke(p + 8, from);
+                return rs_add(b, to, hi);
+            }
+            if lo < from {
+                poke(p + 8, from);
+                i = i + 1;
+            } else if hi > to {
+                poke(p, to);
+                return 1;
+            } else {
+                rs_drop(b, i);
+            }
+        }
+    }
+    return 1;
+}
+
+fn rs_drop(b: i64, i: i64) -> i64 {
+    var n: i64 = qg(b, QB_N);
+    q_shift(qg(b, QB_P) + i * 16, 16, n - i * 16 - 16);
+    return qs(b, QB_N, n - 16);
+}
+
+fn rs_has(b: i64, v: i64) -> i64 {
+    var i: i64 = qg(b, QB_N) / 16 - 1;
+    raw {
+        while i >= 0 {
+            var p: i64 = qg(b, QB_P) + i * 16;
+            if v >= peek(p) { return v < peek(p + 8); }
+            i = i - 1;
+        }
+    }
+    return 0;
+}
+
+// ------------------------------------------------- the network's numbers ---
+
+// a cursor: where it is, the end, 1 once it went past it
+fn qr_int(r: i64) -> i64 {
+    var v: i64 = 0;
+    raw {
+        var p: i64 = peek(r);
+        var end: i64 = peek(r + 8);
+        if p >= end {
+            poke(r + 16, 1);
+            return 0;
+        }
+        v = peek8(p);
+        var n: i64 = 1 << (v >> 6);
+        if p + n > end {
+            poke(r + 16, 1);
+            return 0;
+        }
+        v = v & 63;
+        var i: i64 = 1;
+        while i < n {
+            v = (v << 8) | peek8(p + i);
+            i = i + 1;
+        }
+        poke(r, p + n);
+    }
+    return v;
+}
+
+fn qr_byte(r: i64) -> i64 {
+    var v: i64 = 0;
+    raw {
+        var p: i64 = peek(r);
+        if p >= peek(r + 8) {
+            poke(r + 16, 1);
+            return 0;
+        }
+        v = peek8(p);
+        poke(r, p + 1);
+    }
+    return v;
+}
+
+// n bytes: where they are
+fn qr_skip(r: i64, n: i64) -> i64 {
+    var p: i64 = 0;
+    raw {
+        p = peek(r);
+        if n < 0 || n > peek(r + 8) - p {
+            poke(r + 16, 1);
+            poke(r, peek(r + 8));
+            return p;
+        }
+        poke(r, p + n);
+    }
+    return p;
+}
+
+// v at p: where the next goes
+fn qw_int(p: i64, v: i64) -> i64 {
+    var n: i64 = 8;
+    var top: i64 = 3;
+    if v < 64 { n = 1; top = 0; }
+    else if v < 16384 { n = 2; top = 1; }
+    else if v < 1073741824 { n = 4; top = 2; }
+    raw {
+        var i: i64 = 0;
+        while i < n {
+            poke8(p + i, (v >> ((n - 1 - i) * 8)) & 255);
+            i = i + 1;
+        }
+        poke8(p, peek8(p) | (top << 6));
+    }
+    return p + n;
+}
+
+fn qw_len(v: i64) -> i64 {
+    if v < 64 { return 1; }
+    if v < 16384 { return 2; }
+    if v < 1073741824 { return 4; }
+    return 8;
+}
+
+fn qw_num(p: i64, v: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < n {
+            poke8(p + i, (v >> ((n - 1 - i) * 8)) & 255);
+            i = i + 1;
+        }
+    }
+    return p + n;
+}
+
+fn qw_bytes(p: i64, x: i64, n: i64) -> i64 {
+    raw { hp_copy(p, x, n); }
+    return p + n;
+}
+
+fn qw_text(p: i64, x: i64) -> i64 {
+    raw { return qw_bytes(p, text_view(x), text_len(x)); }
+    return p;
+}
+
+// a number at the end of a text
+fn qt_int(t: i64, v: i64) -> i64 {
+    var b: [i64; 1];
+    raw { return qt_raw(t, &b[0], qw_int(&b[0], v) - &b[0]); }
+    return 0;
+}
+
+// the first eight bytes of a connection's number, as a key
+fn q_key(p: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(p); }
+    return v;
+}
+
+// ------------------------------------------------------- who has it: a map ---
+
+fn qm_at(e: i64, key: i64) -> i64 {
+    var cap: i64 = qg(e, QE_CAP);
+    var i: i64 = ((key ^ (key >> 29)) * 0x9E3779B97F4A7C1) >> 20;
+    i = (i & 0x7FFFFFFF) % cap;
+    raw {
+        while peek(qg(e, QE_VALS) + i * 8) != 0 {
+            if peek(qg(e, QE_KEYS) + i * 8) == key { return i; }
+            i = i + 1;
+            if i == cap { i = 0; }
+        }
+    }
+    return i;
+}
+
+fn qm_get(e: i64, key: i64) -> i64 {
+    var v: i64 = 0;
+    if qg(e, QE_CAP) == 0 { return 0; }
+    raw { v = peek(qg(e, QE_VALS) + qm_at(e, key) * 8); }
+    return v;
+}
+
+fn qm_put(e: i64, key: i64, v: i64) -> i64 {
+    if (qg(e, QE_N) + 1) * 2 > qg(e, QE_CAP) {
+        var keys: i64 = qg(e, QE_KEYS);
+        var vals: i64 = qg(e, QE_VALS);
+        var cap: i64 = qg(e, QE_CAP);
+        qs(e, QE_CAP, cap * 2 + 256);
+        qs(e, QE_KEYS, q_mem((cap * 2 + 256) * 8));
+        qs(e, QE_VALS, q_mem((cap * 2 + 256) * 8));
+        qs(e, QE_N, 0);
+        var i: i64 = 0;
+        raw {
+            while i < cap {
+                if peek(vals + i * 8) != 0 { qm_put(e, peek(keys + i * 8), peek(vals + i * 8)); }
+                i = i + 1;
+            }
+        }
+        if cap > 0 {
+            df_drop(keys);
+            df_drop(vals);
+        }
+    }
+    var at: i64 = qm_at(e, key);
+    raw {
+        if peek(qg(e, QE_VALS) + at * 8) == 0 { qs(e, QE_N, qg(e, QE_N) + 1); }
+        poke(qg(e, QE_KEYS) + at * 8, key);
+        poke(qg(e, QE_VALS) + at * 8, v);
+    }
+    return 1;
+}
+
+fn qm_drop(e: i64, key: i64) -> i64 {
+    var cap: i64 = qg(e, QE_CAP);
+    if cap == 0 { return 0; }
+    var i: i64 = qm_at(e, key);
+    raw {
+        if peek(qg(e, QE_VALS) + i * 8) == 0 { return 0; }
+        poke(qg(e, QE_VALS) + i * 8, 0);
+        qs(e, QE_N, qg(e, QE_N) - 1);
+        // those after it, up to a gap, may have wanted its place
+        i = i + 1;
+        if i == cap { i = 0; }
+        while peek(qg(e, QE_VALS) + i * 8) != 0 {
+            var v: i64 = peek(qg(e, QE_VALS) + i * 8);
+            var k: i64 = peek(qg(e, QE_KEYS) + i * 8);
+            poke(qg(e, QE_VALS) + i * 8, 0);
+            var at: i64 = qm_at(e, k);
+            poke(qg(e, QE_KEYS) + at * 8, k);
+            poke(qg(e, QE_VALS) + at * 8, v);
+            i = i + 1;
+            if i == cap { i = 0; }
+        }
+    }
+    return 1;
+}
+
+// ------------------------------------------------------- what is sent ---
+
+fn qx_free(x: i64) -> i64 {
+    qb_free(x + QX_BUF);
+    qb_free(x + QX_LOST);
+    qb_free(x + QX_DONE);
+    return 0;
+}
+
+// is there something to send, up to `limit`?
+fn qx_wants(x: i64, limit: i64) -> i64 {
+    if qg(x, QX_LOST + QB_N) > 0 { return 1; }
+    if qg(x, QX_NEXT) < q_min(qg(x, QX_END), limit) { return 1; }
+    return qg(x, QX_FIN) && qg(x, QX_FIN_SENT) == 0 && qg(x, QX_NEXT) == qg(x, QX_END);
+}
+
+// the next piece of `room` bytes at the most: its offset, length and whether
+// it is the end; it counts as sent
+fn qx_take(x: i64, limit: i64, room: i64) -> (i64, i64, i64) {
+    var at: i64 = 0;
+    var n: i64 = 0;
+    var fin: i64 = 0;
+    if qg(x, QX_LOST + QB_N) > 0 {
+        raw {
+            var p: i64 = qg(x, QX_LOST + QB_P);
+            at = peek(p);
+            n = q_min(peek(p + 8) - at, room);
+            if n == peek(p + 8) - at { rs_drop(x + QX_LOST, 0); } else { poke(p, at + n); }
+        }
+    } else {
+        at = qg(x, QX_NEXT);
+        n = q_min(q_min(qg(x, QX_END), limit) - at, room);
+        if n < 0 { n = 0; }
+        qs(x, QX_NEXT, at + n);
+    }
+    if qg(x, QX_FIN) && at + n == qg(x, QX_END) {
+        fin = 1;
+        qs(x, QX_FIN_SENT, 1);
+    }
+    return at, n, fin;
+}
+
+fn qx_acked(x: i64, at: i64, n: i64, fin: i64) -> i64 {
+    if fin { qs(x, QX_FIN_DONE, 1); }
+    rs_sub(x + QX_LOST, at, at + n);
+    rs_add(x + QX_DONE, at, at + n);
+    raw {
+        if qg(x, QX_DONE + QB_N) > 0 {
+            var p: i64 = qg(x, QX_DONE + QB_P);
+            if peek(p) <= qg(x, QX_BASE) {
+                var to: i64 = peek(p + 8);
+                rs_drop(x + QX_DONE, 0);
+                if to > qg(x, QX_BASE) {
+                    qb_cut(x + QX_BUF, to - qg(x, QX_BASE));
+                    qs(x, QX_BASE, to);
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+fn qx_lost(x: i64, at: i64, n: i64, fin: i64) -> i64 {
+    var i: i64 = 0;
+    if fin && qg(x, QX_FIN_DONE) == 0 { qs(x, QX_FIN_SENT, 0); }
+    rs_add(x + QX_LOST, q_max(at, qg(x, QX_BASE)), at + n);
+    raw {
+        while i < qg(x, QX_DONE + QB_N) {
+            var p: i64 = qg(x, QX_DONE + QB_P) + i;
+            rs_sub(x + QX_LOST, peek(p), peek(p + 8));
+            i = i + 16;
+        }
+    }
+    return 1;
+}
+
+// where the byte at `at` is
+fn qx_view(x: i64, at: i64) -> i64 {
+    return qb_at(x + QX_BUF) + at - qg(x, QX_BASE);
+}
+
+fn qx_add(x: i64, p: i64, n: i64) -> i64 {
+    if qb_add(x + QX_BUF, p, n) == 0 { return 0; }
+    qs(x, QX_END, qg(x, QX_END) + n);
+    return 1;
+}
+
+// --------------------------------------------------- what is received ---
+
+fn qr_free(r: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < qg(r, QR_PIECES + QB_N) {
+            df_drop(peek(qg(r, QR_PIECES + QB_P) + i + 16));
+            i = i + 24;
+        }
+    }
+    qb_free(r + QR_PIECES);
+    qb_free(r + QR_BUF);
+    return 0;
+}
+
+// n bytes at p, which go at `at`; 0 when there is no memory for them
+fn qr_put(r: i64, at: i64, p: i64, n: i64) -> i64 {
+    var got: i64 = qg(r, QR_GOT);
+    if at + n <= got { return 1; }
+    raw {
+        if at <= got {
+            if qb_add(r + QR_BUF, p + got - at, at + n - got) == 0 { return 0; }
+            got = at + n;
+            // and what had come before its time
+            while qg(r, QR_PIECES + QB_N) > 0 {
+                var q: i64 = qg(r, QR_PIECES + QB_P);
+                var a: i64 = peek(q);
+                var m: i64 = peek(q + 8);
+                var held: i64 = peek(q + 16);
+                if a > got { break; }
+                if a + m > got {
+                    if qb_add(r + QR_BUF, held + got - a, a + m - got) == 0 { return 0; }
+                    got = a + m;
+                }
+                df_drop(held);
+                qs(r, QR_HELD, qg(r, QR_HELD) - m);
+                q_shift(q, 24, qg(r, QR_PIECES + QB_N) - 24);
+                qs(r, QR_PIECES + QB_N, qg(r, QR_PIECES + QB_N) - 24);
+            }
+            qs(r, QR_GOT, got);
+            return 1;
+        }
+        // kept apart, by its offset
+        var k: i64 = qg(r, QR_PIECES + QB_N);
+        var all: i64 = qg(r, QR_PIECES + QB_P);
+        while k > 0 {
+            var b: i64 = peek(all + k - 24);
+            if b < at { break; }
+            if b == at && peek(all + k - 16) >= n { return 1; }
+            k = k - 24;
+        }
+        if k > 0 {
+            if peek(all + k - 24) + peek(all + k - 16) >= at + n { return 1; }
+        }
+        if qg(r, QR_HELD) + n > Q_STREAM_ROOM * 2 { return 0; }
+        var copy: i64 = df_mem(n);
+        if copy == 0 { return 0; }
+        hp_copy(copy, p, n);
+        if qb_more(r + QR_PIECES, 24) == 0 { return 0; }
+        all = qg(r, QR_PIECES + QB_P);
+        var j: i64 = qg(r, QR_PIECES + QB_N) - 24;
+        while j > k {
+            j = j - 8;
+            poke(all + j + 24, peek(all + j));
+        }
+        poke(all + k, at);
+        poke(all + k + 8, n);
+        poke(all + k + 16, copy);
+        qs(r, QR_HELD, qg(r, QR_HELD) + n);
+    }
+    return 1;
+}
+
+// ------------------------------------------------------- an endpoint ---
+
+fn q_endpoint(server: i64) -> i64 {
+    var e: i64 = q_mem(QE_SIZE);
+    if e == 0 { return 0; }
+    qs(e, QE_SERVER, server);
+    qs(e, QE_SOCK, -1);
+    qs(e, QE_SOCK + 8, -1);
+    qs(e, QE_ALL, list_new());
+    qs(e, QE_IN, q_mem(65536));
+    qs(e, QE_OUT, q_mem(4096));
+    qs(e, QE_BODY, q_mem(3 * 2048));
+    qs(e, QE_ITEMS, q_mem(3 * 32 * 32));
+    raw { ht_random(e + QE_RESET, 32); }
+    return e;
+}
+
+fn q_identity(e: i64, chain: i64, signer: i64) -> i64 {
+    qs(e, QE_CHAIN, chain);
+    qs(e, QE_SIGNER, signer);
+    return 1;
+}
+
+// a UDP socket, for one kind of address alone
+fn q_socket(e: i64, s: i64, kind: i64) -> i64 {
+    var v: [i64; 1];
+    var six: i64 = kind == 6;
+    qs(e, QE_SOCK + six * 8, s);
+    raw {
+        // room for what comes while something else is done, and packets that
+        // are too long are to be lost, not cut in pieces
+        v[0] = 4194304;
+        if target_os() == 1 {
+            net_int(call p_setsockopt(s, 65535, 4098, &v, 4));
+            net_int(call p_setsockopt(s, 65535, 4097, &v, 4));
+            v[0] = 1;
+            if six { net_int(call p_setsockopt(s, 41, 14, &v, 4)); } else { net_int(call p_setsockopt(s, 0, 14, &v, 4)); }
+        } else if net_af6() == 30 {
+            syscall(NET_SYS_SETSOCKOPT, s, NET_SOL_SOCKET, 8, &v, 4);
+            syscall(NET_SYS_SETSOCKOPT, s, NET_SOL_SOCKET, 7, &v, 4);
+            v[0] = 1;
+            if six { syscall(NET_SYS_SETSOCKOPT, s, 41, 62, &v, 4); } else { syscall(NET_SYS_SETSOCKOPT, s, 0, 28, &v, 4); }
+        } else {
+            syscall(NET_SYS_SETSOCKOPT, s, NET_SOL_SOCKET, 8, &v, 4);
+            syscall(NET_SYS_SETSOCKOPT, s, NET_SOL_SOCKET, 7, &v, 4);
+            v[0] = 3;                        // IP_PMTUDISC_PROBE
+            if six { syscall(NET_SYS_SETSOCKOPT, s, 41, 23, &v, 4); } else { syscall(NET_SYS_SETSOCKOPT, s, 0, 10, &v, 4); }
+        }
+    }
+    return s;
+}
+
+// a datagram that is there, into QE_IN: its length, -1 when none is
+fn q_receive(e: i64, s: i64) -> i64 {
+    var n: i64 = 0;
+    var tries: i64 = 0;
+    raw {
+        while tries < 64 {
+            tries = tries + 1;
+            poke(e + QE_FROM_N, 32);
+            if target_os() == 1 {
+                if net_sys_poll(s, 0) <= 0 { return -1; }
+                n = net_int(call p_recvfrom(s, peek(e + QE_IN), 65536, 0, e + QE_FROM, e + QE_FROM_N));
+                if n < 0 { continue; }       // an earlier one of ours found nobody
+            } else if net_af6() == 30 {
+                if net_sys_poll(s, 0) <= 0 { return -1; }
+                n = syscall(NET_SYS_RECVFROM, s, peek(e + QE_IN), 65536, 0, e + QE_FROM, e + QE_FROM_N);
+            } else {
+                n = syscall(NET_SYS_RECVFROM, s, peek(e + QE_IN), 65536, 64, e + QE_FROM, e + QE_FROM_N);
+                if n == -11 { return -1; }
+            }
+            if n < 0 { continue; }
+            poke(e + QE_FROM_N, peek(e + QE_FROM_N) & 0xFFFFFFFF);
+            poke(e + QE_FROM_S, s);
+            return n;
+        }
+    }
+    return -1;
+}
+
+fn q_throw(s: i64, p: i64, n: i64, addr: i64, addr_n: i64) -> i64 {
+    return net_sys_sendto_at(s, p, n, addr, addr_n);
+}
+
+fn q_same_addr(a: i64, an: i64, b: i64, bn: i64) -> i64 {
+    if an != bn { return 0; }
+    raw {
+        if an == 16 { return peek(a) == peek(b); }
+        return (peek(a) & 0xFFFFFFFF) == (peek(b) & 0xFFFFFFFF) && peek(a + 8) == peek(b + 8) && peek(a + 16) == peek(b + 16);
+    }
+    return 0;
+}
+
+// the word that takes a connection back when we know it no more
+fn q_token(e: i64, key: i64, out: i64) -> i64 {
+    var id: [i64; 1];
+    var h: [i64; 4];
+    id[0] = key;
+    raw {
+        cy_hmac(e + QE_RESET, 32, &id[0], 8, &h[0]);
+        hp_copy(out, &h[0], 16);
+    }
+    return 16;
+}
+
+// not more than 200 a second of answers to who is nobody
+fn q_may_say(e: i64) -> i64 {
+    var now: i64 = q_now();
+    if now - qg(e, QE_SAID_AT) > 1000000 {
+        qs(e, QE_SAID_AT, now);
+        qs(e, QE_SAID, 0);
+    }
+    qs(e, QE_SAID, qg(e, QE_SAID) + 1);
+    return qg(e, QE_SAID) <= 200;
+}
+
+// ------------------------------------------------------ a connection ---
+
+fn q_space(c: i64, level: i64) -> i64 {
+    return c + QC_SPACE + level * QN_SIZE;
+}
+
+// one more number for it: that number
+fn q_number(c: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var r: [i64; 1];
+    raw {
+        ht_random(&r[0], 8);
+        while qm_get(e, r[0]) != 0 { ht_random(&r[0], 8); }
+    }
+    qm_put(e, r[0], c);
+    list_add(qg(c, QC_MINE), r[0]);
+    list_add(qg(c, QC_MINE), qg(c, QC_MINE_NEXT));
+    qs(c, QC_MINE_NEXT, qg(c, QC_MINE_NEXT) + 1);
+    return r[0];
+}
+
+fn q_new(e: i64) -> i64 {
+    var c: i64 = q_mem(QC_SIZE);
+    var i: i64 = 0;
+    if c == 0 { return 0; }
+    qs(c, QC_END, e);
+    qs(c, QC_TLS, qt_new(qg(e, QE_SERVER)));
+    qs(c, QC_FIRST, text_new());
+    qs(c, QC_PEER, text_new());
+    qs(c, QC_PEER_TOKEN, text_new());
+    qs(c, QC_MINE, list_new());
+    qs(c, QC_SPARE, list_new());
+    qs(c, QC_WORDS, list_new());
+    qs(c, QC_PEER_CIDS, 2);
+    qs(c, QC_ACK_EXP, 3);
+    qs(c, QC_ACK_DELAY, 25000);
+    qs(c, QC_MAX, Q_CONN_ROOM);
+    qs(c, QC_THEIR_MAX, Q_STREAMS * qg(e, QE_SERVER));
+    qs(c, QC_THEIR_MAX + 8, Q_STREAMS);
+    qs(c, QC_TOLD_MAX, qg(c, QC_THEIR_MAX));
+    qs(c, QC_TOLD_MAX + 8, Q_STREAMS);
+    qs(c, QC_MTU, Q_MTU);
+    qs(c, QC_WINDOW, 12000);
+    qs(c, QC_THRESH, 1 << 40);
+    qs(c, QC_TOKENS, 65536);
+    qs(c, QC_IDLE, Q_IDLE * 1000);
+    qs(c, QC_BORN, q_now());
+    qs(c, QC_HEARD, qg(c, QC_BORN));
+    while i < 3 {
+        var sp: i64 = q_space(c, i);
+        qs(sp, QN_TOP, -1);
+        qs(sp, QN_ACKED, -1);
+        qs(sp, QN_RXD + QR_FINAL, -1);
+        i = i + 1;
+    }
+    list_add(qg(e, QE_ALL), c);
+    q_number(c);
+    return c;
+}
+
+// what we allow, as the handshake carries it
+fn q_mine(c: i64) -> i64 {
+    var t: i64 = text_new();
+    var e: i64 = qg(c, QC_END);
+    var b: [i64; 2];
+    if qg(e, QE_SERVER) {
+        qt_int(t, 0);                        // what it first called us
+        qt_vec(t, qg(c, QC_FIRST), 1);
+        qt_int(t, 2);
+        ht_byte(t, 16);
+        raw {
+            q_token(e, list_get(qg(c, QC_MINE), 0), &b[0]);
+            qt_raw(t, &b[0], 16);
+        }
+    }
+    q_param(t, 1, Q_IDLE);
+    q_param(t, 3, 65527);
+    q_param(t, 4, Q_CONN_ROOM);
+    q_param(t, 5, Q_STREAM_ROOM);
+    q_param(t, 6, Q_STREAM_ROOM);
+    q_param(t, 7, Q_STREAM_ROOM);
+    q_param(t, 8, qg(c, QC_THEIR_MAX));
+    q_param(t, 9, Q_STREAMS);
+    q_param(t, 14, 4);
+    qt_int(t, 15);
+    ht_byte(t, Q_CID);
+    b[0] = list_get(qg(c, QC_MINE), 0);
+    raw { qt_raw(t, &b[0], Q_CID); }
+    return t;
+}
+
+fn q_param(t: i64, id: i64, v: i64) -> i64 {
+    qt_int(t, id);
+    qt_int(t, qw_len(v));
+    return qt_int(t, v);
+}
+
+// what they allow; 0 when it is malformed
+fn q_theirs(c: i64) -> i64 {
+    var x: i64 = text(qg(qg(c, QC_TLS), QT_THEIRS));
+    var ok: i64 = 0;
+    raw { ok = q_theirs_at(c, text_view(x), text_len(x)); }
+    text_free(x);
+    return ok;
+}
+
+fn q_theirs_at(c: i64, p: i64, n: i64) -> i64 {
+    var r: [i64; 3];
+    var one: [i64; 3];
+    var server: i64 = qg(qg(c, QC_END), QE_SERVER);
+    var seen: i64 = 0;
+    var ok: i64 = 0;
+    r[0] = p;
+    r[1] = p + n;
+    r[2] = 0;
+    raw {
+        while r[0] < r[1] {
+            var id: i64 = qr_int(&r[0]);
+            var len: i64 = qr_int(&r[0]);
+            var at: i64 = qr_skip(&r[0], len);
+            if r[2] { return 0; }
+            if id > 31 { continue; }
+            if seen & (1 << id) { return 0; }
+            seen = seen | (1 << id);
+            var v: i64 = 0;
+            if (id >= 3 && id <= 11) || id == 14 || id == 1 {
+                one[0] = at;
+                one[1] = at + len;
+                one[2] = 0;
+                v = qr_int(&one[0]);
+                if one[2] || one[0] != one[1] { return 0; }
+            }
+            if server && (id == 0 || id == 2 || id == 13 || id == 16) { return 0; }
+            if id == 0 {
+                if q_is(qg(c, QC_FIRST), at, len) == 0 { return 0; }
+            } else if id == 1 {
+                if v > 0 { qs(c, QC_IDLE, q_min(qg(c, QC_IDLE), v * 1000)); }
+            } else if id == 2 {
+                if len != 16 { return 0; }
+                qt_raw(qg(c, QC_PEER_TOKEN), at, 16);
+            } else if id == 3 {
+                if v < 1200 { return 0; }
+                if v < Q_MTU_MORE { qs(c, QC_MTU_TRY, 2); }
+            } else if id == 4 { qs(c, QC_ROOM, v); }
+            else if id == 5 { qs(c, QC_FIRST_REMOTE, v); }
+            else if id == 6 { qs(c, QC_FIRST_LOCAL, v); }
+            else if id == 7 { qs(c, QC_FIRST_UNI, v); }
+            else if id == 8 || id == 9 {
+                if v > (1 << 60) { return 0; }
+                qs(c, QC_OUR_MAX + (id - 8) * 8, v);
+            } else if id == 10 {
+                if v > 20 { return 0; }
+                qs(c, QC_ACK_EXP, v);
+            } else if id == 11 {
+                if v >= 16384 { return 0; }
+                qs(c, QC_ACK_DELAY, v * 1000);
+            } else if id == 14 {
+                if v < 2 { return 0; }
+                qs(c, QC_PEER_CIDS, v);
+            } else if id == 15 {
+                if q_is(qg(c, QC_PEER), at, len) == 0 { return 0; }
+                ok = 1;
+            } else if id == 16 {
+                if qg(c, QC_RETRIED) == 0 { return 0; }
+                if q_is(qg(c, QC_RETRIED), at, len) == 0 { return 0; }
+            }
+        }
+    }
+    if ok == 0 { return 0; }
+    if server == 0 && ((seen & 1) == 0 || (qg(c, QC_RETRIED) != 0) != ((seen >> 16) & 1)) { return 0; }
+    return 1;
+}
+
+// is the text x those n bytes?
+fn q_is(x: i64, p: i64, n: i64) -> i64 {
+    if text_len(x) != n { return 0; }
+    raw { return qt_same(text_view(x), p, n); }
+    return 0;
+}
+
+// ---------------------------------------------------------------- keys ---
+
+fn q_key_pair(sp: i64, rx: i64, secret: i64) -> i64 {
+    var k: [i64; 4];
+    var at: i64 = QN_TX * (rx == 0);         // QN_RX is 0
+    raw {
+        qt_expand(secret, "quic key", 0, 0, &k[0], 16);
+        cy_free(peek(sp + at));
+        poke(sp + at, cy_aead(&k[0], rx == 0));
+        qt_expand(secret, "quic hp", 0, 0, &k[0], 16);
+        cy_free(peek(sp + at + 8));
+        poke(sp + at + 8, cy_block(&k[0]));
+        qt_expand(secret, "quic iv", 0, 0, sp + at + 16, 12);
+        hp_zero(&k[0], 32);
+    }
+    return 1;
+}
+
+// the first keys: everybody can make them, from the number in the first packet
+fn q_first_keys(c: i64, x: i64) -> i64 {
+    var salt: i64 = tw_bytes("38762cf7f55934b34d179ae6a4c80cadccbb7f0a");
+    var s: [i64; 4];
+    var a: [i64; 4];
+    var b: [i64; 4];
+    var server: i64 = qg(qg(c, QC_END), QE_SERVER);
+    raw {
+        cy_hmac(text_view(salt), 20, text_view(x), text_len(x), &s[0]);
+        qt_expand(&s[0], "client in", 0, 0, &a[0], 32);
+        qt_expand(&s[0], "server in", 0, 0, &b[0], 32);
+        if server {
+            q_key_pair(q_space(c, 0), 1, &a[0]);
+            q_key_pair(q_space(c, 0), 0, &b[0]);
+        } else {
+            q_key_pair(q_space(c, 0), 1, &b[0]);
+            q_key_pair(q_space(c, 0), 0, &a[0]);
+        }
+    }
+    text_free(salt);
+    return 1;
+}
+
+// the keys of a level are done with, and what it had on its way
+fn q_level_over(c: i64, level: i64) -> i64 {
+    var sp: i64 = q_space(c, level);
+    var i: i64 = 0;
+    raw {
+        if peek(sp + QN_TX) == 0 && peek(sp + QN_RX) == 0 { return 0; }
+        cy_free(peek(sp + QN_RX));
+        cy_free(peek(sp + QN_RX_HP));
+        cy_free(peek(sp + QN_TX));
+        cy_free(peek(sp + QN_TX_HP));
+        hp_zero(sp + QN_RX, 64);
+        while i < qg(sp, QN_COUNT) {
+            var p: i64 = q_sent_at(sp, i);
+            if p != 0 {
+                qs(c, QC_FLYING, qg(c, QC_FLYING) - peek(p + QP_BYTES));
+                q_packet_free(p);
+            }
+            i = i + 1;
+        }
+        if qg(sp, QN_SENT) != 0 { df_drop(qg(sp, QN_SENT)); }
+    }
+    qs(sp, QN_SENT, 0);
+    qs(sp, QN_SENT_CAP, 0);
+    qs(sp, QN_COUNT, 0);
+    qs(sp, QN_HEAD, 0);
+    qs(sp, QN_FLYING, 0);
+    qs(sp, QN_LOSS_AT, 0);
+    qs(sp, QN_ASK, 0);
+    qb_free(sp + QN_CAME);
+    qx_free(sp + QN_TXD);
+    qr_free(sp + QN_RXD);
+    qs(c, QC_TRIES, 0);
+    return 1;
+}
+
+// the secret of the next phase
+fn q_later(secret: i64, out: i64) -> i64 {
+    return qt_expand(secret, "quic ku", 0, 0, out, 32);
+}
+
+// both directions go on to the next keys: `rx` is the new one for what comes
+fn q_turn_keys(c: i64, rx: i64, iv: i64) -> i64 {
+    var sp: i64 = q_space(c, 2);
+    var k: [i64; 4];
+    raw {
+        cy_free(qg(c, QC_OLD_RX));
+        qs(c, QC_OLD_RX, peek(sp + QN_RX));
+        hp_copy(c + QC_OLD_IV, sp + QN_RX_IV, 12);
+        poke(sp + QN_RX, rx);
+        hp_copy(sp + QN_RX_IV, iv, 12);
+        q_later(c + QC_RX_SECRET, &k[0]);
+        hp_copy(c + QC_RX_SECRET, &k[0], 32);
+        q_later(c + QC_TX_SECRET, &k[0]);
+        hp_copy(c + QC_TX_SECRET, &k[0], 32);
+        qt_expand(c + QC_TX_SECRET, "quic key", 0, 0, &k[0], 16);
+        cy_free(peek(sp + QN_TX));
+        poke(sp + QN_TX, cy_aead(&k[0], 1));
+        qt_expand(c + QC_TX_SECRET, "quic iv", 0, 0, sp + QN_TX_IV, 12);
+    }
+    qs(c, QC_PHASE, 1 - qg(c, QC_PHASE));
+    qs(c, QC_KEYS_FROM, qg(sp, QN_NEXT));
+    return 1;
+}
+
+// the next phase's key and iv for what comes
+fn q_next_rx(c: i64, iv: i64) -> i64 {
+    var s: [i64; 4];
+    var k: [i64; 4];
+    raw {
+        q_later(c + QC_RX_SECRET, &s[0]);
+        qt_expand(&s[0], "quic key", 0, 0, &k[0], 16);
+        qt_expand(&s[0], "quic iv", 0, 0, iv, 12);
+        return cy_aead(&k[0], 0);
+    }
+    return 0;
+}
+
+// one key is good for so many packets: before that, the next
+fn q_fresh_keys(c: i64) -> i64 {
+    var iv: [i64; 2];
+    var sp: i64 = q_space(c, 2);
+    if qg(sp, QN_NEXT) - qg(c, QC_KEYS_FROM) < (1 << 22) || qg(c, QC_SURE) == 0 { return 0; }
+    if qg(sp, QN_ACKED) < qg(c, QC_KEYS_FROM) || qg(c, QC_KEYS_AT) == (1 << 62) { return 0; }
+    raw {
+        var k: i64 = q_next_rx(c, &iv[0]);
+        q_turn_keys(c, k, &iv[0]);
+    }
+    return qs(c, QC_KEYS_AT, 1 << 62);
+}
+
+// ------------------------------------------------------ what was sent ---
+
+fn q_sent_at(sp: i64, i: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(qg(sp, QN_SENT) + (qg(sp, QN_HEAD) + i) % qg(sp, QN_SENT_CAP) * 8); }
+    return v;
+}
+
+fn q_sent_set(sp: i64, i: i64, v: i64) -> i64 {
+    raw { poke(qg(sp, QN_SENT) + (qg(sp, QN_HEAD) + i) % qg(sp, QN_SENT_CAP) * 8, v); }
+    return v;
+}
+
+fn q_sent_add(sp: i64, p: i64) -> i64 {
+    var n: i64 = qg(sp, QN_COUNT);
+    var cap: i64 = qg(sp, QN_SENT_CAP);
+    if n == cap {
+        var bigger: i64 = q_mem((cap * 2 + 32) * 8);
+        var i: i64 = 0;
+        raw {
+            while i < n {
+                poke(bigger + i * 8, q_sent_at(sp, i));
+                i = i + 1;
+            }
+            if cap > 0 { df_drop(qg(sp, QN_SENT)); }
+        }
+        qs(sp, QN_SENT, bigger);
+        qs(sp, QN_SENT_CAP, cap * 2 + 32);
+        qs(sp, QN_HEAD, 0);
+    }
+    if n == 0 { qs(sp, QN_FIRST, qg(sp, QN_NEXT)); }
+    qs(sp, QN_COUNT, n + 1);
+    q_sent_set(sp, n, p);
+    return q_sent_trim(sp);
+}
+
+// those at the front that are settled go
+fn q_sent_trim(sp: i64) -> i64 {
+    while qg(sp, QN_COUNT) > 0 {
+        if q_sent_at(sp, 0) != 0 { return 1; }
+        qs(sp, QN_HEAD, (qg(sp, QN_HEAD) + 1) % qg(sp, QN_SENT_CAP));
+        qs(sp, QN_COUNT, qg(sp, QN_COUNT) - 1);
+        qs(sp, QN_FIRST, qg(sp, QN_FIRST) + 1);
+    }
+    return 0;
+}
+
+fn q_packet_free(p: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < peek(p + QP_N) {
+            var it: i64 = p + QP_ITEMS + i * 32;
+            if peek(it) == QI_WORD && peek(it + 8) != 0 { text_free(peek(it + 8)); }
+            i = i + 1;
+        }
+    }
+    df_drop(p);
+    return 0;
+}
+
+// what a packet carried has to go again; it may stay on its way all the same
+fn q_again(c: i64, level: i64, p: i64, stays: i64) -> i64 {
+    var i: i64 = 0;
+    var did: i64 = 0;
+    raw {
+        while i < peek(p + QP_N) {
+            var it: i64 = p + QP_ITEMS + i * 32;
+            var kind: i64 = peek(it);
+            if kind == QI_HELLO {
+                qx_lost(q_space(c, level) + QN_TXD, peek(it + 8), peek(it + 16), 0);
+                did = 1;
+            } else if kind == QI_STREAM {
+                var s: i64 = q_find(c, peek(it + 8));
+                if s != 0 {
+                    if qg(s, QS_NO_TX) == 0 {
+                        qx_lost(s + QS_TX, peek(it + 16), peek(it + 24) & 0xFFFFFFFF, peek(it + 24) >> 32);
+                        did = 1;
+                    }
+                }
+            } else if kind == QI_WORD {
+                if stays {
+                    list_add(qg(c, QC_WORDS), text(peek(it + 8)));
+                } else {
+                    list_add(qg(c, QC_WORDS), peek(it + 8));
+                    poke(it + 8, 0);
+                }
+                did = 1;
+            }
+            i = i + 1;
+        }
+    }
+    return did;
+}
+
+fn q_arrived(c: i64, level: i64, p: i64) -> i64 {
+    var i: i64 = 0;
+    var sp: i64 = q_space(c, level);
+    raw {
+        while i < peek(p + QP_N) {
+            var it: i64 = p + QP_ITEMS + i * 32;
+            var kind: i64 = peek(it);
+            if kind == QI_HELLO {
+                qx_acked(sp + QN_TXD, peek(it + 8), peek(it + 16), 0);
+            } else if kind == QI_STREAM {
+                var s: i64 = q_find(c, peek(it + 8));
+                if s != 0 {
+                    if qg(s, QS_NO_TX) == 0 {
+                        qx_acked(s + QS_TX, peek(it + 16), peek(it + 24) & 0xFFFFFFFF, peek(it + 24) >> 32);
+                        q_maybe_free(s);
+                    }
+                }
+            } else if kind == QI_ACK {
+                // far below what they know we have, nothing matters
+                var low: i64 = peek(it + 8) - 1000;
+                if low > qg(sp, QN_FLOOR) {
+                    qs(sp, QN_FLOOR, low);
+                    rs_sub(sp + QN_CAME, 0, low);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return 1;
+}
+
+// ------------------------------------------------- how much may be sent ---
+
+// how long until silence is suspicious, microseconds
+fn q_patience(c: i64, level: i64) -> i64 {
+    var t: i64 = 999000;
+    if qg(c, QC_SRTT) > 0 { t = qg(c, QC_SRTT) + q_max(qg(c, QC_VAR) * 4, 1000); }
+    if level == 2 { t = t + qg(c, QC_ACK_DELAY); }
+    return t;
+}
+
+fn q_rtt(c: i64, rtt: i64, delay: i64) -> i64 {
+    var r: i64 = q_max(rtt, 1);
+    qs(c, QC_RTT, r);
+    if qg(c, QC_SRTT) == 0 {
+        qs(c, QC_MIN_RTT, r);
+        qs(c, QC_SRTT, r);
+        qs(c, QC_VAR, r / 2);
+        return r;
+    }
+    qs(c, QC_MIN_RTT, q_min(qg(c, QC_MIN_RTT), r));
+    if qg(c, QC_WINDOW) < qg(c, QC_THRESH) {
+        // round trips that grow while it starts: the way is filling up, and
+        // from there it goes slower
+        var slack: i64 = q_min(q_max(qg(c, QC_MIN_RTT) / 8, 4000), 16000);
+        if r > qg(c, QC_MIN_RTT) + slack { qs(c, QC_SLOWER, qg(c, QC_SLOWER) + 1); } else { qs(c, QC_SLOWER, 0); }
+    }
+    if r >= qg(c, QC_MIN_RTT) + delay { r = r - delay; }
+    var off: i64 = qg(c, QC_SRTT) - r;
+    if off < 0 { off = 0 - off; }
+    qs(c, QC_VAR, (qg(c, QC_VAR) * 3 + off) / 4);
+    return qs(c, QC_SRTT, q_max((qg(c, QC_SRTT) * 7 + r) / 8, 1));
+}
+
+// the whole cube root
+fn q_root3(v: i64) -> i64 {
+    var lo: i64 = 0;
+    var hi: i64 = 2000000;
+    while lo < hi {
+        var m: i64 = (lo + hi + 1) / 2;
+        if m * m * m <= v { lo = m; } else { hi = m - 1; }
+    }
+    return lo;
+}
+
+// n bytes arrived of a packet sent at `at`, when `before` were on their way
+fn q_grow(c: i64, n: i64, at: i64, before: i64, now: i64) -> i64 {
+    var w: i64 = qg(c, QC_WINDOW);
+    if at <= qg(c, QC_SINCE) || before * 2 < w || w > 33554432 { return w; }
+    if w < qg(c, QC_THRESH) {
+        if qg(c, QC_SLOWER) >= 8 { return qs(c, QC_WINDOW, w + n / 4); }
+        return qs(c, QC_WINDOW, w + n);
+    }
+    var mtu: i64 = qg(c, QC_MTU);
+    if qg(c, QC_EPOCH) == 0 {
+        qs(c, QC_EPOCH, now);
+        if qg(c, QC_W_MAX) < w { qs(c, QC_W_MAX, w); }
+        // the time to be back where it was: (W - w) / 0.4, in packets and
+        // milliseconds
+        qs(c, QC_K, q_root3((qg(c, QC_W_MAX) - w) * 10 / 4 / mtu * 1000000000));
+    }
+    var dt: i64 = q_min((now - qg(c, QC_EPOCH) + qg(c, QC_MIN_RTT)) / 1000, 100000) - qg(c, QC_K);
+    var cubic: i64 = dt * dt / 1000 * dt / 1000 * mtu / 1000 * 4 / 10 + qg(c, QC_W_MAX);
+    // as RENO would, at the least
+    var more: i64 = mtu * n / w * 53 / 100;
+    if cubic > w { more = q_max(more, q_min((cubic - w) * n / w, n / 2)); }
+    return qs(c, QC_WINDOW, w + q_max(more, 1));
+}
+
+fn q_shrink(c: i64, at: i64, now: i64) -> i64 {
+    if at <= qg(c, QC_SINCE) { return 0; }
+    var w: i64 = qg(c, QC_WINDOW);
+    qs(c, QC_SINCE, now);
+    // less than last time: another one needs room
+    if w < qg(c, QC_W_MAX) { qs(c, QC_W_MAX, w * 85 / 100); } else { qs(c, QC_W_MAX, w); }
+    w = q_max(w * 7 / 10, qg(c, QC_MTU) * 2);
+    qs(c, QC_EPOCH, 0);
+    qs(c, QC_THRESH, w);
+    return qs(c, QC_WINDOW, w);
+}
+
+// what may leave at once grows with time; 1 when a packet may
+fn q_paced(c: i64, now: i64) -> i64 {
+    var srtt: i64 = qg(c, QC_SRTT);
+    if srtt == 0 { return 1; }
+    var w: i64 = qg(c, QC_WINDOW);
+    var most: i64 = w / 4;
+    if target_os() != 1 { most = q_min(most, w * 5 / 4 * 2000 / srtt); }
+    most = q_max(most, qg(c, QC_MTU) * 16);
+    var dt: i64 = q_min(now - qg(c, QC_TOKENS_AT), 1000000);
+    var more: i64 = w * 5 / 4 * dt / srtt;
+    if more > 0 {
+        qs(c, QC_TOKENS, q_min(qg(c, QC_TOKENS) + more, most));
+        qs(c, QC_TOKENS_AT, now);
+    }
+    return qg(c, QC_TOKENS) > 0;
+}
+
+// what counts as lost now
+fn q_look_lost(c: i64, level: i64, now: i64) -> i64 {
+    var sp: i64 = q_space(c, level);
+    var top: i64 = qg(sp, QN_ACKED);
+    var i: i64 = 0;
+    var late: i64 = q_max(q_max(qg(c, QC_SRTT), qg(c, QC_RTT)) * 9 / 8, 1000);
+    var first: i64 = 0;                      // of those lost in a row
+    var bad: i64 = 0;
+    var dead: i64 = 0;
+    qs(sp, QN_LOSS_AT, 0);
+    raw {
+        while i < qg(sp, QN_COUNT) && qg(sp, QN_FIRST) + i < top {
+            var p: i64 = q_sent_at(sp, i);
+            if p == 0 {
+                first = 0;
+            } else {
+                var at: i64 = peek(p + QP_AT);
+                if qg(sp, QN_FIRST) + i <= top - 3 || at + late <= now {
+                    q_sent_set(sp, i, 0);
+                    qs(c, QC_FLYING, qg(c, QC_FLYING) - peek(p + QP_BYTES));
+                    qs(sp, QN_FLYING, qg(sp, QN_FLYING) - 1);
+                    if peek(p + QP_FLAGS) & 2 {
+                        qs(c, QC_MTU_TRY, 2);        // too long for this way
+                    } else {
+                        bad = q_max(bad, at);
+                        if first == 0 { first = at; }
+                        if at - first > q_patience(c, 2) * 3 && qg(c, QC_SRTT) > 0 { dead = 1; }
+                    }
+                    q_again(c, level, p, 0);
+                    q_packet_free(p);
+                } else {
+                    if qg(sp, QN_LOSS_AT) == 0 { qs(sp, QN_LOSS_AT, at + late); }
+                }
+            }
+            i = i + 1;
+        }
+    }
+    q_sent_trim(sp);
+    if bad { q_shrink(c, bad, now); }
+    if dead { qs(c, QC_WINDOW, qg(c, QC_MTU) * 2); }
+    return bad;
+}
+
+// nothing was heard for too long
+fn q_probe(c: i64, now: i64) -> i64 {
+    var level: i64 = 0;
+    var did: i64 = 0;
+    var high: i64 = 0;
+    qs(c, QC_TRIES, qg(c, QC_TRIES) + 1);
+    qs(c, QC_PROBES, 2);
+    while level < 3 {
+        var sp: i64 = q_space(c, level);
+        if qg(sp, QN_TX) != 0 { high = level; }
+        var i: i64 = 0;
+        var n: i64 = 0;
+        if qg(sp, QN_FLYING) > 0 { qs(sp, QN_LAST, now); }
+        while i < qg(sp, QN_COUNT) && n < 2 {
+            var p: i64 = q_sent_at(sp, i);
+            if p != 0 {
+                did = did | q_again(c, level, p, 1);
+                n = n + 1;
+            }
+            i = i + 1;
+        }
+        level = level + 1;
+    }
+    if did == 0 { qs(c, QC_PING, 1 << high); }
+    qs(c, QC_SENT_AT, now);
+    // a way that takes only short ones now
+    if qg(c, QC_TRIES) >= 3 && qg(c, QC_MTU) > Q_MTU { qs(c, QC_MTU, Q_MTU); }
+    return 1;
+}
+
+// ------------------------------------------------------------- streams ---
+
+fn q_find(c: i64, id: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        var p: i64 = qb_at(c + QC_STREAMS);
+        var n: i64 = qg(c, QC_STREAMS + QB_N);
+        while i < n {
+            if peek(peek(p + i) + QS_ID) == id { return peek(p + i); }
+            i = i + 8;
+        }
+    }
+    return 0;
+}
+
+fn q_count(c: i64) -> i64 {
+    return qg(c, QC_STREAMS + QB_N) / 8;
+}
+
+fn q_stream(c: i64, i: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(qb_at(c + QC_STREAMS) + i * 8); }
+    return v;
+}
+
+fn q_stream_new(c: i64, id: i64) -> i64 {
+    var s: i64 = q_mem(QS_SIZE);
+    var ours: i64 = (id & 1) == qg(qg(c, QC_END), QE_SERVER);
+    var one: [i64; 1];
+    if s == 0 { return 0; }
+    qs(s, QS_ID, id);
+    qs(s, QS_CONN, c);
+    qs(s, QS_RX + QR_FINAL, -1);
+    qs(s, QS_RX + QR_MAX, Q_STREAM_ROOM);
+    if id & 2 {
+        if ours { qs(s, QS_NO_RX, 1); } else { qs(s, QS_NO_TX, 1); }
+        qs(s, QS_LIMIT, qg(c, QC_FIRST_UNI));
+    } else if ours {
+        qs(s, QS_LIMIT, qg(c, QC_FIRST_LOCAL));
+    } else {
+        qs(s, QS_LIMIT, qg(c, QC_FIRST_REMOTE));
+    }
+    one[0] = s;
+    raw { qb_add(c + QC_STREAMS, &one[0], 8); }
+    return s;
+}
+
+fn q_open(c: i64, uni: i64) -> i64 {
+    var n: i64 = qg(c, QC_OUR_N + uni * 8);
+    if qg(c, QC_STATE) != QC_IS_OPEN || n >= qg(c, QC_OUR_MAX + uni * 8) { return 0; }
+    qs(c, QC_OUR_N + uni * 8, n + 1);
+    return q_stream_new(c, n * 4 + uni * 2 + qg(qg(c, QC_END), QE_SERVER));
+}
+
+// a stream both sides are done with goes, and its place is another's
+fn q_maybe_free(s: i64) -> i64 {
+    var tx: i64 = s + QS_TX;
+    var rx: i64 = s + QS_RX;
+    if qg(s, QS_LEFT) == 0 { return 0; }
+    if qg(s, QS_NO_TX) == 0 && (qg(tx, QX_FIN_DONE) == 0 || qg(tx, QX_BASE) < qg(tx, QX_END)) { return 0; }
+    if qg(s, QS_NO_RX) == 0 && qg(s, QS_WAS_RESET) == 0 && qg(rx, QR_FINAL) != qg(rx, QR_GOT) { return 0; }
+    return q_stream_free(s);
+}
+
+fn q_stream_free(s: i64) -> i64 {
+    var c: i64 = qg(s, QS_CONN);
+    var id: i64 = qg(s, QS_ID);
+    var i: i64 = 0;
+    raw {
+        var p: i64 = qb_at(c + QC_STREAMS);
+        var n: i64 = qg(c, QC_STREAMS + QB_N);
+        while i < n {
+            if peek(p + i) == s {
+                q_shift(p + i, 8, n - i - 8);
+                qs(c, QC_STREAMS + QB_N, n - 8);
+                break;
+            }
+            i = i + 8;
+        }
+    }
+    if (id & 1) != qg(qg(c, QC_END), QE_SERVER) {
+        var kind: i64 = ((id >> 1) & 1) * 8;
+        qs(c, QC_THEIR_MAX + kind, qg(c, QC_THEIR_MAX + kind) + 1);
+        // told before they run out of them
+        if qg(c, QC_TOLD_MAX + kind) - qg(c, QC_THEIR_N + kind) <= Q_STREAMS / 2 {
+            qs(c, QC_TOLD_MAX + kind, qg(c, QC_THEIR_MAX + kind));
+            q_word(c, 0x12 + kind / 8, qg(c, QC_THEIR_MAX + kind), -1, -1);
+        }
+    }
+    qx_free(s + QS_TX);
+    qr_free(s + QS_RX);
+    df_drop(s);
+    return 1;
+}
+
+// a frame of up to three numbers (those that are not -1) waits to be sent
+fn q_word(c: i64, kind: i64, a: i64, b: i64, d: i64) -> i64 {
+    var t: i64 = text_new();
+    qt_int(t, kind);
+    if a != -1 { qt_int(t, a); }
+    if b != -1 { qt_int(t, b); }
+    if d != -1 { qt_int(t, d); }
+    list_add(qg(c, QC_WORDS), t);
+    return 1;
+}
+
+fn q_write(s: i64, p: i64, n: i64) -> i64 {
+    if qg(s, QS_NO_TX) || qg(s, QS_TX + QX_FIN) { return 0; }
+    return qx_add(s + QS_TX, p, n);
+}
+
+fn q_end(s: i64) -> i64 {
+    return qs(s, QS_TX + QX_FIN, 1);
+}
+
+fn q_waiting(s: i64) -> i64 {
+    return qg(s, QS_TX + QX_END) - qg(s, QS_TX + QX_BASE);
+}
+
+fn q_reset(s: i64, code: i64) -> i64 {
+    var tx: i64 = s + QS_TX;
+    if qg(s, QS_NO_TX) { return 0; }
+    if qg(tx, QX_FIN_DONE) && qg(tx, QX_BASE) == qg(tx, QX_END) { return 0; }
+    q_word(qg(s, QS_CONN), 4, qg(s, QS_ID), code, qg(tx, QX_NEXT));
+    qs(s, QS_NO_TX, 1);
+    qx_free(tx);
+    return 1;
+}
+
+fn q_stop(s: i64, code: i64) -> i64 {
+    var rx: i64 = s + QS_RX;
+    if qg(s, QS_NO_RX) || qg(s, QS_WAS_RESET) || qg(rx, QR_FINAL) == qg(rx, QR_GOT) { return 0; }
+    return q_word(qg(s, QS_CONN), 5, qg(s, QS_ID), code, -1);
+}
+
+fn q_heard(s: i64) -> i64 { return qg(s, QS_RX + QR_BUF + QB_N); }
+fn q_heard_at(s: i64) -> i64 { return qb_at(s + QS_RX + QR_BUF); }
+
+fn q_took(s: i64, n: i64) -> i64 {
+    var c: i64 = qg(s, QS_CONN);
+    var rx: i64 = s + QS_RX;
+    if n <= 0 { return 0; }
+    qb_cut(rx + QR_BUF, n);
+    var most: i64 = qg(rx, QR_GOT) - qg(rx, QR_BUF + QB_N) + Q_STREAM_ROOM;
+    if qg(rx, QR_FINAL) == -1 && most - qg(rx, QR_MAX) >= Q_STREAM_ROOM / 2 {
+        qs(rx, QR_MAX, most);
+        q_word(c, 0x11, qg(s, QS_ID), most, -1);
+    }
+    return q_credit(c, n);
+}
+
+fn q_credit(c: i64, n: i64) -> i64 {
+    qs(c, QC_TOOK, qg(c, QC_TOOK) + n);
+    var most: i64 = qg(c, QC_TOOK) + Q_CONN_ROOM;
+    if most - qg(c, QC_MAX) >= Q_CONN_ROOM / 2 {
+        qs(c, QC_MAX, most);
+        q_word(c, 0x10, most, -1, -1);
+    }
+    return n;
+}
+
+fn q_ended(s: i64) -> i64 {
+    var rx: i64 = s + QS_RX;
+    if qg(s, QS_WAS_RESET) { return 2; }
+    return qg(rx, QR_FINAL) == qg(rx, QR_GOT) && qg(rx, QR_BUF + QB_N) == 0;
+}
+
+fn q_leave(s: i64) -> i64 {
+    q_stop(s, 0x100);                        // no error: just not wanted
+    q_took(s, q_heard(s));
+    qs(s, QS_LEFT, 1);
+    return q_maybe_free(s);
+}
+
+// ------------------------------------------------------ a packet goes ---
+
+// notes what a packet has: item n of that level
+fn q_note(e: i64, level: i64, n: i64, kind: i64, a: i64, b: i64, d: i64) -> i64 {
+    raw {
+        var it: i64 = peek(e + QE_ITEMS) + (level * 32 + n) * 32;
+        poke(it, kind);
+        poke(it + 8, a);
+        poke(it + 16, b);
+        poke(it + 24, d);
+    }
+    return n + 1;
+}
+
+// an ACK of what came, at p, if it fits
+fn q_put_ack(sp: i64, at: i64, end: i64, now: i64) -> i64 {
+    var p: i64 = at;
+    var n: i64 = qg(sp, QN_CAME + QB_N) / 16;
+    var r: i64 = qg(sp, QN_CAME + QB_P);
+    if n == 0 || end - at < 48 { return at; }
+    raw {
+        var many: i64 = q_min(n, (end - at - 32) / 16 + 1);
+        r = r + (n - 1) * 16;
+        p = qw_int(p, 2);
+        p = qw_int(p, peek(r + 8) - 1);
+        p = qw_int(p, q_max(now - qg(sp, QN_TOP_AT), 0) / 8);
+        p = qw_int(p, many - 1);
+        p = qw_int(p, peek(r + 8) - peek(r) - 1);
+        while many > 1 {
+            var low: i64 = peek(r);
+            r = r - 16;
+            p = qw_int(p, low - peek(r + 8) - 1);
+            p = qw_int(p, peek(r + 8) - peek(r) - 1);
+            many = many - 1;
+        }
+    }
+    return p;
+}
+
+// how far stream s may send now
+fn q_limit(c: i64, s: i64) -> i64 {
+    return q_min(qg(s, QS_LIMIT), qg(s, QS_TX + QX_NEXT) + qg(c, QC_ROOM) - qg(c, QC_USED));
+}
+
+// what goes in the next packet of that level, up to room bytes: how many,
+// how many items, and whether it asks for an answer
+fn q_fill(c: i64, level: i64, room: i64, may: i64, now: i64) -> (i64, i64, i64) {
+    var e: i64 = qg(c, QC_END);
+    var sp: i64 = q_space(c, level);
+    var body: i64 = qg(e, QE_BODY) + level * 2048;
+    var end: i64 = body + room;
+    var p: i64 = body;
+    var n: i64 = 0;
+    var asks: i64 = 0;
+    var at: i64 = 0;
+    var len: i64 = 0;
+    var fin: i64 = 0;
+    var due: i64 = qg(sp, QN_ASK) > 0 && (level < 2 || qg(sp, QN_ASK) > 1 || qg(sp, QN_ASK_AT) <= now);
+    if qg(sp, QN_ASK) > 0 {
+        p = q_put_ack(sp, p, end, now);
+        if p > body {
+            raw { n = q_note(e, level, n, QI_ACK, peek(qg(sp, QN_CAME + QB_P) + qg(sp, QN_CAME + QB_N) - 8) - 1, 0, 0); }
+        }
+    }
+    if may {
+        while qx_wants(sp + QN_TXD, 1 << 40) && end - p > 24 && n < 30 {
+            at, len, fin = qx_take(sp + QN_TXD, 1 << 40, end - p - 12);
+            p = qw_int(p, 6);
+            p = qw_int(p, at);
+            p = qw_int(p, len);
+            p = qw_bytes(p, qx_view(sp + QN_TXD, at), len);
+            n = q_note(e, level, n, QI_HELLO, at, len, 0);
+            asks = 1;
+        }
+        if level == 2 {
+            var words: i64 = qg(c, QC_WORDS);
+            while list_len(words) > 0 && n < 24 {
+                var w: i64 = list_get(words, 0);
+                if text_len(w) > end - p { break; }
+                p = qw_text(p, w);
+                n = q_note(e, level, n, QI_WORD, w, 0, 0);
+                list_remove(words, 0);
+                asks = 1;
+            }
+            var many: i64 = q_count(c);
+            var k: i64 = 0;
+            var turn: i64 = qg(c, QC_TURN);
+            while k < many && end - p > 28 && n < 30 {
+                if turn >= many { turn = 0; }
+                var s: i64 = q_stream(c, turn);
+                turn = turn + 1;
+                k = k + 1;
+                if qg(s, QS_NO_TX) { continue; }
+                if qx_wants(s + QS_TX, q_limit(c, s)) == 0 { continue; }
+                var before: i64 = qg(s, QS_TX + QX_NEXT);
+                at, len, fin = qx_take(s + QS_TX, q_limit(c, s), end - p - 19);
+                qs(c, QC_USED, qg(c, QC_USED) + qg(s, QS_TX + QX_NEXT) - before);
+                p = qw_int(p, 14 | fin);
+                p = qw_int(p, qg(s, QS_ID));
+                p = qw_int(p, at);
+                raw { p = qw_num(p, 0x4000 | len, 2); }
+                p = qw_bytes(p, qx_view(s + QS_TX, at), len);
+                n = q_note(e, level, n, QI_STREAM, qg(s, QS_ID), at, len | (fin << 32));
+                asks = 1;
+            }
+            qs(c, QC_TURN, turn);
+        }
+        if (qg(c, QC_PING) >> level) & 1 && p < end {
+            p = qw_int(p, 1);
+            qs(c, QC_PING, qg(c, QC_PING) & ~(1 << level));
+            asks = 1;
+        }
+    }
+    if asks == 0 && due == 0 { return 0, 0, 0; }
+    qs(sp, QN_ASK, 0);
+    return p - body, n, asks;
+}
+
+// how long a header of that level is, its number's 4 bytes and the 16 at the
+// end of the packet included
+fn q_header(c: i64, level: i64) -> i64 {
+    var n: i64 = text_len(qg(c, QC_PEER)) + 21;
+    if level == 2 { return n; }
+    n = n + 8 + Q_CID;
+    if level == 0 {
+        var token: i64 = 0;
+        if qg(c, QC_RETRY) != 0 { token = text_len(qg(c, QC_RETRY)); }
+        n = n + qw_len(token) + token;
+    }
+    return n;
+}
+
+// n bytes of payload at body become a packet at out: where the next goes
+fn q_seal(c: i64, level: i64, out: i64, body: i64, n: i64) -> i64 {
+    var sp: i64 = q_space(c, level);
+    var p: i64 = out;
+    var pn: i64 = qg(sp, QN_NEXT);
+    var nonce: [i64; 2];
+    var mask: [i64; 2];
+    var i: i64 = 0;
+    var low: i64 = 31;
+    raw {
+        if level < 2 {
+            low = 15;
+            poke8(p, 0xC3 | (level << 5));   // 0 Initial, 2 Handshake
+            p = qw_num(p + 1, 1, 4);
+            poke8(p, text_len(qg(c, QC_PEER)));
+            p = qw_text(p + 1, qg(c, QC_PEER));
+            poke8(p, Q_CID);
+            poke(p + 1, list_get(qg(c, QC_MINE), 0));
+            p = p + 1 + Q_CID;
+            if level == 0 {
+                if qg(c, QC_RETRY) != 0 {
+                    p = qw_int(p, text_len(qg(c, QC_RETRY)));
+                    p = qw_text(p, qg(c, QC_RETRY));
+                } else {
+                    p = qw_int(p, 0);
+                }
+            }
+            p = qw_num(p, 0x4000 | (n + 20), 2);
+        } else {
+            poke8(p, 0x43 | (qg(c, QC_PHASE) << 2));
+            p = qw_text(p + 1, qg(c, QC_PEER));
+        }
+        var number: i64 = p;
+        p = qw_num(p, pn & 0xFFFFFFFF, 4);
+        q_nonce(sp + QN_TX_IV, pn, &nonce[0]);
+        cy_seal(peek(sp + QN_TX), &nonce[0], out, p - out, body, n, p);
+        cy_mask(peek(sp + QN_TX_HP), number + 4, &mask[0]);
+        poke8(out, peek8(out) ^ (peek8(&mask[0]) & low));
+        while i < 4 {
+            poke8(number + i, peek8(number + i) ^ peek8(&mask[0] + 1 + i));
+            i = i + 1;
+        }
+    }
+    return p + n + 16;
+}
+
+fn q_nonce(iv: i64, pn: i64, out: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        poke(out, peek(iv));
+        poke(out + 8, peek(iv + 8) & 0xFFFFFFFF);
+        while i < 8 {
+            poke8(out + 11 - i, peek8(out + 11 - i) ^ ((pn >> (i * 8)) & 255));
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+// a packet went: remembered, if anybody will answer it
+fn q_went(c: i64, level: i64, bytes: i64, n: i64, asks: i64, flags: i64, now: i64) -> i64 {
+    var sp: i64 = q_space(c, level);
+    var p: i64 = 0;
+    if asks {
+        p = df_mem(QP_ITEMS + n * 32);
+        raw {
+            poke(p + QP_AT, now);
+            poke(p + QP_BYTES, bytes);
+            poke(p + QP_FLAGS, flags | 1);
+            poke(p + QP_N, n);
+            hp_copy(p + QP_ITEMS, peek(qg(c, QC_END) + QE_ITEMS) + level * 1024, n * 32);
+        }
+        qs(c, QC_FLYING, qg(c, QC_FLYING) + bytes);
+        qs(c, QC_TOKENS, qg(c, QC_TOKENS) - bytes);
+        qs(c, QC_SENT_AT, now);
+        qs(sp, QN_FLYING, qg(sp, QN_FLYING) + 1);
+        qs(sp, QN_LAST, now);
+    }
+    q_sent_add(sp, p);
+    qs(sp, QN_NEXT, qg(sp, QN_NEXT) + 1);
+    return p;
+}
+
+// the next datagram of c, with a packet of each level that has something: its
+// length, 0 when there is nothing or it may not go
+fn q_datagram(c: i64, now: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var server: i64 = qg(e, QE_SERVER);
+    var limit: i64 = qg(c, QC_MTU);
+    var sizes: [i64; 3];
+    var counts: [i64; 3];
+    var askers: [i64; 3];
+    var level: i64 = 0;
+    var used: i64 = 0;
+    var last: i64 = -1;
+    if qg(c, QC_VALID) == 0 && server {
+        limit = q_min(limit, qg(c, QC_IN) * 3 - qg(c, QC_OUT));
+        if limit < 64 || (limit < Q_MTU && qg(q_space(c, 0), QN_TX) != 0) { return 0; }
+    }
+    var may: i64 = qg(c, QC_PROBES) > 0 || (qg(c, QC_FLYING) < qg(c, QC_WINDOW) && q_paced(c, now));
+    q_fresh_keys(c);
+    while level < 3 {
+        sizes[level] = 0;
+        if qg(q_space(c, level), QN_TX) != 0 {
+            var room: i64 = limit - used - q_header(c, level);
+            if room > 48 {
+                var a: i64 = 0;
+                var b: i64 = 0;
+                var d: i64 = 0;
+                a, b, d = q_fill(c, level, room, may, now);
+                sizes[level] = a;
+                counts[level] = b;
+                askers[level] = d;
+                if a > 0 {
+                    used = used + a + q_header(c, level);
+                    last = level;
+                }
+            }
+        }
+        level = level + 1;
+    }
+    if last < 0 { return 0; }
+    // the first datagrams are long, so that their way is known to carry it
+    if sizes[0] > 0 && (server == 0 || askers[0]) && used < limit {
+        raw { hp_zero(qg(e, QE_BODY) + last * 2048 + sizes[last], limit - used); }
+        sizes[last] = sizes[last] + limit - used;
+    }
+    var out: i64 = qg(e, QE_OUT);
+    var p: i64 = out;
+    level = 0;
+    while level < 3 {
+        if sizes[level] > 0 {
+            var from_p: i64 = p;
+            p = q_seal(c, level, p, qg(e, QE_BODY) + level * 2048, sizes[level]);
+            q_went(c, level, p - from_p, counts[level], askers[level], 0, now);
+        }
+        level = level + 1;
+    }
+    q_out(c, p - out);
+    if qg(c, QC_PROBES) > 0 { qs(c, QC_PROBES, qg(c, QC_PROBES) - 1); }
+    // a client that shakes hands needs its first keys no more
+    if server == 0 && sizes[1] > 0 { q_level_over(c, 0); }
+    return p - out;
+}
+
+fn q_out(c: i64, n: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    qs(c, QC_OUT, qg(c, QC_OUT) + n);
+    raw { return q_throw(qg(c, QC_SOCK), qg(e, QE_OUT), n, c + QC_ADDR, qg(c, QC_ADDR_N)); }
+    return 0;
+}
+
+// one that is longer than all before: does it arrive?
+fn q_try_mtu(c: i64, now: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var body: i64 = qg(e, QE_BODY) + 4096;
+    var n: i64 = Q_MTU_MORE - q_header(c, 2);
+    if qg(c, QC_MTU_TRY) != 0 || qg(c, QC_VALID) == 0 || qg(c, QC_SURE) == 0 || qg(c, QC_SRTT) == 0 { return 0; }
+    qs(c, QC_MTU_TRY, 1);
+    raw {
+        hp_zero(body, n);
+        poke8(body, 1);
+    }
+    var size: i64 = q_seal(c, 2, qg(e, QE_OUT), body, n) - qg(e, QE_OUT);
+    q_went(c, 2, size, 0, 1, 2, now);
+    return q_out(c, size);
+}
+
+// ------------------------------------------------------------- goodbye ---
+
+fn q_close(c: i64, app: i64, code: i64) -> i64 {
+    if qg(c, QC_STATE) >= QC_IS_CLOSING { return 0; }
+    qs(c, QC_APP, app);
+    qs(c, QC_CODE, code);
+    qs(c, QC_STATE, QC_IS_CLOSING);
+    qs(c, QC_DIRTY, 1);
+    qs(c, QC_CLOSE_AT, q_now() + q_patience(c, 2) * 3);
+    q_farewell(c);
+    return 0;
+}
+
+// the frame that says it, in every level they may read
+fn q_farewell(c: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var level: i64 = 0;
+    var out: i64 = qg(e, QE_OUT);
+    var at: i64 = out;
+    var app: i64 = qg(c, QC_APP);
+    var pad: i64 = 0;
+    if qg(c, QC_VALID) == 0 && qg(e, QE_SERVER) && qg(c, QC_OUT) + 200 > qg(c, QC_IN) * 3 { return 0; }
+    qs(c, QC_FAREWELLS, qg(c, QC_FAREWELLS) + 1);
+    while level < 3 {
+        var sp: i64 = q_space(c, level);
+        if qg(sp, QN_TX) != 0 {
+            var body: i64 = qg(e, QE_BODY) + level * 2048;
+            var p: i64 = body;
+            if app && level == 2 {
+                p = qw_int(p, 0x1D);
+                p = qw_int(p, qg(c, QC_CODE));
+            } else {
+                p = qw_int(p, 0x1C);
+                // what the protocol above says is nobody's business yet
+                if app { p = qw_int(p, 12); } else { p = qw_int(p, qg(c, QC_CODE)); }
+                p = qw_int(p, 0);
+            }
+            p = qw_int(p, 0);
+            pad = 0;
+            if level == 0 && qg(e, QE_SERVER) == 0 { pad = Q_MTU - 200; }
+            raw { hp_zero(p, pad + 8); }
+            at = q_seal(c, level, at, body, p - body + pad);
+            qs(sp, QN_NEXT, qg(sp, QN_NEXT) + 1);
+        }
+        level = level + 1;
+    }
+    return q_out(c, at - out);
+}
+
+// they broke the rules
+fn q_wrong(c: i64, code: i64) -> i64 {
+    q_close(c, 0, code);
+    return 0;
+}
+
+// ---------------------------------------------------------- what comes ---
+
+// the bytes of one datagram, n at p
+fn q_take(e: i64, start: i64, size: i64) -> i64 {
+    var p: i64 = start;
+    var end: i64 = start + size;
+    var r: [i64; 3];
+    var c: i64 = 0;
+    var now: i64 = q_now();
+    var counted: i64 = 0;
+    raw {
+        while end - p > 20 {
+            var b: i64 = peek8(p);
+            if (b & 0x80) == 0 {
+                c = qm_get(e, q_key(p + 1));
+                if c == 0 { return q_nobody(e, p, end - p); }
+                if counted == 0 { qs(c, QC_IN, qg(c, QC_IN) + size); }
+                q_packet(c, 2, p, p + 1 + Q_CID, end, now, end - p);
+                return 1;
+            }
+            r[0] = p + 1;
+            r[1] = end;
+            r[2] = 0;
+            var version: i64 = 0;
+            var i: i64 = 0;
+            while i < 4 {
+                version = (version << 8) | qr_byte(&r[0]);
+                i = i + 1;
+            }
+            var dn: i64 = qr_byte(&r[0]);
+            var d: i64 = qr_skip(&r[0], dn);
+            var sn: i64 = qr_byte(&r[0]);
+            var s: i64 = qr_skip(&r[0], sn);
+            if r[2] || dn > 255 { return 0; }
+            c = 0;
+            if dn >= 8 { c = qm_get(e, q_key(d)); }
+            if version != 1 {
+                if version == 0 {
+                    if c != 0 { return q_versions(c, &r[0]); }
+                    return 0;
+                }
+                if qg(e, QE_SERVER) && size >= Q_MTU && p == start { q_say_versions(e, d, dn, s, sn); }
+                return 0;
+            }
+            if dn > 20 || sn > 20 { return 0; }
+            var kind: i64 = (b >> 4) & 3;
+            if kind == 3 {
+                if c != 0 { q_retry(c, p, end, &r[0], s, sn); }
+                return 0;
+            }
+            var token: i64 = 0;
+            if kind == 0 {
+                token = qr_int(&r[0]);
+                qr_skip(&r[0], token);
+            }
+            var len: i64 = qr_int(&r[0]);
+            var number: i64 = qr_skip(&r[0], len);
+            if r[2] { return 0; }
+            if c == 0 {
+                if qg(e, QE_SERVER) == 0 || kind != 0 || size < Q_MTU || dn < 8 || list_len(qg(e, QE_ALL)) >= Q_MOST { return 0; }
+                c = q_welcome(e, d, dn, s, sn);
+                if c == 0 { return 0; }
+            }
+            if counted == 0 { qs(c, QC_IN, qg(c, QC_IN) + size); }
+            counted = 1;
+            if kind == 0 && qg(e, QE_SERVER) && size < Q_MTU { return 0; }
+            if kind != 1 { q_packet(c, kind / 2, p, number, number + len, now, end - p); }
+            // a server's own number is what is to be used from now on
+            if kind == 0 && qg(e, QE_SERVER) == 0 && qg(c, QC_SPOKEN) == 1 {
+                qs(c, QC_SPOKEN, 2);
+                text_clear(qg(c, QC_PEER));
+                qt_raw(qg(c, QC_PEER), s, sn);
+            }
+            q_progress(c);
+            p = number + len;
+        }
+    }
+    return 1;
+}
+
+// a first packet: a connection for who sent it, 0 when it is not one
+fn q_welcome(e: i64, d: i64, dn: i64, s: i64, sn: i64) -> i64 {
+    var c: i64 = q_new(e);
+    var t: i64 = 0;
+    if c == 0 { return 0; }
+    raw {
+        t = qg(c, QC_TLS);
+        qt_raw(qg(c, QC_FIRST), d, dn);
+        qt_raw(qg(c, QC_PEER), s, sn);
+        hp_copy(c + QC_ADDR, e + QE_FROM, 32);
+        qs(c, QC_ADDR_N, qg(e, QE_FROM_N));
+        qs(c, QC_SOCK, qg(e, QE_FROM_S));
+        qs(c, QC_FIRST_KEY, q_key(d));
+        qm_put(e, q_key(d), c);
+        q_first_keys(c, qg(c, QC_FIRST));
+        qs(t, QT_SIGNER, qg(e, QE_SIGNER));
+        qs(t, QT_CHAIN, qg(e, QE_CHAIN));
+        qs(t, QT_ALPN, qg(e, QE_ALPN));
+        qs(t, QT_MINE, q_mine(c));
+    }
+    return c;
+}
+
+fn q_say_versions(e: i64, d: i64, dn: i64, s: i64, sn: i64) -> i64 {
+    var out: i64 = qg(e, QE_OUT);
+    var p: i64 = out;
+    if q_may_say(e) == 0 { return 0; }
+    raw {
+        poke8(p, 0xC0);
+        p = qw_num(p + 1, 0, 4);
+        poke8(p, sn);
+        p = qw_bytes(p + 1, s, sn);
+        poke8(p, dn);
+        p = qw_bytes(p + 1, d, dn);
+        p = qw_num(p, 1, 4);
+        p = qw_num(p, 0x4A6A9ADA, 4);        // one that is none, on purpose
+        return q_throw(qg(e, QE_FROM_S), out, p - out, e + QE_FROM, qg(e, QE_FROM_N));
+    }
+    return 0;
+}
+
+// a server that does not speak ours
+fn q_versions(c: i64, r: i64) -> i64 {
+    if qg(qg(c, QC_END), QE_SERVER) || qg(c, QC_SPOKEN) { return 0; }
+    raw {
+        while peek(r) + 4 <= peek(r + 8) {
+            var v: i64 = 0;
+            var i: i64 = 0;
+            while i < 4 {
+                v = (v << 8) | qr_byte(r);
+                i = i + 1;
+            }
+            if v == 1 { return 0; }
+        }
+    }
+    qs(c, QC_CODE, 0x11);
+    qs(c, QC_DIRTY, 1);
+    return qs(c, QC_STATE, QC_IS_DEAD);
+}
+
+// a server that wants to see that we are where we say
+fn q_retry(c: i64, p: i64, end: i64, r: i64, s: i64, sn: i64) -> i64 {
+    var tag: [i64; 2];
+    if qg(qg(c, QC_END), QE_SERVER) || qg(c, QC_SPOKEN) || qg(c, QC_RETRY) != 0 || sn == 0 { return 0; }
+    raw {
+        var n: i64 = end - 16 - peek(r);
+        if n < 1 { return 0; }
+        var x: i64 = text_new();
+        var key: i64 = tw_bytes("be0c690b9f66575a1d766b54e368c84e");
+        var nonce: i64 = tw_bytes("461599d35d632bf2239825bb");
+        ht_byte(x, text_len(qg(c, QC_FIRST)));
+        text_add(x, qg(c, QC_FIRST));
+        qt_raw(x, p, end - 16 - p);
+        var k: i64 = cy_aead(text_view(key), 1);
+        cy_seal(k, text_view(nonce), text_view(x), text_len(x), &tag[0], 0, &tag[0]);
+        cy_free(k);
+        text_free(x);
+        text_free(key);
+        text_free(nonce);
+        if qt_same(&tag[0], end - 16, 16) == 0 { return 0; }
+        qs(c, QC_RETRY, text_from_bytes(peek(r), n));
+        qs(c, QC_RETRIED, text_from_bytes(s, sn));
+    }
+    text_clear(qg(c, QC_PEER));
+    text_add(qg(c, QC_PEER), qg(c, QC_RETRIED));
+    q_first_keys(c, qg(c, QC_PEER));
+    // all of it again, to them
+    var sp: i64 = q_space(c, 0);
+    var i: i64 = 0;
+    while i < qg(sp, QN_COUNT) {
+        var one: i64 = q_sent_at(sp, i);
+        if one != 0 {
+            q_again(c, 0, one, 0);
+            q_packet_free(one);
+            q_sent_set(sp, i, 0);
+        }
+        i = i + 1;
+    }
+    q_sent_trim(sp);
+    qs(sp, QN_FLYING, 0);
+    qs(c, QC_FLYING, 0);
+    return 1;
+}
+
+// a packet of no connection we know
+fn q_nobody(e: i64, p: i64, n: i64) -> i64 {
+    var out: i64 = qg(e, QE_OUT);
+    var i: i64 = 0;
+    raw {
+        if qg(e, QE_SERVER) == 0 {
+            // it may be a server that lost its memory
+            while i < list_len(qg(e, QE_ALL)) {
+                var c: i64 = list_get(qg(e, QE_ALL), i);
+                var t: i64 = qg(c, QC_PEER_TOKEN);
+                if text_len(t) == 16 && n >= 21 {
+                    if qt_same(text_view(t), p + n - 16, 16) { return q_reset_seen(c); }
+                }
+                i = i + 1;
+            }
+            return 0;
+        }
+        if n < 43 || q_may_say(e) == 0 { return 0; }
+        var size: i64 = q_min(n - 1, 42);
+        ht_random(out, size);
+        poke8(out, (peek8(out) & 63) | 64);
+        q_token(e, q_key(p + 1), out + size - 16);
+        return q_throw(qg(e, QE_FROM_S), out, size, e + QE_FROM, qg(e, QE_FROM_N));
+    }
+    return 0;
+}
+
+fn q_reset_seen(c: i64) -> i64 {
+    if qg(c, QC_STATE) >= QC_IS_CLOSING { return 0; }
+    qs(c, QC_CODE, 0);
+    qs(c, QC_DIRTY, 1);
+    return qs(c, QC_STATE, QC_IS_DEAD);
+}
+
+// one packet from p to end, its number at `number`; rest is how much of the
+// datagram there is
+fn q_packet(c: i64, level: i64, p: i64, number: i64, end: i64, now: i64, rest: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var sp: i64 = q_space(c, level);
+    var mask: [i64; 2];
+    var nonce: [i64; 2];
+    var iv: [i64; 2];
+    var low: i64 = 15;
+    var i: i64 = 0;
+    var pn: i64 = 0;
+    var ok: i64 = 0;
+    var out: i64 = 0;
+    if qg(c, QC_STATE) == QC_IS_CLOSING {
+        // said again, less and less often
+        qs(c, QC_TRIES, qg(c, QC_TRIES) + 1);
+        if qg(c, QC_TRIES) >= (1 << q_min(qg(c, QC_FAREWELLS), 20)) { q_farewell(c); }
+        return 0;
+    }
+    if qg(c, QC_STATE) > QC_IS_CLOSING || qg(sp, QN_RX) == 0 || end - number < 20 { return 0; }
+    raw {
+        if level == 2 { low = 31; }
+        cy_mask(peek(sp + QN_RX_HP), number + 4, &mask[0]);
+        poke8(p, peek8(p) ^ (peek8(&mask[0]) & low));
+        var first: i64 = peek8(p);
+        var n: i64 = (first & 3) + 1;
+        while i < n {
+            var b: i64 = peek8(number + i) ^ peek8(&mask[0] + 1 + i);
+            poke8(number + i, b);
+            pn = (pn << 8) | b;
+            i = i + 1;
+        }
+        // the whole number is the one nearest to what is expected
+        var next: i64 = qg(sp, QN_TOP) + 1;
+        var span: i64 = 1 << (n * 8);
+        pn = (next & ~(span - 1)) | pn;
+        if pn + span / 2 <= next && pn < (1 << 62) - span { pn = pn + span; }
+        else if pn > next + span / 2 && pn >= span { pn = pn - span; }
+        q_nonce(sp + QN_RX_IV, pn, &nonce[0]);
+        var key: i64 = peek(sp + QN_RX);
+        var other: i64 = 0;
+        out = number + n;
+        if level == 2 && ((first >> 2) & 1) != qg(c, QC_PHASE) {
+            if pn < qg(c, QC_KEYS_AT) {
+                key = qg(c, QC_OLD_RX);
+                q_nonce(c + QC_OLD_IV, pn, &nonce[0]);
+                if key == 0 { return 0; }
+            } else {
+                other = q_next_rx(c, &iv[0]);
+                key = other;
+                q_nonce(&iv[0], pn, &nonce[0]);
+            }
+        }
+        ok = cy_open(key, &nonce[0], p, out - p, out, end - out, out);
+        if ok == 0 {
+            if other != 0 { cy_free(other); }
+            var t: i64 = qg(c, QC_PEER_TOKEN);
+            if level == 2 && text_len(t) == 16 && rest >= 21 {
+                if qt_same(text_view(t), end - 16, 16) { q_reset_seen(c); }
+            }
+            return 0;
+        }
+        if other != 0 {
+            q_turn_keys(c, other, &iv[0]);
+            qs(c, QC_KEYS_AT, pn);
+        } else if level == 2 && ((first >> 2) & 1) == qg(c, QC_PHASE) && pn < qg(c, QC_KEYS_AT) {
+            qs(c, QC_KEYS_AT, pn);
+        }
+        var bad: i64 = 12;
+        if level == 2 { bad = 24; }
+        if first & bad || end - 16 == out { return q_wrong(c, QF_PROTOCOL); }
+    }
+    if qg(c, QC_SPOKEN) == 0 { qs(c, QC_SPOKEN, 1); }
+    qs(c, QC_HEARD, now);
+    if pn < qg(sp, QN_FLOOR) || rs_has(sp + QN_CAME, pn) { return 0; }
+    if level == 1 && qg(e, QE_SERVER) && qg(c, QC_VALID) == 0 {
+        // only who got our answer can write this
+        qs(c, QC_VALID, 1);
+        q_level_over(c, 0);
+    }
+    var asks: i64 = q_frames(c, level, out, end - 16, pn, now);
+    if qg(c, QC_STATE) >= QC_IS_CLOSING { return 0; }
+    if asks < 0 { return 0; }
+    sp = q_space(c, level);
+    if asks {
+        if qg(sp, QN_ASK) == 0 { qs(sp, QN_ASK_AT, now + 25000); }
+        qs(sp, QN_ASK, qg(sp, QN_ASK) + 1);
+        if pn != qg(sp, QN_TOP) + 1 { qs(sp, QN_ASK, qg(sp, QN_ASK) + 1); }
+    }
+    if pn > qg(sp, QN_TOP) {
+        qs(sp, QN_TOP, pn);
+        qs(sp, QN_TOP_AT, now);
+    }
+    rs_add(sp + QN_CAME, pn, pn + 1);
+    if qg(sp, QN_CAME + QB_N) > 32 * 16 {
+        raw { qs(sp, QN_FLOOR, peek(qg(sp, QN_CAME + QB_P) + 8)); }
+        rs_drop(sp + QN_CAME, 0);
+    }
+    return 1;
+}
+
+// the frames of a packet: 1 when they want an answer, 0 not, -1 it is over
+fn q_frames(c: i64, level: i64, p: i64, end: i64, pn: i64, now: i64) -> i64 {
+    var r: [i64; 3];
+    var asks: i64 = 0;
+    var moves: i64 = 0;
+    var ok: i64 = 1;
+    r[0] = p;
+    r[1] = end;
+    r[2] = 0;
+    raw {
+        while r[0] < r[1] {
+            if peek8(r[0]) == 0 {
+                r[0] = r[0] + 1;
+                continue;
+            }
+            var kind: i64 = qr_int(&r[0]);
+            if kind != 2 && kind != 3 && kind != 0x1C && kind != 0x1D { asks = 1; }
+            if level < 2 && kind != 1 && kind != 2 && kind != 3 && kind != 6 && kind != 0x1C {
+                q_wrong(c, QF_PROTOCOL);
+                return -1;
+            }
+            if kind != 0x18 && kind != 0x1A && kind != 0x1B { moves = 1; }
+            ok = q_frame(c, level, kind, &r[0], now);
+            if r[2] { ok = q_wrong(c, QF_ENCODING); }
+            if ok == 0 { return -1; }
+        }
+        if level == 2 && moves && pn > qg(q_space(c, 2), QN_TOP) { q_moved(c); }
+    }
+    return asks;
+}
+
+// who writes now from another place, a phone that left the wifi, is
+// followed there, and asked whether it is true
+fn q_moved(c: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var t: i64 = 0;
+    raw {
+        if q_same_addr(c + QC_ADDR, qg(c, QC_ADDR_N), e + QE_FROM, qg(e, QE_FROM_N)) { return 0; }
+        if qg(e, QE_SERVER) == 0 { return 0; }
+        hp_copy(c + QC_ADDR, e + QE_FROM, 32);
+        qs(c, QC_ADDR_N, qg(e, QE_FROM_N));
+        qs(c, QC_SOCK, qg(e, QE_FROM_S));
+        qs(c, QC_VALID, 0);
+        qs(c, QC_IN, 1200);
+        qs(c, QC_OUT, 0);
+        ht_random(c + QC_CHALLENGE, 8);
+        t = text_new();
+        ht_byte(t, 0x1A);
+        qt_raw(t, c + QC_CHALLENGE, 8);
+    }
+    list_insert(qg(c, QC_WORDS), 0, t);
+    // another way: nothing is known of it
+    qs(c, QC_SRTT, 0);
+    qs(c, QC_TRIES, 0);
+    qs(c, QC_WINDOW, 12000);
+    qs(c, QC_THRESH, 1 << 40);
+    qs(c, QC_W_MAX, 0);
+    qs(c, QC_EPOCH, 0);
+    qs(c, QC_MTU, Q_MTU);
+    if qg(c, QC_MTU_TRY) == 1 { qs(c, QC_MTU_TRY, 2); }
+    if list_len(qg(c, QC_SPARE)) > 0 { q_next_peer(c); }
+    return 1;
+}
+
+// they are to be called by the next of the names they gave
+fn q_next_peer(c: i64) -> i64 {
+    var l: i64 = qg(c, QC_SPARE);
+    if list_len(l) == 0 { return 0; }
+    q_word(c, 0x19, qg(c, QC_PEER_SEQ), -1, -1);
+    qs(c, QC_PEER_SEQ, list_remove(l, 0));
+    text_free(qg(c, QC_PEER));
+    text_free(qg(c, QC_PEER_TOKEN));
+    qs(c, QC_PEER, list_remove(l, 0));
+    qs(c, QC_PEER_TOKEN, list_remove(l, 0));
+    return 1;
+}
+
+// one frame of that kind, its content at the cursor r; 0 when it is over
+fn q_frame(c: i64, level: i64, kind: i64, r: i64, now: i64) -> i64 {
+    var a: i64 = 0;
+    var b: i64 = 0;
+    var d: i64 = 0;
+    var p: i64 = 0;
+    var s: i64 = 0;
+    var e: i64 = qg(c, QC_END);
+    var broken: i64 = 0;
+    if kind == 1 { return 1; }
+    if kind == 2 || kind == 3 { return q_acks(c, level, r, kind == 3, now); }
+    if kind == 6 {
+        a = qr_int(r);
+        b = qr_int(r);
+        p = qr_skip(r, b);
+        raw { if peek(r + 16) { return 1; } }
+        return q_hello(c, level, a, p, b);
+    }
+    if kind >= 8 && kind <= 15 { return q_data(c, kind, r); }
+    if kind == 0x1C || kind == 0x1D {
+        a = qr_int(r);
+        if kind == 0x1C { qr_int(r); }
+        b = qr_int(r);
+        qr_skip(r, b);
+        raw { if peek(r + 16) { return 1; } }
+        qs(c, QC_CODE, a);
+        qs(c, QC_APP, kind == 0x1D);
+        qs(c, QC_STATE, QC_IS_DRAINING);
+        qs(c, QC_DIRTY, 1);
+        qs(c, QC_CLOSE_AT, now + q_patience(c, 2) * 3);
+        return 0;
+    }
+    // the rest is numbers, one to three
+    if kind == 0x1A || kind == 0x1B {
+        p = qr_skip(r, 8);
+        raw {
+            if peek(r + 16) { return 1; }
+            if kind == 0x1A { return q_echo(c, p); }
+            if qg(c, QC_VALID) == 0 && qt_same(p, c + QC_CHALLENGE, 8) { qs(c, QC_VALID, 1); }
+        }
+        return 1;
+    }
+    if kind == 0x1E {
+        if qg(e, QE_SERVER) { return q_wrong(c, QF_PROTOCOL); }
+        qs(c, QC_SURE, 1);
+        q_level_over(c, 1);
+        return 1;
+    }
+    if kind == 7 {
+        a = qr_int(r);
+        qr_skip(r, a);
+        if qg(e, QE_SERVER) { return q_wrong(c, QF_PROTOCOL); }
+        return 1;
+    }
+    if kind == 0x18 { return q_new_name(c, r); }
+    a = qr_int(r);
+    raw { broken = peek(r + 16); }
+    if broken { return 1; }
+    switch kind {
+        case 0x10: { qs(c, QC_ROOM, q_max(qg(c, QC_ROOM), a)); }
+        case 0x11: {
+            b = qr_int(r);
+            s = q_known(c, a, 1);
+            if s == 0 { return qg(c, QC_STATE) < QC_IS_CLOSING; }
+            qs(s, QS_LIMIT, q_max(qg(s, QS_LIMIT), b));
+        }
+        case 0x12: {
+            if a > (1 << 60) { return q_wrong(c, QF_ENCODING); }
+            qs(c, QC_OUR_MAX, q_max(qg(c, QC_OUR_MAX), a));
+            qs(c, QC_DIRTY, 1);
+        }
+        case 0x13: {
+            if a > (1 << 60) { return q_wrong(c, QF_ENCODING); }
+            qs(c, QC_OUR_MAX + 8, q_max(qg(c, QC_OUR_MAX + 8), a));
+            qs(c, QC_DIRTY, 1);
+        }
+        case 0x14: { return 1; }             // more room comes as it is used
+        case 0x15: {
+            qr_int(r);
+            return 1;
+        }
+        case 0x16: { return 1; }
+        case 0x17: { return 1; }
+        case 0x19: { return q_retired(c, a); }
+        case 4: {
+            b = qr_int(r);
+            d = qr_int(r);
+            raw { broken = peek(r + 16); }
+            if broken { return 1; }
+            s = q_known(c, a, 0);
+            if s == 0 { return qg(c, QC_STATE) < QC_IS_CLOSING; }
+            return q_given_up(c, s, b, d);
+        }
+        case 5: {
+            b = qr_int(r);
+            s = q_known(c, a, 1);
+            if s == 0 { return qg(c, QC_STATE) < QC_IS_CLOSING; }
+            if qg(s, QS_STOPPED) == 0 {
+                qs(s, QS_STOPPED, 1);
+                qs(s, QS_CODE, b);
+                q_reset(s, b);
+                qs(c, QC_DIRTY, 1);
+                q_maybe_free(s);
+            }
+        }
+        default: { return q_wrong(c, QF_ENCODING); }
+    }
+    return 1;
+}
+
+// PATH_CHALLENGE is answered on the way it came by
+fn q_echo(c: i64, p: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var t: i64 = text_new();
+    raw {
+        ht_byte(t, 0x1B);
+        qt_raw(t, p, 8);
+        if q_same_addr(c + QC_ADDR, qg(c, QC_ADDR_N), e + QE_FROM, qg(e, QE_FROM_N)) {
+            list_add(qg(c, QC_WORDS), t);
+            return 1;
+        }
+        var body: i64 = qg(e, QE_BODY) + 4096;
+        var n: i64 = Q_MTU - q_header(c, 2);
+        hp_zero(body, n);
+        qw_text(body, t);
+        text_free(t);
+        var size: i64 = q_seal(c, 2, qg(e, QE_OUT), body, n) - qg(e, QE_OUT);
+        q_went(c, 2, size, 0, 0, 0, 0);
+        q_throw(qg(e, QE_FROM_S), qg(e, QE_OUT), size, e + QE_FROM, qg(e, QE_FROM_N));
+    }
+    return 1;
+}
+
+// NEW_CONNECTION_ID
+fn q_new_name(c: i64, r: i64) -> i64 {
+    var seq: i64 = qr_int(r);
+    var prior: i64 = qr_int(r);
+    var n: i64 = qr_byte(r);
+    var p: i64 = qr_skip(r, n);
+    var token: i64 = qr_skip(r, 16);
+    var l: i64 = qg(c, QC_SPARE);
+    var i: i64 = 0;
+    raw { if peek(r + 16) { return 1; } }
+    if n < 1 || n > 20 || prior > seq { return q_wrong(c, QF_ENCODING); }
+    if text_len(qg(c, QC_PEER)) == 0 { return q_wrong(c, QF_PROTOCOL); }
+    if seq < qg(c, QC_PRIOR) {
+        return q_word(c, 0x19, seq, -1, -1);
+    }
+    if seq == qg(c, QC_PEER_SEQ) { return 1; }
+    while i < list_len(l) {
+        if list_get(l, i) == seq { return 1; }
+        i = i + 3;
+    }
+    list_add(l, seq);
+    raw {
+        list_add(l, text_from_bytes(p, n));
+        list_add(l, text_from_bytes(token, 16));
+    }
+    if prior > qg(c, QC_PRIOR) {
+        qs(c, QC_PRIOR, prior);
+        i = 0;
+        while i < list_len(l) {
+            if list_get(l, i) < prior {
+                q_word(c, 0x19, list_remove(l, i), -1, -1);
+                text_free(list_remove(l, i));
+                text_free(list_remove(l, i));
+            } else {
+                i = i + 3;
+            }
+        }
+        if qg(c, QC_PEER_SEQ) < prior { q_next_peer(c); }
+    }
+    if list_len(l) > 3 * 3 { return q_wrong(c, QF_CID_LIMIT); }
+    return 1;
+}
+
+// RETIRE_CONNECTION_ID
+fn q_retired(c: i64, seq: i64) -> i64 {
+    var l: i64 = qg(c, QC_MINE);
+    var i: i64 = 0;
+    if seq >= qg(c, QC_MINE_NEXT) { return q_wrong(c, QF_PROTOCOL); }
+    while i < list_len(l) {
+        if list_get(l, i + 1) == seq {
+            qm_drop(qg(c, QC_END), list_get(l, i));
+            list_remove(l, i);
+            list_remove(l, i);
+            q_give_names(c);
+            return 1;
+        }
+        i = i + 2;
+    }
+    return 1;
+}
+
+// they get as many numbers for us as they keep, four at the most
+fn q_give_names(c: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var l: i64 = qg(c, QC_MINE);
+    var id: [i64; 1];
+    var token: [i64; 2];
+    while list_len(l) / 2 < q_min(qg(c, QC_PEER_CIDS), 4) {
+        var t: i64 = text_new();
+        qt_int(t, 0x18);
+        qt_int(t, qg(c, QC_MINE_NEXT));
+        qt_int(t, 0);
+        ht_byte(t, Q_CID);
+        id[0] = q_number(c);
+        raw {
+            qt_raw(t, &id[0], Q_CID);
+            q_token(e, id[0], &token[0]);
+            qt_raw(t, &token[0], 16);
+        }
+        list_add(qg(c, QC_WORDS), t);
+    }
+    return 1;
+}
+
+// stream id, made if it is theirs and new; 0 when it is over already, or
+// when it cannot be (then the connection closes). tx 1: the frame is about
+// what we send
+fn q_known(c: i64, id: i64, tx: i64) -> i64 {
+    var s: i64 = q_find(c, id);
+    var n: i64 = id >> 2;
+    var kind: i64 = ((id >> 1) & 1) * 8;
+    var ours: i64 = (id & 1) == qg(qg(c, QC_END), QE_SERVER);
+    if s != 0 {
+        if kind && ours != tx { return q_wrong(c, QF_STREAM_STATE); }
+        return s;
+    }
+    if ours {
+        if n >= qg(c, QC_OUR_N + kind) || (kind && tx == 0) { q_wrong(c, QF_STREAM_STATE); }
+        return 0;
+    }
+    if kind && tx { return q_wrong(c, QF_STREAM_STATE); }
+    if n < qg(c, QC_THEIR_N + kind) { return 0; }
+    if n >= qg(c, QC_TOLD_MAX + kind) { return q_wrong(c, QF_STREAM_LIMIT); }
+    // those before it are open too
+    while qg(c, QC_THEIR_N + kind) <= n {
+        s = q_stream_new(c, qg(c, QC_THEIR_N + kind) * 4 + (id & 3));
+        qs(c, QC_THEIR_N + kind, qg(c, QC_THEIR_N + kind) + 1);
+        if s == 0 { return q_wrong(c, QF_INTERNAL); }
+    }
+    return s;
+}
+
+// STREAM
+fn q_data(c: i64, kind: i64, r: i64) -> i64 {
+    var id: i64 = qr_int(r);
+    var at: i64 = 0;
+    var n: i64 = 0;
+    var p: i64 = 0;
+    if kind & 4 { at = qr_int(r); }
+    raw {
+        if kind & 2 { n = qr_int(r); } else { n = peek(r + 8) - peek(r); }
+        p = qr_skip(r, n);
+        if peek(r + 16) { return 1; }
+    }
+    if at + n > (1 << 62) { return q_wrong(c, QF_ENCODING); }
+    var s: i64 = q_known(c, id, 0);
+    if s == 0 { return qg(c, QC_STATE) < QC_IS_CLOSING; }
+    var rx: i64 = s + QS_RX;
+    var end: i64 = at + n;
+    var final: i64 = qg(rx, QR_FINAL);
+    if final != -1 && (end > final || (kind & 1 && end != final)) { return q_wrong(c, QF_FINAL_SIZE); }
+    if kind & 1 && end < qg(rx, QR_TOP) { return q_wrong(c, QF_FINAL_SIZE); }
+    if qg(s, QS_WAS_RESET) { return 1; }
+    if end > qg(rx, QR_TOP) {
+        qs(c, QC_CAME, qg(c, QC_CAME) + end - qg(rx, QR_TOP));
+        qs(rx, QR_TOP, end);
+        if end > qg(rx, QR_MAX) || qg(c, QC_CAME) > qg(c, QC_MAX) { return q_wrong(c, QF_FLOW); }
+    }
+    if kind & 1 { qs(rx, QR_FINAL, end); }
+    if n > 0 { if qr_put(rx, at, p, n) == 0 { return q_wrong(c, QF_INTERNAL); } }
+    qs(c, QC_DIRTY, 1);
+    if qg(s, QS_LEFT) {
+        q_took(s, q_heard(s));
+        q_maybe_free(s);
+    }
+    return 1;
+}
+
+// RESET_STREAM
+fn q_given_up(c: i64, s: i64, code: i64, final: i64) -> i64 {
+    var rx: i64 = s + QS_RX;
+    if qg(s, QS_WAS_RESET) { return 1; }
+    if final < qg(rx, QR_TOP) || (qg(rx, QR_FINAL) != -1 && qg(rx, QR_FINAL) != final) { return q_wrong(c, QF_FINAL_SIZE); }
+    if qg(rx, QR_FINAL) == qg(rx, QR_GOT) { return 1; }      // all of it was here
+    qs(c, QC_CAME, qg(c, QC_CAME) + final - qg(rx, QR_TOP));
+    if final > qg(rx, QR_MAX) || qg(c, QC_CAME) > qg(c, QC_MAX) { return q_wrong(c, QF_FLOW); }
+    q_credit(c, final - (qg(rx, QR_GOT) - qg(rx, QR_BUF + QB_N)));
+    qr_free(rx);
+    qs(s, QS_WAS_RESET, 1);
+    qs(s, QS_CODE, code);
+    qs(c, QC_DIRTY, 1);
+    q_maybe_free(s);
+    return 1;
+}
+
+// CRYPTO
+fn q_hello(c: i64, level: i64, at: i64, p: i64, n: i64) -> i64 {
+    var rx: i64 = q_space(c, level) + QN_RXD;
+    var t: i64 = qg(c, QC_TLS);
+    var ok: i64 = 1;
+    if at + n > qg(rx, QR_GOT) + 131072 { return q_wrong(c, QF_BUFFER); }
+    if n == 0 { return 1; }
+    if qr_put(rx, at, p, n) == 0 { return q_wrong(c, QF_INTERNAL); }
+    if qg(rx, QR_BUF + QB_N) > 0 {
+        ok = qt_feed(t, level, qb_at(rx + QR_BUF), qg(rx, QR_BUF + QB_N));
+        qb_cut(rx + QR_BUF, qg(rx, QR_BUF + QB_N));
+        if ok == 0 { return q_wrong(c, 0x100 + qg(t, QT_ALERT)); }
+    }
+    return 1;
+}
+
+// what the handshake has now: words to send, keys to use
+fn q_progress(c: i64) -> i64 {
+    var t: i64 = qg(c, QC_TLS);
+    var e: i64 = qg(c, QC_END);
+    var server: i64 = qg(e, QE_SERVER);
+    var keys: i64 = qg(t, QT_KEYS);
+    var level: i64 = 0;
+    if qg(c, QC_STATE) != QC_IS_NEW { return 0; }
+    while level < 2 {
+        var x: i64 = qg(t, QT_OUT + level * 8);
+        if text_len(x) > 0 {
+            raw { qx_add(q_space(c, level) + QN_TXD, text_view(x), text_len(x)); }
+            text_clear(x);
+        }
+        level = level + 1;
+    }
+    if keys >= 1 && qg(c, QC_LEVEL) < 1 {
+        raw {
+            q_key_pair(q_space(c, 1), 1, t + QT_CHS + 32 * (server == 0));
+            q_key_pair(q_space(c, 1), 0, t + QT_CHS + 32 * server);
+        }
+        qs(c, QC_LEVEL, 1);
+    }
+    if keys >= 2 && qg(c, QC_LEVEL) < 2 {
+        if q_theirs(c) == 0 { return q_wrong(c, QF_PARAMETER); }
+        raw {
+            hp_copy(c + QC_RX_SECRET, t + QT_CAPP + 32 * (server == 0), 32);
+            hp_copy(c + QC_TX_SECRET, t + QT_CAPP + 32 * server, 32);
+            q_key_pair(q_space(c, 2), 0, c + QC_TX_SECRET);
+        }
+        qs(c, QC_LEVEL, 2);
+    }
+    if keys >= 3 && qg(c, QC_LEVEL) == 2 {
+        raw { q_key_pair(q_space(c, 2), 1, c + QC_RX_SECRET); }
+        qs(c, QC_LEVEL, 3);
+        qs(c, QC_STATE, QC_IS_OPEN);
+        qs(c, QC_DIRTY, 1);
+        if server {
+            qs(c, QC_SURE, 1);
+            q_word(c, 0x1E, -1, -1, -1);
+            q_level_over(c, 1);
+            q_first_over(c);
+        } else {
+            qs(c, QC_VALID, 1);
+        }
+        q_give_names(c);
+    }
+    return 1;
+}
+
+// the number a client invented for us is not one of ours for ever
+fn q_first_over(c: i64) -> i64 {
+    var k: i64 = qg(c, QC_FIRST_KEY);
+    if k != 0 {
+        if qm_get(qg(c, QC_END), k) == c { qm_drop(qg(c, QC_END), k); }
+    }
+    return qs(c, QC_FIRST_KEY, 0);
+}
+
+// ACK
+fn q_acks(c: i64, level: i64, r: i64, ecn: i64, now: i64) -> i64 {
+    var sp: i64 = q_space(c, level);
+    var top: i64 = qr_int(r);
+    var delay: i64 = qr_int(r);
+    var more: i64 = qr_int(r);
+    var high: i64 = top;
+    var low: i64 = top - qr_int(r);
+    var sample: i64 = 0;
+    var before: i64 = qg(c, QC_FLYING);
+    var bytes: i64 = 0;
+    var newest: i64 = 0;
+    var bad: i64 = 0;
+    raw { bad = peek(r + 16); }
+    if bad { return 1; }
+    if low < 0 { return q_wrong(c, QF_ENCODING); }
+    if top >= qg(sp, QN_NEXT) { return q_wrong(c, QF_PROTOCOL); }
+    while 1 {
+        // of these, the ones still on their way
+        var i: i64 = q_max(low - qg(sp, QN_FIRST), 0);
+        var to: i64 = q_min(high - qg(sp, QN_FIRST), qg(sp, QN_COUNT) - 1);
+        while i <= to {
+            var p: i64 = q_sent_at(sp, i);
+            if p != 0 {
+                q_sent_set(sp, i, 0);
+                raw {
+                    var at: i64 = peek(p + QP_AT);
+                    qs(c, QC_FLYING, qg(c, QC_FLYING) - peek(p + QP_BYTES));
+                    qs(sp, QN_FLYING, qg(sp, QN_FLYING) - 1);
+                    if qg(sp, QN_FIRST) + i == top { sample = at; }
+                    if at > qg(c, QC_SINCE) { bytes = bytes + peek(p + QP_BYTES); }
+                    newest = q_max(newest, at);
+                    if peek(p + QP_FLAGS) & 2 {
+                        qs(c, QC_MTU, Q_MTU_MORE);
+                        qs(c, QC_MTU_TRY, 2);
+                    }
+                }
+                q_arrived(c, level, p);
+                q_packet_free(p);
+            }
+            i = i + 1;
+        }
+        if more == 0 { break; }
+        more = more - 1;
+        high = low - qr_int(r) - 2;
+        low = high - qr_int(r);
+        raw { bad = peek(r + 16); }
+        if bad { return 1; }
+        if low < 0 { return q_wrong(c, QF_ENCODING); }
+    }
+    if ecn {
+        qr_int(r);
+        qr_int(r);
+        qr_int(r);
+    }
+    q_sent_trim(sp);
+    if top > qg(sp, QN_ACKED) { qs(sp, QN_ACKED, top); }
+    if newest == 0 { return 1; }
+    if sample {
+        if level == 2 { delay = q_min(q_min(delay, 1 << 30) << qg(c, QC_ACK_EXP), qg(c, QC_ACK_DELAY)); } else { delay = 0; }
+        q_rtt(c, now - sample, delay);
+    }
+    // a client that has no proof yet that it was heard goes on asking
+    if qg(qg(c, QC_END), QE_SERVER) || level > 0 { qs(c, QC_TRIES, 0); }
+    if bytes > 0 { q_grow(c, bytes, newest, before, now); }
+    q_look_lost(c, level, now);
+    qs(c, QC_DIRTY, 1);                      // there may be room to write
+    return 1;
+}
+
+// --------------------------------------------------------------- time ---
+
+// when c has to be looked at again
+fn q_when(c: i64, now: i64) -> i64 {
+    var w: i64 = qg(c, QC_HEARD) + qg(c, QC_IDLE);
+    var level: i64 = 0;
+    var server: i64 = qg(qg(c, QC_END), QE_SERVER);
+    if qg(c, QC_STATE) >= QC_IS_CLOSING { return qg(c, QC_CLOSE_AT); }
+    if qg(c, QC_STATE) == QC_IS_NEW { w = q_min(w, qg(c, QC_BORN) + 10000000); }
+    while level < 3 {
+        var sp: i64 = q_space(c, level);
+        if qg(sp, QN_ASK) > 0 && qg(sp, QN_TX) != 0 { w = q_min(w, qg(sp, QN_ASK_AT)); }
+        if qg(sp, QN_LOSS_AT) > 0 { w = q_min(w, qg(sp, QN_LOSS_AT)); }
+        level = level + 1;
+    }
+    var pto: i64 = q_pto(c);
+    if pto > 0 { w = q_min(w, pto); }
+    if qg(c, QC_REST) { w = q_min(w, now + 500); }       // it has to wait a bit
+    return w;
+}
+
+fn q_pto(c: i64) -> i64 {
+    var level: i64 = 0;
+    var w: i64 = 0;
+    var server: i64 = qg(qg(c, QC_END), QE_SERVER);
+    var tries: i64 = q_min(qg(c, QC_TRIES), 10);
+    // nothing may be sent to who has not proven where it is
+    if server && qg(c, QC_VALID) == 0 && qg(c, QC_IN) * 3 - qg(c, QC_OUT) < Q_MTU { return 0; }
+    while level < 3 {
+        var sp: i64 = q_space(c, level);
+        if qg(sp, QN_FLYING) > 0 && qg(sp, QN_LOSS_AT) == 0 {
+            var t: i64 = qg(sp, QN_LAST) + (q_patience(c, level) << tries);
+            if w == 0 || t < w { w = t; }
+        }
+        level = level + 1;
+    }
+    if w == 0 && server == 0 && qg(c, QC_SURE) == 0 && qg(c, QC_STATE) < QC_IS_CLOSING {
+        // the server may be waiting for a proof of ours
+        w = q_max(qg(c, QC_SENT_AT), qg(c, QC_HEARD)) + (q_patience(c, 0) << tries);
+    }
+    return w;
+}
+
+fn q_clock(c: i64, now: i64) -> i64 {
+    var level: i64 = 0;
+    if qg(c, QC_STATE) == QC_IS_DEAD { return 0; }
+    if qg(c, QC_STATE) >= QC_IS_CLOSING {
+        if now >= qg(c, QC_CLOSE_AT) { qs(c, QC_STATE, QC_IS_DEAD); }
+        return 0;
+    }
+    if now >= qg(c, QC_HEARD) + qg(c, QC_IDLE) || (qg(c, QC_STATE) == QC_IS_NEW && now >= qg(c, QC_BORN) + 10000000) {
+        qs(c, QC_CODE, -1);                  // silence
+        qs(c, QC_STATE, QC_IS_DEAD);
+        return qs(c, QC_DIRTY, 1);
+    }
+    while level < 3 {
+        var sp: i64 = q_space(c, level);
+        if qg(sp, QN_LOSS_AT) > 0 && qg(sp, QN_LOSS_AT) <= now { q_look_lost(c, level, now); }
+        level = level + 1;
+    }
+    var pto: i64 = q_pto(c);
+    if pto > 0 && pto <= now { q_probe(c, now); }
+    return 1;
+}
+
+// everything c may send now; not more than 64 at a time, for the others' sake
+fn q_send(c: i64, now: i64) -> i64 {
+    var n: i64 = 0;
+    qs(c, QC_REST, 0);
+    if qg(c, QC_STATE) >= QC_IS_CLOSING { return 0; }
+    q_try_mtu(c, now);
+    while n < 64 {
+        if q_datagram(c, now) == 0 { break; }
+        n = n + 1;
+    }
+    if n == 64 || (qg(c, QC_FLYING) < qg(c, QC_WINDOW) && qg(c, QC_TOKENS) <= 0) { qs(c, QC_REST, 1); }
+    return n;
+}
+
+fn q_send_all(e: i64) -> i64 {
+    var l: i64 = qg(e, QE_ALL);
+    var i: i64 = 0;
+    var now: i64 = q_now();
+    while i < list_len(l) {
+        var c: i64 = list_get(l, i);
+        q_clock(c, now);
+        q_send(c, now);
+        qs(c, QC_WHEN, q_when(c, now));
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn q_wait(e: i64, bell: i64, ms: i64) -> i64 {
+    var f: [i64; 6];
+    var n: i64 = 0;
+    var i: i64 = 0;
+    var got: i64 = 0;
+    var now: i64 = q_now();
+    var until: i64 = now + ms * 1000;
+    var l: i64 = qg(e, QE_ALL);
+    while i < list_len(l) {
+        until = q_min(until, qg(list_get(l, i), QC_WHEN));
+        i = i + 1;
+    }
+    var wait: i64 = (q_max(until - now, 0) + 999) / 1000;
+    raw {
+        i = 0;
+        while i < 2 {
+            if peek(e + QE_SOCK + i * 8) != -1 {
+                net_poll_set(&f[0], n, peek(e + QE_SOCK + i * 8), 0);
+                n = n + 1;
+            }
+            i = i + 1;
+        }
+        if bell != -1 {
+            net_poll_set(&f[0], n, bell, 0);
+            n = n + 1;
+        }
+        net_poll_all(&f[0], n, wait);
+        i = 0;
+        while i < 2 {
+            var s: i64 = peek(e + QE_SOCK + i * 8);
+            var k: i64 = 0;
+            while s != -1 && k < 128 {
+                var size: i64 = q_receive(e, s);
+                if size < 0 { break; }
+                q_take(e, peek(e + QE_IN), size);
+                k = k + 1;
+                got = got + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return got;
+}
+
+// ----------------------------------------------------------- beginnings ---
+
+// a client's connection through socket s to the address of n bytes at addr;
+// name is who the certificate has to be of, alpn what is spoken: texts
+fn q_connect(e: i64, s: i64, addr: i64, n: i64, name: i64, alpn: i64) -> i64 {
+    var c: i64 = q_new(e);
+    var id: [i64; 1];
+    if c == 0 { return 0; }
+    raw {
+        ht_random(&id[0], 8);
+        qt_raw(qg(c, QC_FIRST), &id[0], 8);
+        text_add(qg(c, QC_PEER), qg(c, QC_FIRST));
+        hp_copy(c + QC_ADDR, addr, n);
+    }
+    qs(c, QC_ADDR_N, n);
+    qs(c, QC_SOCK, s);
+    q_first_keys(c, qg(c, QC_FIRST));
+    var t: i64 = qg(c, QC_TLS);
+    text_add(qg(t, QT_HOST), name);
+    qs(t, QT_ALPN, alpn);
+    qs(t, QT_MINE, q_mine(c));
+    if qt_begin(t) == 0 { return q_wrong(c, 0x150); }
+    q_progress(c);
+    return c;
+}
+
+fn q_free(c: i64) -> i64 {
+    var e: i64 = qg(c, QC_END);
+    var l: i64 = qg(c, QC_MINE);
+    var i: i64 = 0;
+    while i < list_len(l) {
+        qm_drop(e, list_get(l, i));
+        i = i + 2;
+    }
+    list_free(l);
+    q_first_over(c);
+    q_level_over(c, 0);
+    q_level_over(c, 1);
+    q_level_over(c, 2);
+    cy_free(qg(c, QC_OLD_RX));
+    while q_count(c) > 0 {
+        var s: i64 = q_stream(c, 0);
+        qs(s, QS_LEFT, 1);
+        q_stream_free(s);
+    }
+    qb_free(c + QC_STREAMS);
+    list_free_texts(qg(c, QC_WORDS));
+    l = qg(c, QC_SPARE);
+    while list_len(l) > 0 {
+        text_free(list_pop(l));
+        text_free(list_pop(l));
+        list_pop(l);
+    }
+    list_free(l);
+    text_free(qg(c, QC_FIRST));
+    text_free(qg(c, QC_PEER));
+    text_free(qg(c, QC_PEER_TOKEN));
+    if qg(c, QC_RETRY) != 0 { text_free(qg(c, QC_RETRY)); }
+    if qg(c, QC_RETRIED) != 0 { text_free(qg(c, QC_RETRIED)); }
+    qt_free(qg(c, QC_TLS));
+    raw { hp_zero(c, QC_SIZE); }
+    df_drop(c);
+    return 1;
+}
+
+fn q_drop_dead(e: i64) -> i64 {
+    var l: i64 = qg(e, QE_ALL);
+    var i: i64 = 0;
+    while i < list_len(l) {
+        if qg(list_get(l, i), QC_STATE) == QC_IS_DEAD {
+            q_free(list_remove(l, i));
+        } else {
+            i = i + 1;
+        }
+    }
+    return list_len(l);
+}
+
+fn q_end_all(e: i64) -> i64 {
+    var i: i64 = 0;
+    while list_len(qg(e, QE_ALL)) > 0 { q_free(list_pop(qg(e, QE_ALL))); }
+    list_free(qg(e, QE_ALL));
+    if qg(e, QE_CAP) > 0 {
+        df_drop(qg(e, QE_KEYS));
+        df_drop(qg(e, QE_VALS));
+    }
+    df_drop(qg(e, QE_IN));
+    df_drop(qg(e, QE_OUT));
+    df_drop(qg(e, QE_BODY));
+    df_drop(qg(e, QE_ITEMS));
+    while i < 2 {
+        if qg(e, QE_SOCK + i * 8) != -1 { net_sys_close(qg(e, QE_SOCK + i * 8)); }
+        i = i + 1;
+    }
+    df_drop(e);
+    return 1;
+}

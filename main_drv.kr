@@ -336,7 +336,7 @@ fn md_import_error() -> i64 {
     var k: i64 = md_g32(mn_addr(A_IMP_ERR));
     var m: i64 = "cannot find the module '";
     if k == 2 {
-        m = "imports nest deeper than 8 levels, at '";
+        m = "imports nest deeper than 16 levels, at '";
     } else if k == 3 {
         m = "too many modules (more than 64, or more than 16 imports in one file), at '";
     } else if k == 4 {

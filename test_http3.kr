@@ -1,0 +1,351 @@
+kron_program
+kron_domain test_http3;
+kron_imports
+acquire_domain "std_http3.kr";
+acquire_domain "std_http3_client.kr";
+acquire_domain "std_server_events.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: HTTP/3, a server (std_http3) and who asks it (std_http3_client),
+// over QUIC (std_quic)
+//
+// QPACK as RFC 9204 writes it and as nobody may; the first keys of RFC 9001,
+// appendix A; ranges of packets. Then a server in a thread, asked for this
+// and that; the same through a wire that loses, repeats and mixes up what it
+// carries; many at once; and the end.
+//
+// Certificates: tests/tls, own.crt signed by ca.crt.
+// Expected output: tests/expected/test_http3.txt
+// =========================================================================
+
+const PORT: i64 = 47181;
+const WIRE: i64 = 47182;
+
+shared var big: i64;
+shared var wire_over: i64;
+shared var won: i64;
+
+fn app(q: i64) -> i64 {
+    if server_is(q, "GET", "/hello") { return server_text(q, 200, "hello " + server_query(q, "name") + ", " + server_cookie(q, "k")); }
+    if server_is(q, "GET", "/big") { return server_reply(q, 200, "application/octet-stream", big); }
+    if server_is(q, "POST", "/turn") { return server_reply(q, 201, "application/octet-stream", server_body(q)); }
+    if server_is(q, "GET", "/go") { return server_redirect(q, "/hello?name=moved"); }
+    if server_is(q, "GET", "/text") { return server_text(q, 200, text_repeat("again and ", 5000)); }
+    if server_is(q, "GET", "/who") {
+        var ip: text = server_ip(q);
+        return server_text(q, 200, text_from_int(text_same(ip, "127.0.0.1") || text_same(ip, "::1")));
+    }
+    if server_is(q, "GET", "/parts") {
+        var i: i64 = 0;
+        server_begin(q, 200, "text/plain; charset=utf-8");
+        while i < 4 {
+            server_write(q, "part " + text_from_int(i) + "\n");
+            time_sleep(20);
+            i = i + 1;
+        }
+        return 1;
+    }
+    if server_is(q, "GET", "/news") {
+        var id: i64 = server_events(q);
+        event_send(id, "", "first");
+        event_send(id, "", "second");
+        event_close(id);
+        return 1;
+    }
+    return 0;
+}
+
+fn serve(k: i64) -> i64 {
+    server_http3("tests/tls/own.crt", "tests/tls/own.key");
+    if failed() { print_fail(); return 0; }
+    server_run_local(PORT, app);
+    if failed() { print_fail(); return 0; }
+    say("the server stopped");
+    return k;
+}
+
+fn bytes(x: i64) -> i64 {
+    var t: i64 = text_new();
+    var i: i64 = 0;
+    while i < text_len(x) {
+        ht_byte(t, ht_digit(text_at(x, i)) * 16 + ht_digit(text_at(x, i + 1)));
+        i = i + 2;
+    }
+    return t;
+}
+
+fn hex(p: i64, n: i64) -> i64 {
+    var t: text = text_new();
+    var i: i64 = 0;
+    raw {
+        while i < n {
+            ht_hex(t, peek8(p + i));
+            i = i + 1;
+        }
+    }
+    say(text_lower(text_replace(t, "%", "")));
+    return 1;
+}
+
+fn unpack(x: i64) -> i64 {
+    var l: i64 = list_new();
+    var b: i64 = bytes(x);
+    var i: i64 = 0;
+    print(qp_read(b, l));
+    while i < list_len(l) {
+        text_print("  ");
+        text_print(list_get(l, i));
+        text_print(" = ");
+        say(list_get(l, i + 1));
+        i = i + 2;
+    }
+    list_free_texts(l);
+    text_free(b);
+    return 1;
+}
+
+fn show(what: text, r: i64) -> i64 {
+    text_print(what + ": ");
+    if failed() {
+        say("no");
+        return 0;
+    }
+    text_print(text_from_int(http_status(r)) + " ");
+    if text_len(http_body(r)) < 100 { say(text_replace(http_body(r), "\n", "|")); } else { say(text_from_int(text_len(http_body(r))) + " bytes"); }
+    http_free(r);
+    return 1;
+}
+
+fn numbers() -> i64 {
+    var k: [i64; 4];
+    var s: [i64; 4];
+    var c: [i64; 4];
+    var set: [i64; 4];
+    say("QPACK");
+    unpack("0000510b2f696e6465782e68746d6c");
+    unpack("0000d1c1508cf1e3c2e5f23a6ba0ab90f4ff2f0125a849e95ba97d7f8925a849e95bb8e8b4bf");   // Huffman's
+    unpack("000027036162632d6465662d6768690131");
+    unpack("020080");                        // from a table nobody has
+    unpack("0000ff80808080808001");
+    unpack("00005105616263");                // shorter than it says
+    var t: i64 = text_new();
+    qp_begin(t);
+    qp_status(t, 200);
+    qp_write(t, "Content-Type", "text/plain");
+    qp_write(t, "content-type", "a/b");
+    qp_write(t, "x-own", "yes");
+    raw { hex(text_view(t), text_len(t)); }
+    text_free(t);
+    say("the first keys");
+    var salt: i64 = bytes("38762cf7f55934b34d179ae6a4c80cadccbb7f0a");
+    var id: i64 = bytes("8394c8f03e515708");
+    var sample: i64 = bytes("d1b1c98dd7689fb8ec11d242b123dc9b");
+    raw {
+        cy_hmac(text_view(salt), 20, text_view(id), 8, &s[0]);
+        qt_expand(&s[0], "client in", 0, 0, &c[0], 32);
+        hex(&c[0], 32);
+        qt_expand(&c[0], "quic key", 0, 0, &k[0], 16);
+        hex(&k[0], 16);
+        qt_expand(&c[0], "quic iv", 0, 0, &k[0], 12);
+        hex(&k[0], 12);
+        qt_expand(&c[0], "quic hp", 0, 0, &k[0], 16);
+        hex(&k[0], 16);
+        var h: i64 = cy_block(&k[0]);
+        cy_mask(h, text_view(sample), &k[0]);
+        hex(&k[0], 5);
+        cy_free(h);
+    }
+    text_free(salt);
+    text_free(id);
+    text_free(sample);
+    say("ranges");
+    raw {
+        hp_zero(&set[0], 32);
+        rs_add(&set[0], 10, 20);
+        rs_add(&set[0], 30, 40);
+        rs_add(&set[0], 0, 5);
+        rs_add(&set[0], 20, 25);
+        rs_add(&set[0], 24, 31);
+        rs_sub(&set[0], 12, 14);
+        rs_sub(&set[0], 38, 100);
+        var i: i64 = 0;
+        while i < set[2] {
+            text_print(text_from_int(peek(set[0] + i)) + "-" + text_from_int(peek(set[0] + i + 8)) + " ");
+            i = i + 16;
+        }
+        say("");
+        print(rs_has(&set[0], 13) * 10 + rs_has(&set[0], 14));
+        qb_free(&set[0]);
+    }
+    return 1;
+}
+
+// a wire between who asks and the server: of 13 one is lost, of 17 one comes
+// twice, and of 11 one after the next
+fn wire(k: i64) -> i64 {
+    var here: i64 = net_udp_open_on(127, 0, 0, 1, WIRE);
+    var there: i64 = net_udp_open_on(127, 0, 0, 1, 0);
+    var room: i64 = df_mem(4096);
+    var kept: i64 = df_mem(4096);
+    var who: [i64; 4];
+    var who_n: [i64; 1];
+    var from_a: [i64; 4];
+    var to: [i64; 2];
+    var kept_n: i64 = 0;
+    var kept_way: i64 = 0;
+    var n: i64 = 0;
+    to[0] = net_addr(127, 0, 0, 1, PORT);
+    to[1] = 0;
+    raw {
+        while wire_over == 0 {
+            var way: i64 = 0;
+            while way < 2 {
+                var s: i64 = here;
+                if way { s = there; }
+                while net_sys_poll(s, 1 - way) > 0 {
+                    who_n[0] = 32;
+                    var r: i64 = 0;
+                    if target_os() == 1 {
+                        r = net_int(call p_recvfrom(s, room, 4096, 0, &from_a[0], &who_n[0]));
+                    } else {
+                        r = syscall(NET_SYS_RECVFROM, s, room, 4096, 0, &from_a[0], &who_n[0]);
+                    }
+                    if r <= 0 { break; }
+                    if way == 0 { hp_copy(&who[0], &from_a[0], 32); }
+                    n = n + 1;
+                    if n % 13 == 0 { continue; }
+                    if n % 11 == 0 && kept_n == 0 {
+                        hp_copy(kept, room, r);
+                        kept_n = r;
+                        kept_way = way;
+                        continue;
+                    }
+                    var twice: i64 = 1 + (n % 17 == 0);
+                    while twice > 0 {
+                        if way { net_sys_sendto_at(here, room, r, &who[0], 16); } else { net_sys_sendto_at(there, room, r, &to[0], 16); }
+                        twice = twice - 1;
+                    }
+                    if kept_n > 0 {
+                        if kept_way { net_sys_sendto_at(here, kept, kept_n, &who[0], 16); } else { net_sys_sendto_at(there, kept, kept_n, &to[0], 16); }
+                        kept_n = 0;
+                    }
+                }
+                way = way + 1;
+            }
+        }
+    }
+    net_close(here);
+    net_close(there);
+    df_drop(room);
+    df_drop(kept);
+    return k;
+}
+
+fn one_of_many(k: i64) -> i64 {
+    var r: i64 = http3_get("https://localhost:47181/hello?name=" + text_from_int(k));
+    if failed() { print_fail(); return 0; }
+    var ok: i64 = text_starts(http_body(r), "hello " + text_from_int(k) + ",");
+    http_free(r);
+    lock_take(1);
+    won = won + ok;
+    lock_give(1);
+    return ok;
+}
+
+fn main() -> i64 {
+    var at: text = "https://localhost:47181";
+    if cy_ready() == 0 {
+        say("no cryptography here");
+        return 1;
+    }
+    lock_init(1);
+    qp_start_up();
+    numbers();
+    var piece: i64 = text_new();
+    var i: i64 = 0;
+    while i < 40000 {
+        ht_byte(piece, (i * 7 + i / 251) & 255);
+        i = i + 1;
+    }
+    big = text_repeat(piece, 25);
+    var server: i64 = thread_start(&serve, 1);
+    time_sleep(700);
+    say("who signs is not known yet");
+    show("  asked", http3_get(at + "/hello?name=x"));
+    print(http3_trust("tests/tls/ca.crt"));
+    say("asking");
+    show("  a query and a cookie", http3_request("GET", at + "/hello?name=ana", "Cookie: k=v", ""));
+    show("  a redirect", http3_get(at + "/go"));
+    show("  in parts", http3_get(at + "/parts"));
+    show("  events", http3_get(at + "/news"));
+    show("  nothing there", http3_get(at + "/nothing"));
+    show("  who asks", http3_get(at + "/who"));
+    var h: i64 = http3_open(at);
+    if failed() { print_fail(); return 1; }
+    say("one connection");
+    var r: i64 = http3_ask(h, "GET", "/big", "", "");
+    say("  " + text_from_int(http_status(r)) + " " + text_from_int(text_same(http_body(r), big)) + " " + http_header(r, "content-length"));
+    http_free(r);
+    r = http3_ask(h, "POST", "/turn", "Content-Type: a/b", big);
+    say("  " + text_from_int(http_status(r)) + " " + text_from_int(text_same(http_body(r), big)));
+    http_free(r);
+    r = http3_ask(h, "GET", "/text", "", "");
+    say("  " + text_from_int(text_len(http_body(r))) + " " + http_header(r, "content-encoding"));
+    http_free(r);
+    r = http3_ask(h, "HEAD", "/big", "", "");
+    say("  " + text_from_int(http_status(r)) + " " + text_from_int(text_len(http_body(r))) + " " + http_header(r, "content-length"));
+    http_free(r);
+    var good: i64 = 0;
+    i = 0;
+    while i < 300 {
+        r = http3_ask(h, "GET", "/hello?name=" + text_from_int(i), "", "");
+        good = good + (http_status(r) == 200);
+        http_free(r);
+        i = i + 1;
+    }
+    say("  300 more: " + text_from_int(good));
+    http3_close(h);
+    say("many visitors");
+    var t: [i64; 20];
+    good = 0;
+    i = 0;
+    while i < 20 {
+        t[i] = thread_start(&one_of_many, i);
+        i = i + 1;
+    }
+    i = 0;
+    while i < 20 {
+        thread_wait(t[i]);
+        i = i + 1;
+    }
+    print(won);
+    say("over a bad wire");
+    var w: i64 = thread_start(&wire, 1);
+    time_sleep(100);
+    h = http3_open("https://localhost:47182");
+    if failed() { print_fail(); return 1; }
+    r = http3_ask(h, "GET", "/big", "", "");
+    if failed() { print_fail(); } else {
+        say("  " + text_from_int(http_status(r)) + " " + text_from_int(text_same(http_body(r), big)));
+        http_free(r);
+    }
+    r = http3_ask(h, "POST", "/turn", "", big);
+    if failed() { print_fail(); } else {
+        say("  " + text_from_int(http_status(r)) + " " + text_from_int(text_same(http_body(r), big)));
+        http_free(r);
+    }
+    http3_close(h);
+    wire_over = 1;
+    thread_wait(w);
+    say("the end");
+    h = http3_open(at);
+    server_stop();
+    time_sleep(50);
+    thread_wait(server);
+    http_set_timeout(2000);
+    http3_ask(h, "GET", "/hello", "", "");
+    print(failed());
+    http3_close(h);
+    return 0;
+}

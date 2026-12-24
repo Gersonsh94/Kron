@@ -302,6 +302,21 @@ fn sc_in_store(chain: i64, store: i64) -> i64 {
 // somebody this system trusts, and in its time
 fn sc_trusted(c: i64) -> i64 {
     var cert: [i64; 1];
+    var ok: i64 = 0;
+    cert[0] = 0;
+    raw {
+        // SECPKG_ATTR_REMOTE_CERT_CONTEXT
+        if QueryContextAttributesW(c + SH_CTX, 0x53, &cert[0]) != 0 || cert[0] == 0 { return 0; }
+        ok = sc_good(cert[0], c + SH_NAME, peek(cert[0] + 32), peek(c + SH_STORE));
+        CertFreeCertificateContext(cert[0]);
+    }
+    if failed() { return 0; }
+    return ok;
+}
+
+// the same for a certificate, a name in UTF-16, a store with those that sign
+// it on the way, and one with the program's own authorities (0: none)
+fn sc_good(cert: i64, name: i64, rest: i64, own: i64) -> i64 {
     var chain: [i64; 1];
     var para: [i64; 4];
     var usage: [i64; 1];
@@ -309,18 +324,15 @@ fn sc_trusted(c: i64) -> i64 {
     var policy: [i64; 2];
     var status: [i64; 3];
     var ok: i64 = 0;
-    cert[0] = 0;
     chain[0] = 0;
     raw {
-        // SECPKG_ATTR_REMOTE_CERT_CONTEXT
-        if QueryContextAttributesW(c + SH_CTX, 0x53, &cert[0]) != 0 || cert[0] == 0 { return 0; }
         usage[0] = "1.3.6.1.5.5.7.3.1";      // for a server
         para[0] = 32;
         para[2] = 1;
         para[3] = &usage[0];
-        if CertGetCertificateChain(0, cert[0], 0, peek(cert[0] + 32), &para[0], 0, 0, &chain[0]) != 0 && chain[0] != 0 {
+        if CertGetCertificateChain(0, cert, 0, rest, &para[0], 0, 0, &chain[0]) != 0 && chain[0] != 0 {
             extra[0] = 24 | (2 << 32);       // AUTHTYPE_SERVER
-            extra[2] = c + SH_NAME;
+            extra[2] = name;
             policy[0] = 16;
             policy[1] = &extra[0];
             status[0] = 24;
@@ -333,24 +345,23 @@ fn sc_trusted(c: i64) -> i64 {
             }
             CertFreeCertificateChain(chain[0]);
         }
-        if ok == 0 && peek(c + SH_STORE) != 0 {
+        if ok == 0 && own != 0 {
             // or by one of the program's own: a chain that has it, whose only
             // fault is that Windows does not know who signs
             chain[0] = 0;
-            if CertGetCertificateChain(0, cert[0], 0, peek(c + SH_STORE), &para[0], 0, 0, &chain[0]) != 0 && chain[0] != 0 {
+            if CertGetCertificateChain(0, cert, 0, own, &para[0], 0, 0, &chain[0]) != 0 && chain[0] != 0 {
                 extra[0] = 24 | (2 << 32);
                 extra[1] = 0x100;            // an unknown CA is no fault
-                extra[2] = c + SH_NAME;
+                extra[2] = name;
                 policy[0] = 16 | (0x10 << 32);
                 policy[1] = &extra[0];
                 status[0] = 24;
                 if CertVerifyCertificateChainPolicy(4, chain[0], &policy[0], &status[0]) != 0 {
-                    ok = ((status[0] >> 32) & 0xFFFFFFFF) == 0 && sc_in_store(chain[0], peek(c + SH_STORE));
+                    ok = ((status[0] >> 32) & 0xFFFFFFFF) == 0 && sc_in_store(chain[0], own);
                 }
                 CertFreeCertificateChain(chain[0]);
             }
         }
-        CertFreeCertificateContext(cert[0]);
     }
     if failed() { return 0; }
     return ok;

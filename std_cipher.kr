@@ -1,0 +1,971 @@
+kron_program
+kron_domain std_cipher;
+kron_imports
+acquire_domain "std_openssl.kr";
+acquire_domain "std_tls_win.kr";
+acquire_domain "std_schannel.kr";
+acquire_domain "std_http_text.kr";
+acquire_domain "std_deflate.kr";
+acquire_domain "std_file.kr";
+acquire_domain "std_list.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- the pieces of cryptography that QUIC's handshake
+// (std_quic) is made of. None is Kron's: OpenSSL's libcrypto does them on
+// Linux and macOS, CNG (bcrypt.dll) on Windows. Programs do not call this
+// module. Addresses and lengths everywhere; 1 is well, 0 is not.
+//
+//   cy_ready()                     1 when the system has them
+//   cy_sha256(p, n, out)           32 bytes at out
+//   cy_hmac(key, kn, p, n, out)    HMAC-SHA256
+//   cy_aead(key, seal)             AES-128-GCM for one direction: a number
+//   cy_seal(h, nonce, ad, an, p, n, out)     n + 16 bytes at out
+//   cy_open(h, nonce, ad, an, p, n, out)     n - 16 of them, checked
+//   cy_block(key)                  AES-128 a block at a time: a number
+//   cy_mask(h, in, out)            one block
+//   cy_free(h)                     of either
+//   cy_dh(group)                   half a key exchange: 29 X25519, 23 P-256;
+//                                  0 when this system lacks it
+//   cy_dh_public(h, out)           what is sent; its length
+//   cy_dh_shared(h, p, n, out)     32 bytes from what the other sent
+//   cy_dh_free(h)
+//   cy_signer(leaf, k8)            a key (DER texts of the certificate and of
+//                                  the key, PKCS#8): a number
+//   cy_scheme(h)                   TLS's number for its signatures
+//   cy_sign(h, p, n, out)          a signature of up to 1024 bytes; length
+//   cy_signer_free(h)
+//   cy_verify(leaf, scheme, p, n, sig, sn)
+//   cy_trust(file)                 one more authority to believe
+//   cy_trusted(chain, host)        a list of DER texts, the server's first
+// =========================================================================
+
+extern "libcrypto.so.3", "libcrypto.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/lib/libcrypto.46.dylib" {
+    fn EVP_sha256() -> i64;
+    fn EVP_sha384() -> i64;
+    fn EVP_Digest(p: i64, n: i64, out: i64, len: i64, kind: i64, e: i64) -> i32;
+    fn HMAC(kind: i64, key: i64, kn: i32, p: i64, n: i64, out: i64, len: i64) -> i64;
+    fn EVP_aes_128_gcm() -> i64;
+    fn EVP_aes_128_ecb() -> i64;
+    fn EVP_CIPHER_CTX_new() -> i64;
+    fn EVP_CIPHER_CTX_free(c: i64);
+    fn EVP_CIPHER_CTX_ctrl(c: i64, what: i32, n: i32, p: i64) -> i32;
+    fn EVP_CIPHER_CTX_set_padding(c: i64, on: i32) -> i32;
+    fn EVP_CipherInit_ex(c: i64, kind: i64, e: i64, key: i64, iv: i64, enc: i32) -> i32;
+    fn EVP_CipherUpdate(c: i64, out: i64, len: i64, p: i64, n: i32) -> i32;
+    fn EVP_CipherFinal_ex(c: i64, out: i64, len: i64) -> i32;
+    fn EVP_PKEY_new_raw_private_key(kind: i32, e: i64, p: i64, n: i64) -> i64;
+    fn EVP_PKEY_new_raw_public_key(kind: i32, e: i64, p: i64, n: i64) -> i64;
+    fn EVP_PKEY_get_raw_public_key(k: i64, out: i64, len: i64) -> i32;
+    fn EVP_PKEY_free(k: i64);
+    fn EVP_PKEY_CTX_new(k: i64, e: i64) -> i64;
+    fn EVP_PKEY_CTX_free(c: i64);
+    fn EVP_PKEY_CTX_ctrl(c: i64, kind: i32, op: i32, cmd: i32, n: i32, p: i64) -> i32;
+    fn EVP_PKEY_derive_init(c: i64) -> i32;
+    fn EVP_PKEY_derive_set_peer(c: i64, k: i64) -> i32;
+    fn EVP_PKEY_derive(c: i64, out: i64, len: i64) -> i32;
+    fn EC_KEY_new_by_curve_name(id: i32) -> i64;
+    fn EC_KEY_generate_key(k: i64) -> i32;
+    fn EC_KEY_get0_public_key(k: i64) -> i64;
+    fn EC_KEY_get0_group(k: i64) -> i64;
+    fn EC_KEY_free(k: i64);
+    fn EC_POINT_new(g: i64) -> i64;
+    fn EC_POINT_free(p: i64);
+    fn EC_POINT_point2oct(g: i64, p: i64, form: i32, out: i64, n: i64, bn: i64) -> i64;
+    fn EC_POINT_oct2point(g: i64, p: i64, at: i64, n: i64, bn: i64) -> i32;
+    fn ECDH_compute_key(out: i64, n: i64, peer: i64, k: i64, kdf: i64) -> i32;
+    fn d2i_AutoPrivateKey(out: i64, at: i64, n: i64) -> i64;
+    fn d2i_X509(out: i64, at: i64, n: i64) -> i64;
+    fn X509_get_pubkey(x: i64) -> i64;
+    fn X509_free(x: i64);
+    fn EVP_MD_CTX_new() -> i64;
+    fn EVP_MD_CTX_free(c: i64);
+    fn EVP_DigestSignInit(c: i64, pctx: i64, md: i64, e: i64, k: i64) -> i32;
+    fn EVP_DigestSign(c: i64, out: i64, len: i64, p: i64, n: i64) -> i32;
+    fn EVP_DigestVerifyInit(c: i64, pctx: i64, md: i64, e: i64, k: i64) -> i32;
+    fn EVP_DigestVerify(c: i64, sig: i64, sn: i64, p: i64, n: i64) -> i32;
+    fn X509_STORE_new() -> i64;
+    fn X509_STORE_set_default_paths(s: i64) -> i32;
+    fn X509_STORE_load_locations(s: i64, file: i64, dir: i64) -> i32;
+    fn X509_STORE_CTX_new() -> i64;
+    fn X509_STORE_CTX_free(c: i64);
+    fn X509_STORE_CTX_init(c: i64, s: i64, leaf: i64, rest: i64) -> i32;
+    fn X509_STORE_CTX_set_default(c: i64, name: i64) -> i32;
+    fn X509_STORE_CTX_get0_param(c: i64) -> i64;
+    fn X509_verify_cert(c: i64) -> i32;
+    fn OPENSSL_sk_new_null() -> i64;
+    fn OPENSSL_sk_push(s: i64, x: i64) -> i32;
+    fn OPENSSL_sk_free(s: i64);
+    fn OPENSSL_sk_num(s: i64) -> i32;
+    fn OPENSSL_sk_pop(s: i64) -> i64;
+}
+
+extern "bcrypt.dll" {
+    fn BCryptOpenAlgorithmProvider(out: i64, id: i64, who: i64, flags: u32) -> u32;
+    fn BCryptSetProperty(h: i64, name: i64, p: i64, n: u32, flags: u32) -> u32;
+    fn BCryptHash(alg: i64, key: i64, kn: u32, p: i64, n: u32, out: i64, on: u32) -> u32;
+    fn BCryptGenerateSymmetricKey(alg: i64, out: i64, obj: i64, on: u32, p: i64, n: u32, flags: u32) -> u32;
+    fn BCryptEncrypt(k: i64, p: i64, n: u32, info: i64, iv: i64, ivn: u32, out: i64, on: u32, len: i64, flags: u32) -> u32;
+    fn BCryptDecrypt(k: i64, p: i64, n: u32, info: i64, iv: i64, ivn: u32, out: i64, on: u32, len: i64, flags: u32) -> u32;
+    fn BCryptDestroyKey(k: i64) -> u32;
+    fn BCryptGenerateKeyPair(alg: i64, out: i64, bits: u32, flags: u32) -> u32;
+    fn BCryptFinalizeKeyPair(k: i64, flags: u32) -> u32;
+    fn BCryptExportKey(k: i64, with: i64, kind: i64, out: i64, n: u32, len: i64, flags: u32) -> u32;
+    fn BCryptImportKeyPair(alg: i64, with: i64, kind: i64, out: i64, p: i64, n: u32, flags: u32) -> u32;
+    fn BCryptSecretAgreement(k: i64, peer: i64, out: i64, flags: u32) -> u32;
+    fn BCryptDeriveKey(s: i64, kdf: i64, list: i64, out: i64, n: u32, len: i64, flags: u32) -> u32;
+    fn BCryptDestroySecret(s: i64) -> u32;
+    fn BCryptSignHash(k: i64, pad: i64, p: i64, n: u32, out: i64, on: u32, len: i64, flags: u32) -> u32;
+    fn BCryptVerifySignature(k: i64, pad: i64, p: i64, n: u32, sig: i64, sn: u32, flags: u32) -> u32;
+}
+
+const CY_LOCK: i64 = 28;
+
+shared var cy_state: i64;                // 0 not looked yet, 1 there, 2 not
+shared var cy_sha: i64;                  // CNG's providers
+shared var cy_mac: i64;
+shared var cy_sha3: i64;                 // SHA-384
+shared var cy_gcm: i64;
+shared var cy_ecb: i64;
+shared var cy_p256: i64;
+shared var cy_x: i64;                    // X25519, 0 when it is not there
+shared var cy_x_turned: i64;             // its secrets come backwards
+shared var cy_store: i64;                // who is believed
+
+// a block for one key: what it is, then the system's own
+const CK_KIND: i64 = 0;                  // 1 AEAD, 2 block, 29 and 23 halves,
+const CK_H: i64 = 8;                     // or a signature's scheme
+const CK_SEAL: i64 = 16;
+const CK_ROOM: i64 = 24;                 // for X25519: our public half
+const CK_SIZE: i64 = 64;
+
+fn cy_new(kind: i64, h: i64, seal: i64) -> i64 {
+    var k: i64 = df_mem(CK_SIZE);
+    if k == 0 { return 0; }
+    raw {
+        hp_zero(k, CK_SIZE);
+        poke(k + CK_KIND, kind);
+        poke(k + CK_H, h);
+        poke(k + CK_SEAL, seal);
+    }
+    return k;
+}
+
+fn cy_wide(x: i64, buf: i64) -> i64 {
+    raw { return hp_to_utf16(text_view(x), text_len(x), buf, 80); }
+    return 0;
+}
+
+// a provider of CNG's, with a property set when what is not ""
+fn cy_provider(id: i64, name: i64, what: i64, flags: i64) -> i64 {
+    var h: [i64; 1];
+    var a: [i64; 24];
+    var b: [i64; 24];
+    var n: i64 = 0;
+    h[0] = 0;
+    raw {
+        cy_wide(id, &a[0]);
+        if BCryptOpenAlgorithmProvider(&h[0], &a[0], 0, flags) != 0 { return 0; }
+        if text_len(what) > 0 {
+            hp_zero(&b[0], 192);
+            cy_wide(name, &a[0]);
+            cy_wide(what, &b[0]);
+            n = (text_len(what) + 1) * 2;
+            if BCryptSetProperty(h[0], &a[0], &b[0], n, 0) != 0 { return 0; }
+        }
+    }
+    return h[0];
+}
+
+fn cy_ready() -> i64 {
+    lock_take(CY_LOCK);
+    if cy_state == 0 {
+        cy_state = 2;
+        if target_os() == 1 {
+            cy_sha = cy_provider("SHA256", "", "", 0);
+            cy_mac = cy_provider("SHA256", "", "", 8);
+            cy_sha3 = cy_provider("SHA384", "", "", 0);
+            cy_gcm = cy_provider("AES", "ChainingMode", "ChainingModeGCM", 0);
+            cy_ecb = cy_provider("AES", "ChainingMode", "ChainingModeECB", 0);
+            cy_p256 = cy_provider("ECDH_P256", "", "", 0);
+            cy_x = cy_provider("ECDH", "ECCCurveName", "curve25519", 0);
+            if cy_x != 0 { cy_try_x(); }
+            if failed() == 0 && cy_sha != 0 && cy_mac != 0 && cy_gcm != 0 && cy_ecb != 0 && cy_p256 != 0 { cy_state = 1; }
+        } else {
+            var h: i64 = 0;
+            raw { h = EVP_aes_128_gcm(); }
+            if failed() == 0 && h != 0 { cy_state = 1; }
+        }
+    }
+    lock_give(CY_LOCK);
+    return cy_state == 1;
+}
+
+// ------------------------------------------------------------- hashes ---
+
+fn cy_sha256(p: i64, n: i64, out: i64) -> i64 {
+    var r: i64 = 0;
+    raw {
+        if target_os() == 1 { return BCryptHash(cy_sha, 0, 0, p, n, out, 32) == 0; }
+        r = EVP_Digest(p, n, out, 0, EVP_sha256(), 0);
+    }
+    return r == 1;
+}
+
+fn cy_hmac(key: i64, kn: i64, p: i64, n: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var r: i64 = 0;
+    raw {
+        if target_os() == 1 { return BCryptHash(cy_mac, key, kn, p, n, out, 32) == 0; }
+        r = HMAC(EVP_sha256(), key, kn, p, n, out, &len[0]);
+    }
+    return r != 0;
+}
+
+// ------------------------------------------------------------ ciphers ---
+
+fn cy_aead(key: i64, seal: i64) -> i64 {
+    var h: [i64; 1];
+    h[0] = 0;
+    raw {
+        if target_os() == 1 {
+            if BCryptGenerateSymmetricKey(cy_gcm, &h[0], 0, 0, key, 16, 0) != 0 { return 0; }
+        } else {
+            h[0] = EVP_CIPHER_CTX_new();
+            EVP_CipherInit_ex(h[0], EVP_aes_128_gcm(), 0, key, 0, seal);
+        }
+    }
+    return cy_new(1, h[0], seal);
+}
+
+fn cy_block(key: i64) -> i64 {
+    var h: [i64; 1];
+    h[0] = 0;
+    raw {
+        if target_os() == 1 {
+            if BCryptGenerateSymmetricKey(cy_ecb, &h[0], 0, 0, key, 16, 0) != 0 { return 0; }
+        } else {
+            h[0] = EVP_CIPHER_CTX_new();
+            EVP_CipherInit_ex(h[0], EVP_aes_128_ecb(), 0, key, 0, 1);
+            EVP_CIPHER_CTX_set_padding(h[0], 0);
+        }
+    }
+    return cy_new(2, h[0], 1);
+}
+
+fn cy_free(k: i64) -> i64 {
+    if k == 0 { return 0; }
+    raw {
+        if target_os() == 1 { BCryptDestroyKey(peek(k + CK_H)); } else { EVP_CIPHER_CTX_free(peek(k + CK_H)); }
+        hp_zero(k, CK_SIZE);
+    }
+    df_drop(k);
+    return 1;
+}
+
+// CNG's description of a sealed piece
+fn cy_info(info: i64, nonce: i64, ad: i64, an: i64, tag: i64) -> i64 {
+    raw {
+        hp_zero(info, 88);
+        poke(info, 88 | (1 << 32));
+        poke(info + 8, nonce);
+        poke(info + 16, 12);
+        poke(info + 24, ad);
+        poke(info + 32, an);
+        poke(info + 40, tag);
+        poke(info + 48, 16);
+    }
+    return info;
+}
+
+fn cy_seal(k: i64, nonce: i64, ad: i64, an: i64, p: i64, n: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var info: [i64; 11];
+    var r: i64 = 0;
+    raw {
+        var h: i64 = peek(k + CK_H);
+        if target_os() == 1 {
+            cy_info(&info[0], nonce, ad, an, out + n);
+            return BCryptEncrypt(h, p, n, &info[0], 0, 0, out, n, &len[0], 0) == 0;
+        }
+        EVP_CipherInit_ex(h, 0, 0, 0, nonce, 1);
+        EVP_CipherUpdate(h, 0, &len[0], ad, an);
+        r = EVP_CipherUpdate(h, out, &len[0], p, n);
+        EVP_CipherFinal_ex(h, out + n, &len[0]);
+        EVP_CIPHER_CTX_ctrl(h, 16, 16, out + n);
+    }
+    return r == 1;
+}
+
+fn cy_open(k: i64, nonce: i64, ad: i64, an: i64, p: i64, n: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var info: [i64; 11];
+    var r: i64 = 0;
+    if n < 16 { return 0; }
+    raw {
+        var h: i64 = peek(k + CK_H);
+        if target_os() == 1 {
+            cy_info(&info[0], nonce, ad, an, p + n - 16);
+            return BCryptDecrypt(h, p, n - 16, &info[0], 0, 0, out, n - 16, &len[0], 0) == 0;
+        }
+        EVP_CipherInit_ex(h, 0, 0, 0, nonce, 0);
+        EVP_CipherUpdate(h, 0, &len[0], ad, an);
+        EVP_CipherUpdate(h, out, &len[0], p, n - 16);
+        EVP_CIPHER_CTX_ctrl(h, 17, 16, p + n - 16);
+        r = EVP_CipherFinal_ex(h, out + n - 16, &len[0]);
+    }
+    return r == 1;
+}
+
+fn cy_mask(k: i64, from: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var r: i64 = 0;
+    raw {
+        var h: i64 = peek(k + CK_H);
+        if target_os() == 1 { return BCryptEncrypt(h, from, 16, 0, 0, 0, out, 16, &len[0], 0) == 0; }
+        r = EVP_CipherUpdate(h, out, &len[0], from, 16);
+    }
+    return r == 1;
+}
+
+// ------------------------------------------------------- key exchange ---
+
+// CNG gives and takes an elliptic half as magic, length, X, Y
+fn cy_blob(b: i64, magic: i64, p: i64, n: i64) -> i64 {
+    raw {
+        hp_zero(b, 104);
+        poke(b, magic | (32 << 32));
+        hp_copy(b + 8, p, n);
+    }
+    return 72;
+}
+
+fn cy_dh(group: i64) -> i64 {
+    var h: [i64; 1];
+    var key: [i64; 4];
+    h[0] = 0;
+    raw {
+        if target_os() == 1 {
+            var alg: i64 = cy_p256;
+            if group == 29 { alg = cy_x; }
+            if alg == 0 { return 0; }
+            var bits: i64 = 256;
+            if group == 29 { bits = 255; }
+            if BCryptGenerateKeyPair(alg, &h[0], bits, 0) != 0 { return 0; }
+            if BCryptFinalizeKeyPair(h[0], 0) != 0 { return 0; }
+        } else if group == 29 {
+            ht_random(&key[0], 32);
+            h[0] = EVP_PKEY_new_raw_private_key(1034, 0, &key[0], 32);
+            hp_zero(&key[0], 32);
+        } else {
+            h[0] = EC_KEY_new_by_curve_name(415);
+            if h[0] != 0 { if EC_KEY_generate_key(h[0]) != 1 { return 0; } }
+        }
+    }
+    if failed() || h[0] == 0 { return 0; }
+    return cy_new(group, h[0], 0);
+}
+
+fn cy_dh_public(k: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var b: [i64; 16];
+    var kind: [i64; 8];
+    raw {
+        var h: i64 = peek(k + CK_H);
+        var x: i64 = peek(k + CK_KIND) == 29;
+        if target_os() == 1 {
+            cy_wide("ECCPUBLICBLOB", &kind[0]);
+            if BCryptExportKey(h, 0, &kind[0], &b[0], 128, &len[0], 0) != 0 { return 0; }
+            if x {
+                hp_copy(out, &b[1], 32);
+                return 32;
+            }
+            poke8(out, 4);
+            hp_copy(out + 1, &b[1], 64);
+            return 65;
+        }
+        if x {
+            len[0] = 32;
+            if EVP_PKEY_get_raw_public_key(h, out, &len[0]) != 1 { return 0; }
+            return 32;
+        }
+        return EC_POINT_point2oct(EC_KEY_get0_group(h), EC_KEY_get0_public_key(h), 4, out, 65, 0);
+    }
+    return 0;
+}
+
+fn cy_dh_shared(k: i64, p: i64, n: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var peer: [i64; 1];
+    var r: i64 = 0;
+    var i: i64 = 0;
+    peer[0] = 0;
+    raw {
+        var h: i64 = peek(k + CK_H);
+        var x: i64 = peek(k + CK_KIND) == 29;
+        if x && n != 32 { return 0; }
+        if x == 0 { if n != 65 || peek8(p) != 4 { return 0; } }
+        if target_os() == 1 {
+            var b: [i64; 16];
+            var kind: [i64; 8];
+            var alg: i64 = cy_p256;
+            if x { cy_blob(&b[0], 0x504B4345, p, 32); alg = cy_x; } else { cy_blob(&b[0], 0x314B4345, p + 1, 64); }
+            cy_wide("ECCPUBLICBLOB", &kind[0]);
+            if BCryptImportKeyPair(alg, 0, &kind[0], &peer[0], &b[0], 72, 0) != 0 { return 0; }
+            r = cy_agree(h, peer[0], out);
+            BCryptDestroyKey(peer[0]);
+            if r && x && cy_x_turned { cy_turn(out); }
+        } else if x {
+            peer[0] = EVP_PKEY_new_raw_public_key(1034, 0, p, 32);
+            var c: i64 = EVP_PKEY_CTX_new(h, 0);
+            len[0] = 32;
+            if peer[0] != 0 && c != 0 {
+                if EVP_PKEY_derive_init(c) == 1 {
+                    if EVP_PKEY_derive_set_peer(c, peer[0]) == 1 { r = EVP_PKEY_derive(c, out, &len[0]) == 1; }
+                }
+            }
+            if c != 0 { EVP_PKEY_CTX_free(c); }
+            if peer[0] != 0 { EVP_PKEY_free(peer[0]); }
+            ERR_clear_error();
+        } else {
+            var g: i64 = EC_KEY_get0_group(h);
+            var pt: i64 = EC_POINT_new(g);
+            // a point off the curve is refused here
+            if EC_POINT_oct2point(g, pt, p, n, 0) == 1 { r = ECDH_compute_key(out, 32, pt, h, 0) == 32; }
+            EC_POINT_free(pt);
+            ERR_clear_error();
+        }
+        if r {
+            // all zeros is what a wrong half gives
+            i = peek(out) | peek(out + 8) | peek(out + 16) | peek(out + 24);
+            if i == 0 { return 0; }
+        }
+    }
+    return r;
+}
+
+fn cy_dh_free(k: i64) -> i64 {
+    if k == 0 { return 0; }
+    raw {
+        if target_os() == 1 { BCryptDestroyKey(peek(k + CK_H)); }
+        else if peek(k + CK_KIND) == 29 { EVP_PKEY_free(peek(k + CK_H)); }
+        else { EC_KEY_free(peek(k + CK_H)); }
+    }
+    df_drop(k);
+    return 1;
+}
+
+// CNG's secret of two halves, as the standards write it
+fn cy_agree(h: i64, peer: i64, out: i64) -> i64 {
+    var s: [i64; 1];
+    var len: [i64; 1];
+    var kdf: [i64; 8];
+    var r: i64 = 0;
+    s[0] = 0;
+    raw {
+        if BCryptSecretAgreement(h, peer, &s[0], 0) != 0 { return 0; }
+        cy_wide("TRUNCATE", &kdf[0]);
+        r = BCryptDeriveKey(s[0], &kdf[0], 0, out, 32, &len[0], 0) == 0;
+        BCryptDestroySecret(s[0]);
+    }
+    if r { cy_turn(out); }                   // it gives the last byte first
+    return r;
+}
+
+fn cy_turn(p: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < 16 {
+            var t: i64 = peek8(p + i);
+            poke8(p + i, peek8(p + 31 - i));
+            poke8(p + 31 - i, t);
+            i = i + 1;
+        }
+    }
+    return 1;
+}
+
+// Windows' curve25519 against an exchange whose result is known: which way
+// round its secrets come, or that it is not to be used (cy_x 0)
+fn cy_try_x() -> i64 {
+    var key: i64 = tw_bytes("907a74bcf244501ab03a522cd84d82d706c2fc37f7e7482788030dc2bb912e5b");
+    var pub: i64 = tw_bytes("12ed6a4de08d1d57e6622d6ecdb1ef1fdc458f67902c8b9f4813b5db3e663757");
+    var peer: i64 = tw_bytes("c026fe3bd75f703a8d8806423db0263830472597972525bd8f2b4c4383a50946");
+    var good: i64 = tw_bytes("02bb4fffc90f91716ee56f2ef8947ab4bbb549b3a27a78d9fdc044d05f87ba17");
+    var b: [i64; 16];
+    var kind: [i64; 8];
+    var h: [i64; 1];
+    var o: [i64; 1];
+    var out: [i64; 4];
+    var ok: i64 = 0;
+    h[0] = 0;
+    o[0] = 0;
+    raw {
+        hp_zero(&b[0], 128);
+        b[0] = 0x564B4345 | (32 << 32);
+        hp_copy(&b[1], text_view(pub), 32);
+        hp_copy(&b[9], text_view(key), 32);
+        cy_wide("ECCPRIVATEBLOB", &kind[0]);
+        if BCryptImportKeyPair(cy_x, 0, &kind[0], &h[0], &b[0], 104, 0) == 0 {
+            cy_blob(&b[0], 0x504B4345, text_view(peer), 32);
+            cy_wide("ECCPUBLICBLOB", &kind[0]);
+            if BCryptImportKeyPair(cy_x, 0, &kind[0], &o[0], &b[0], 72, 0) == 0 {
+                if cy_agree(h[0], o[0], &out[0]) {
+                    if df_same(&out[0], text_view(good), 32) == 32 {
+                        ok = 1;
+                    } else {
+                        cy_turn(&out[0]);
+                        if df_same(&out[0], text_view(good), 32) == 32 {
+                            ok = 1;
+                            cy_x_turned = 1;
+                        }
+                    }
+                }
+                BCryptDestroyKey(o[0]);
+            }
+            BCryptDestroyKey(h[0]);
+        }
+    }
+    text_free(key);
+    text_free(pub);
+    text_free(peer);
+    text_free(good);
+    if failed() { ok = 0; }
+    if ok == 0 { cy_x = 0; }
+    return ok;
+}
+
+// --------------------------------------------------------- signatures ---
+
+// the public key of a certificate: 1 RSA, 256 and 384 the elliptic ones,
+// 0 another; and its bits, a new text
+fn cy_public(leaf: i64) -> (i64, i64) {
+    var a: i64 = 0;
+    var n: i64 = 0;
+    a, n = tw_der(leaf, 0);
+    a, n = tw_der(leaf, a);
+    var k: i64 = 5;
+    if n > 0 && text_at(leaf, a) == 160 { k = 6; }
+    a, n = tw_der(leaf, tw_child(leaf, a, n, k));
+    var bits: i64 = tw_inside(leaf, tw_child(leaf, a, n, 1));
+    a, n = tw_der(leaf, tw_child(leaf, a, n, 0));
+    var kind: i64 = tw_inside(leaf, tw_child(leaf, a, n, 0));
+    var curve: i64 = tw_inside(leaf, tw_child(leaf, a, n, 1));
+    var rsa: i64 = tw_bytes("2a864886f70d010101");
+    var ec: i64 = tw_bytes("2a8648ce3d0201");
+    var p256: i64 = tw_bytes("2a8648ce3d030107");
+    var p384: i64 = tw_bytes("2b81040022");
+    var r: i64 = 0;
+    if text_same(kind, rsa) { r = 1; }
+    if text_same(kind, ec) && text_same(curve, p256) { r = 256; }
+    if text_same(kind, ec) && text_same(curve, p384) { r = 384; }
+    text_free(kind);
+    text_free(curve);
+    text_free(rsa);
+    text_free(ec);
+    text_free(p256);
+    text_free(p384);
+    return r, bits;
+}
+
+fn cy_scheme_of(kind: i64) -> i64 {
+    if kind == 1 { return 0x0804; }          // rsa_pss_rsae_sha256
+    if kind == 256 { return 0x0403; }        // ecdsa_secp256r1_sha256
+    if kind == 384 { return 0x0503; }
+    return 0;
+}
+
+// a DER number at b, as long as `want` says (0: as it is), without the zero
+// that keeps it positive; its length
+fn cy_number(d: i64, i: i64, b: i64, want: i64) -> i64 {
+    var a: i64 = 0;
+    var n: i64 = 0;
+    a, n = tw_der(d, i);
+    while n > 1 && text_at(d, a) == 0 {
+        a = a + 1;
+        n = n - 1;
+    }
+    if n < 0 || n > 1024 { return 0; }
+    var pad: i64 = 0;
+    if want > n { pad = want - n; }
+    raw {
+        hp_zero(b, pad);
+        hp_copy(b + pad, text_view(d) + a, n);
+    }
+    return n + pad;
+}
+
+// CNG's blob of an RSA key at b: public from a SEQUENCE { n, e }, private
+// from { 0, n, e, d, p, q ... }; its length
+fn cy_rsa_blob(d: i64, private: i64, b: i64) -> i64 {
+    var a: i64 = 0;
+    var n: i64 = 0;
+    var at: i64 = b + 24;
+    var first: i64 = 0;
+    if private { first = 1; }
+    a, n = tw_der(d, 0);
+    raw {
+        hp_zero(b, 24);
+        var e: i64 = cy_number(d, tw_child(d, a, n, first + 1), at, 0);
+        at = at + e;
+        var m: i64 = cy_number(d, tw_child(d, a, n, first), at, 0);
+        at = at + m;
+        var p: i64 = 0;
+        var q: i64 = 0;
+        if private {
+            p = cy_number(d, tw_child(d, a, n, 4), at, 0);
+            at = at + p;
+            q = cy_number(d, tw_child(d, a, n, 5), at, 0);
+            at = at + q;
+        }
+        if e == 0 || m == 0 || (private && (p == 0 || q == 0)) { return 0; }
+        poke(b, (0x31415352 + (private << 24)) | ((m * 8) << 32));
+        poke(b + 8, e | (m << 32));
+        poke(b + 16, p | (q << 32));
+    }
+    return at - b;
+}
+
+// a key of CNG's for signatures; 0 when it is not taken
+fn cy_win_key(kind: i64, blob: i64, n: i64, private: i64) -> i64 {
+    var h: [i64; 1];
+    var what: [i64; 8];
+    var alg: i64 = 0;
+    var name: text = "RSA";
+    var form: text = "RSAPUBLICBLOB";
+    if kind == 256 { name = "ECDSA_P256"; }
+    if kind == 384 { name = "ECDSA_P384"; }
+    if kind == 1 && private { form = "RSAPRIVATEBLOB"; }
+    if kind != 1 { form = "ECCPUBLICBLOB"; if private { form = "ECCPRIVATEBLOB"; } }
+    h[0] = 0;
+    alg = cy_provider(name, "", "", 0);
+    if alg == 0 || n == 0 { return 0; }
+    raw {
+        cy_wide(form, &what[0]);
+        if BCryptImportKeyPair(alg, 0, &what[0], &h[0], blob, n, 0) != 0 { h[0] = 0; }
+    }
+    if failed() { return 0; }
+    return h[0];
+}
+
+fn cy_signer(leaf: i64, k8: i64) -> i64 {
+    var kind: i64 = 0;
+    var bits: i64 = 0;
+    var h: i64 = 0;
+    var at: [i64; 1];
+    kind, bits = cy_public(leaf);
+    if kind != 0 && target_os() == 1 {
+        var a: i64 = 0;
+        var n: i64 = 0;
+        a, n = tw_der(k8, 0);
+        var oct: i64 = tw_inside(k8, tw_child(k8, a, n, 2));
+        var room: [u8; 4096];
+        raw {
+            if kind == 1 {
+                n = cy_rsa_blob(oct, 1, &room[0]);
+            } else {
+                // SEQUENCE { 1, the number ... }; the point is the certificate's
+                var w: i64 = kind / 8;
+                var from: i64 = 0;
+                a, n = tw_der(oct, 0);
+                from = tw_child(oct, a, n, 1);
+                poke(&room[0], (0x32534345 + ((kind == 384) << 25)) | (w << 32));
+                n = 0;
+                if text_len(bits) == w * 2 + 2 && from >= 0 {
+                    hp_copy(&room[8], text_view(bits) + 2, w * 2);
+                    if cy_number(oct, from, &room[8] + w * 2, w) == w { n = 8 + w * 3; }
+                }
+            }
+            h = cy_win_key(kind, &room[0], n, 1);
+            hp_zero(&room[0], 4096);
+        }
+        text_free(oct);
+    } else if kind != 0 {
+        raw {
+            at[0] = text_view(k8);
+            h = d2i_AutoPrivateKey(0, &at[0], text_len(k8));
+            ERR_clear_error();
+        }
+    }
+    text_free(bits);
+    if failed() || h == 0 { return 0; }
+    return cy_new(cy_scheme_of(kind), h, 0);
+}
+
+fn cy_scheme(k: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(k + CK_KIND); }
+    return v;
+}
+
+fn cy_signer_free(k: i64) -> i64 {
+    if k == 0 { return 0; }
+    raw { if target_os() == 1 { BCryptDestroyKey(peek(k + CK_H)); } else { EVP_PKEY_free(peek(k + CK_H)); } }
+    df_drop(k);
+    return 1;
+}
+
+// the hash that a scheme signs, at out; its length
+fn cy_digest(scheme: i64, p: i64, n: i64, out: i64) -> i64 {
+    raw {
+        if scheme == 0x0503 {
+            if BCryptHash(cy_sha3, 0, 0, p, n, out, 48) != 0 { return 0; }
+            return 48;
+        }
+    }
+    if cy_sha256(p, n, out) == 0 { return 0; }
+    return 32;
+}
+
+// BCRYPT_PSS_PADDING_INFO: SHA-256, a salt as long
+fn cy_pss(pad: i64, name: i64) -> i64 {
+    cy_wide("SHA256", name);
+    raw {
+        poke(pad, name);
+        poke(pad + 8, 32);
+    }
+    return pad;
+}
+
+fn cy_sign(k: i64, p: i64, n: i64, out: i64) -> i64 {
+    var len: [i64; 1];
+    var scheme: i64 = cy_scheme(k);
+    var r: i64 = 0;
+    raw {
+        var h: i64 = peek(k + CK_H);
+        if target_os() == 1 {
+            var hash: [i64; 8];
+            var pad: [i64; 2];
+            var name: [i64; 8];
+            var hn: i64 = cy_digest(scheme, p, n, &hash[0]);
+            if scheme == 0x0804 {
+                if BCryptSignHash(h, cy_pss(&pad[0], &name[0]), &hash[0], hn, out, 1024, &len[0], 8) != 0 { return 0; }
+                return len[0] & 0xFFFFFFFF;
+            }
+            var rs: [u8; 128];
+            if BCryptSignHash(h, 0, &hash[0], hn, &rs[0], 128, &len[0], 0) != 0 { return 0; }
+            return cy_two(&rs[0], (len[0] & 0xFFFFFFFF) / 2, out);
+        }
+        var md: i64 = EVP_sha256();
+        if scheme == 0x0503 { md = EVP_sha384(); }
+        var c: i64 = EVP_MD_CTX_new();
+        var pc: [i64; 1];
+        pc[0] = 0;
+        len[0] = 1024;
+        if EVP_DigestSignInit(c, &pc[0], md, 0, h) == 1 {
+            if scheme == 0x0804 {
+                EVP_PKEY_CTX_ctrl(pc[0], -1, -1, 0x1001, 6, 0);      // PSS
+                EVP_PKEY_CTX_ctrl(pc[0], -1, -1, 0x1002, -1, 0);     // a salt as long as the hash
+            }
+            r = EVP_DigestSign(c, out, &len[0], p, n);
+        }
+        EVP_MD_CTX_free(c);
+        ERR_clear_error();
+    }
+    if r != 1 { return 0; }
+    return len[0];
+}
+
+// two numbers of w bytes as SEQUENCE { INTEGER, INTEGER } at out; its length
+fn cy_two(rs: i64, w: i64, out: i64) -> i64 {
+    var at: i64 = 2;
+    var i: i64 = 0;
+    raw {
+        while i < 2 {
+            var p: i64 = rs + i * w;
+            var n: i64 = w;
+            while n > 1 && peek8(p) == 0 { p = p + 1; n = n - 1; }
+            var more: i64 = peek8(p) >= 128;
+            poke8(out + at, 2);
+            poke8(out + at + 1, n + more);
+            poke8(out + at + 2, 0);
+            hp_copy(out + at + 2 + more, p, n);
+            at = at + 2 + more + n;
+            i = i + 1;
+        }
+        poke8(out, 48);
+        poke8(out + 1, at - 2);
+    }
+    return at;
+}
+
+fn cy_verify(leaf: i64, scheme: i64, p: i64, n: i64, sig: i64, sn: i64) -> i64 {
+    var kind: i64 = 0;
+    var bits: i64 = 0;
+    var r: i64 = 0;
+    kind, bits = cy_public(leaf);
+    if kind == 0 || cy_scheme_of(kind) != scheme {
+        text_free(bits);
+        return 0;
+    }
+    raw {
+        if target_os() == 1 {
+            var room: [u8; 4096];
+            var hash: [i64; 8];
+            var pad: [i64; 2];
+            var name: [i64; 8];
+            var hn: i64 = cy_digest(scheme, p, n, &hash[0]);
+            var h: i64 = 0;
+            if kind == 1 {
+                var key: i64 = text_new();
+                text_add(key, text_part(bits, 1, text_len(bits) - 1));
+                h = cy_win_key(1, &room[0], cy_rsa_blob(key, 0, &room[0]), 0);
+                text_free(key);
+                if h != 0 { r = BCryptVerifySignature(h, cy_pss(&pad[0], &name[0]), &hash[0], hn, sig, sn, 8) == 0; }
+            } else {
+                var w: i64 = kind / 8;
+                poke(&room[0], (0x31534345 + ((kind == 384) << 25)) | (w << 32));
+                if text_len(bits) == w * 2 + 2 {
+                    hp_copy(&room[8], text_view(bits) + 2, w * 2);
+                    h = cy_win_key(kind, &room[0], 8 + w * 2, 0);
+                }
+                var der: i64 = text_from_bytes(sig, sn);
+                var a: i64 = 0;
+                var l: i64 = 0;
+                a, l = tw_der(der, 0);
+                var ok: i64 = l > 0;
+                if ok { ok = cy_number(der, tw_child(der, a, l, 0), &room[0], w) == w && cy_number(der, tw_child(der, a, l, 1), &room[0] + w, w) == w; }
+                text_free(der);
+                if h != 0 && ok { r = BCryptVerifySignature(h, 0, &hash[0], hn, &room[0], w * 2, 0) == 0; }
+            }
+            if h != 0 { BCryptDestroyKey(h); }
+        } else {
+            var at: [i64; 1];
+            var pc: [i64; 1];
+            at[0] = text_view(leaf);
+            pc[0] = 0;
+            var x: i64 = d2i_X509(0, &at[0], text_len(leaf));
+            var pk: i64 = 0;
+            if x != 0 { pk = X509_get_pubkey(x); }
+            var md: i64 = EVP_sha256();
+            if scheme == 0x0503 { md = EVP_sha384(); }
+            var c: i64 = EVP_MD_CTX_new();
+            if pk != 0 {
+                if EVP_DigestVerifyInit(c, &pc[0], md, 0, pk) == 1 {
+                    if scheme == 0x0804 {
+                        EVP_PKEY_CTX_ctrl(pc[0], -1, -1, 0x1001, 6, 0);
+                        EVP_PKEY_CTX_ctrl(pc[0], -1, -1, 0x1002, -1, 0);
+                    }
+                    r = EVP_DigestVerify(c, sig, sn, p, n) == 1;
+                }
+                EVP_PKEY_free(pk);
+            }
+            EVP_MD_CTX_free(c);
+            if x != 0 { X509_free(x); }
+            ERR_clear_error();
+        }
+    }
+    text_free(bits);
+    if failed() { return 0; }
+    return r;
+}
+
+// -------------------------------------------------------- who to trust ---
+
+fn cy_roots() -> i64 {
+    if cy_store == 0 {
+        raw {
+            cy_store = X509_STORE_new();
+            X509_STORE_set_default_paths(cy_store);
+            X509_STORE_load_locations(cy_store, "/etc/ssl/cert.pem", 0);
+            ERR_clear_error();
+        }
+    }
+    return cy_store;
+}
+
+fn cy_trust(file: i64) -> i64 {
+    var n: i64 = 0;
+    var all: i64 = file_read_all(file);
+    if failed() { return 0; }
+    lock_take(CY_LOCK);
+    if target_os() == 1 {
+        var going: i64 = 1;
+        while going {
+            var der: i64 = tw_pem(all, "CERTIFICATE", n);
+            going = text_len(der) > 0;
+            if going {
+                var store: i64 = sc_store_add(cy_store, der);
+                if store != 0 { cy_store = store; n = n + 1; } else { going = 0; }
+            }
+            text_free(der);
+        }
+    } else {
+        var path: i64 = text(file);
+        raw {
+            n = X509_STORE_load_locations(cy_roots(), text_view(path), 0) == 1;
+            ERR_clear_error();
+        }
+        text_free(path);
+    }
+    lock_give(CY_LOCK);
+    text_free(all);
+    if failed() { return 0; }
+    return n > 0;
+}
+
+fn cy_trusted(chain: i64, name: i64) -> i64 {
+    var host: i64 = text(name);
+    var r: i64 = 0;
+    var i: i64 = 1;
+    lock_take(CY_LOCK);
+    raw {
+        if target_os() == 1 {
+            var wide: [i64; 130];
+            hp_to_utf16(text_view(host), text_len(host), &wide[0], 500);
+            var leaf: i64 = list_get(chain, 0);
+            var cert: i64 = CertCreateCertificateContext(1, text_view(leaf), text_len(leaf));
+            var rest: i64 = 0;
+            while i < list_len(chain) {
+                var s: i64 = sc_store_add(rest, list_get(chain, i));
+                if s != 0 { rest = s; }
+                i = i + 1;
+            }
+            if cert != 0 {
+                r = sc_good(cert, &wide[0], rest, cy_store);
+                CertFreeCertificateContext(cert);
+            }
+            if rest != 0 { CertCloseStore(rest, 0); }
+        } else {
+            var stack: i64 = OPENSSL_sk_new_null();
+            var x: i64 = cy_x509(list_get(chain, 0));
+            while i < list_len(chain) {
+                var up: i64 = cy_x509(list_get(chain, i));
+                if up != 0 { OPENSSL_sk_push(stack, up); }
+                i = i + 1;
+            }
+            var c: i64 = X509_STORE_CTX_new();
+            if x != 0 {
+                if X509_STORE_CTX_init(c, cy_roots(), x, stack) == 1 {
+                    X509_STORE_CTX_set_default(c, "ssl_server");
+                    var p: i64 = X509_STORE_CTX_get0_param(c);
+                    var named: i64 = 1;
+                    if X509_VERIFY_PARAM_set1_ip_asc(p, text_view(host)) != 1 {
+                        named = X509_VERIFY_PARAM_set1_host(p, text_view(host), text_len(host)) == 1 && text_len(host) > 0;
+                    }
+                    X509_VERIFY_PARAM_set_flags(p, 0x80000);
+                    if named { r = X509_verify_cert(c) == 1; }
+                }
+                X509_free(x);
+            }
+            X509_STORE_CTX_free(c);
+            while OPENSSL_sk_num(stack) > 0 { X509_free(OPENSSL_sk_pop(stack)); }
+            OPENSSL_sk_free(stack);
+            ERR_clear_error();
+        }
+    }
+    lock_give(CY_LOCK);
+    text_free(host);
+    if failed() { return 0; }
+    return r;
+}
+
+fn cy_x509(der: i64) -> i64 {
+    var at: [i64; 1];
+    var x: i64 = 0;
+    raw {
+        at[0] = text_view(der);
+        x = d2i_X509(0, &at[0], text_len(der));
+    }
+    return x;
+}

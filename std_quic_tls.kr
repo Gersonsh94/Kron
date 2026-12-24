@@ -1,0 +1,769 @@
+kron_program
+kron_domain std_quic_tls;
+kron_imports
+acquire_domain "std_cipher.kr";
+acquire_domain "std_ip.kr";
+kron_definitions
+
+// =========================================================================
+// Kron standard library -- TLS 1.3's handshake (RFC 8446) as QUIC carries
+// it (RFC 9001): messages without records, and the secrets handed over.
+// std_quic drives it; programs do not call this module.
+//
+//   qt_new(server)                 one side of one handshake
+//   qt_feed(t, level, p, n)        what came at that level (0 Initial, 1
+//                                  Handshake, 2 after it): 1, or 0 with the
+//                                  alert in QT_ALERT
+//   qt_begin(t)                    a client's first words
+//   QT_OUT + level * 8             a text: what is to be sent at that level
+//   QT_KEYS                        1 the handshake's secrets are there, 2 the
+//                                  connection's too, 3 the other side is
+//                                  proven
+//
+// One suite, AES-128-GCM with SHA-256, which every QUIC has to speak;
+// X25519, or P-256 for who asks with it alone; RSA and elliptic (P-256,
+// P-384) certificates. No tickets: a new connection is a whole handshake.
+// =========================================================================
+
+const QT_SERVER: i64 = 0;
+const QT_STEP: i64 = 8;                  // what is waited for: TS_
+const QT_KEYS: i64 = 16;
+const QT_ALERT: i64 = 24;
+const QT_SEEN: i64 = 32;                 // a text: every message so far
+const QT_DH: i64 = 40;
+const QT_GROUP: i64 = 48;
+const QT_SIGNER: i64 = 56;               // a server's; not ours to free
+const QT_CHAIN: i64 = 64;                // a list of DER texts: a server's own,
+                                         // or what the server showed
+const QT_ALPN: i64 = 72;                 // a text: what is spoken inside
+const QT_MINE: i64 = 80;                 // a text: our transport parameters
+const QT_THEIRS: i64 = 88;               // a text: theirs
+const QT_HOST: i64 = 96;                 // a text: a client's server
+const QT_AGAIN: i64 = 104;               // the other group was asked for
+const QT_COOKIE: i64 = 112;              // a text
+const QT_OUT: i64 = 120;                 // two texts
+const QT_IN: i64 = 136;                  // three texts
+const QT_SECRET: i64 = 160;              // the schedule's own, 32 bytes
+const QT_CHS: i64 = 192;                 // the client's and the server's, in the
+const QT_SHS: i64 = 224;                 // handshake
+const QT_CAPP: i64 = 256;                // and after it
+const QT_SAPP: i64 = 288;
+const QT_RANDOM: i64 = 320;
+const QT_SIZE: i64 = 352;
+
+const TS_CLIENT_HELLO: i64 = 1;
+const TS_FINISHED: i64 = 2;              // a server waits for the client's
+const TS_SERVER_HELLO: i64 = 3;
+const TS_EXTENSIONS: i64 = 4;
+const TS_CERTIFICATE: i64 = 5;
+const TS_PROOF: i64 = 6;
+const TS_SERVER_FINISHED: i64 = 7;
+const TS_DONE: i64 = 8;
+
+fn qt_get(t: i64, f: i64) -> i64 {
+    var v: i64 = 0;
+    raw { v = peek(t + f); }
+    return v;
+}
+
+fn qt_set(t: i64, f: i64, v: i64) -> i64 {
+    raw { poke(t + f, v); }
+    return v;
+}
+
+fn qt_new(server: i64) -> i64 {
+    var t: i64 = df_mem(QT_SIZE);
+    var i: i64 = 0;
+    if t == 0 { return 0; }
+    raw { hp_zero(t, QT_SIZE); }
+    qt_set(t, QT_SERVER, server);
+    qt_set(t, QT_SEEN, text_new());
+    qt_set(t, QT_THEIRS, text_new());
+    qt_set(t, QT_COOKIE, text_new());
+    qt_set(t, QT_HOST, text_new());
+    while i < 5 {
+        qt_set(t, QT_OUT + i * 8, text_new());
+        i = i + 1;
+    }
+    raw { ht_random(t + QT_RANDOM, 32); }
+    if server { qt_set(t, QT_STEP, TS_CLIENT_HELLO); } else { qt_set(t, QT_STEP, TS_SERVER_HELLO); }
+    return t;
+}
+
+fn qt_free(t: i64) -> i64 {
+    var i: i64 = 0;
+    if t == 0 { return 0; }
+    if qt_get(t, QT_DH) != 0 { cy_dh_free(qt_get(t, QT_DH)); }
+    if qt_get(t, QT_SERVER) == 0 && qt_get(t, QT_CHAIN) != 0 { list_free_texts(qt_get(t, QT_CHAIN)); }
+    text_free(qt_get(t, QT_SEEN));
+    text_free(qt_get(t, QT_THEIRS));
+    text_free(qt_get(t, QT_COOKIE));
+    text_free(qt_get(t, QT_HOST));
+    if qt_get(t, QT_MINE) != 0 { text_free(qt_get(t, QT_MINE)); }
+    while i < 5 {
+        text_free(qt_get(t, QT_OUT + i * 8));
+        i = i + 1;
+    }
+    raw { hp_zero(t, QT_SIZE); }
+    df_drop(t);
+    return 1;
+}
+
+// the alert that ends it: 40 handshake_failure, 42 bad_certificate, 47
+// illegal_parameter, 50 decode_error, 51 decrypt_error, 70 protocol_version,
+// 80 internal_error, 109 missing_extension, 120 no_application_protocol
+fn qt_no(t: i64, alert: i64) -> i64 {
+    if qt_get(t, QT_ALERT) == 0 { qt_set(t, QT_ALERT, alert); }
+    return 0;
+}
+
+// ------------------------------------------------------------ writing ---
+
+fn qt_raw(x: i64, p: i64, n: i64) -> i64 {
+    var part: i64 = 0;
+    raw { part = text_from_bytes(p, n); }
+    text_add(x, part);
+    text_free(part);
+    return 1;
+}
+
+fn qt_num(x: i64, v: i64, n: i64) -> i64 {
+    var i: i64 = n - 1;
+    while i >= 0 {
+        ht_byte(x, (v >> (i * 8)) & 255);
+        i = i - 1;
+    }
+    return 1;
+}
+
+// x with its length in n bytes before it
+fn qt_vec(out: i64, x: i64, n: i64) -> i64 {
+    qt_num(out, text_len(x), n);
+    text_add(out, x);
+    return 1;
+}
+
+// an extension; x is freed
+fn qt_ext(out: i64, kind: i64, x: i64) -> i64 {
+    qt_num(out, kind, 2);
+    qt_vec(out, x, 2);
+    text_free(x);
+    return 1;
+}
+
+// a whole message, seen and put in the way out; x is freed
+fn qt_say(t: i64, level: i64, kind: i64, x: i64) -> i64 {
+    var m: i64 = text_new();
+    ht_byte(m, kind);
+    qt_vec(m, x, 3);
+    text_add(qt_get(t, QT_SEEN), m);
+    text_add(qt_get(t, QT_OUT + level * 8), m);
+    text_free(m);
+    text_free(x);
+    return 1;
+}
+
+// ------------------------------------------------------------ reading ---
+
+// n bytes at i of x as a number, -1 when they are not there
+fn qt_at(x: i64, i: i64, n: i64) -> i64 {
+    var v: i64 = 0;
+    var k: i64 = 0;
+    if i < 0 || i + n > text_len(x) { return -1; }
+    while k < n {
+        v = (v << 8) | text_at(x, i + k);
+        k = k + 1;
+    }
+    return v;
+}
+
+// the extension of that kind among those that start at i (their length
+// first): where its content is and how long; -1 none, -2 malformed
+fn qt_find(x: i64, i: i64, kind: i64) -> (i64, i64) {
+    var all: i64 = qt_at(x, i, 2);
+    var at: i64 = i + 2;
+    if all < 0 || at + all > text_len(x) { return -2, 0; }
+    var end: i64 = at + all;
+    while at < end {
+        var k: i64 = qt_at(x, at, 2);
+        var n: i64 = qt_at(x, at + 2, 2);
+        if k < 0 || n < 0 || at + 4 + n > end { return -2, 0; }
+        if k == kind { return at + 4, n; }
+        at = at + 4 + n;
+    }
+    return -1, 0;
+}
+
+// is the two-byte number v in the n bytes at i?
+fn qt_has(x: i64, i: i64, n: i64, v: i64) -> i64 {
+    var at: i64 = i;
+    while at + 2 <= i + n {
+        if qt_at(x, at, 2) == v { return 1; }
+        at = at + 2;
+    }
+    return 0;
+}
+
+// ------------------------------------------------------ the schedule ---
+
+// HKDF-Expand-Label(secret, label, context, n), n at most 32
+fn qt_expand(secret: i64, label: i64, ctx: i64, ctxn: i64, out: i64, n: i64) -> i64 {
+    var x: i64 = text_new();
+    var full: [i64; 4];
+    qt_num(x, n, 2);
+    ht_byte(x, 6 + text_len(label));
+    text_add(x, "tls13 ");
+    text_add(x, label);
+    ht_byte(x, ctxn);
+    if ctxn > 0 { qt_raw(x, ctx, ctxn); }
+    ht_byte(x, 1);
+    raw {
+        cy_hmac(secret, 32, text_view(x), text_len(x), &full[0]);
+        hp_copy(out, &full[0], n);
+    }
+    text_free(x);
+    return 1;
+}
+
+// the hash of every message so far
+fn qt_hash(t: i64, out: i64) -> i64 {
+    var x: i64 = qt_get(t, QT_SEEN);
+    raw { return cy_sha256(text_view(x), text_len(x), out); }
+    return 0;
+}
+
+// the schedule one step on: with `ikm` (32 bytes)
+fn qt_next(t: i64, ikm: i64) -> i64 {
+    var none: [i64; 4];
+    var salt: [i64; 4];
+    raw {
+        cy_sha256(&none[0], 0, &none[0]);
+        qt_expand(t + QT_SECRET, "derived", &none[0], 32, &salt[0], 32);
+        cy_hmac(&salt[0], 32, ikm, 32, t + QT_SECRET);
+    }
+    return 1;
+}
+
+fn qt_zeros(p: i64) -> i64 {
+    raw { hp_zero(p, 32); }
+    return p;
+}
+
+// both hellos are seen: the handshake's secrets
+fn qt_hello_keys(t: i64, shared_key: i64) -> i64 {
+    var h: [i64; 4];
+    var z: [i64; 4];
+    raw {
+        qt_zeros(&z[0]);
+        cy_hmac(&z[0], 32, &z[0], 32, t + QT_SECRET);
+        qt_next(t, shared_key);
+        qt_hash(t, &h[0]);
+        qt_expand(t + QT_SECRET, "c hs traffic", &h[0], 32, t + QT_CHS, 32);
+        qt_expand(t + QT_SECRET, "s hs traffic", &h[0], 32, t + QT_SHS, 32);
+    }
+    qt_set(t, QT_KEYS, 1);
+    return 1;
+}
+
+// the server's Finished is seen: the connection's
+fn qt_app_keys(t: i64) -> i64 {
+    var h: [i64; 4];
+    var z: [i64; 4];
+    raw {
+        qt_zeros(&z[0]);
+        qt_next(t, &z[0]);
+        qt_hash(t, &h[0]);
+        qt_expand(t + QT_SECRET, "c ap traffic", &h[0], 32, t + QT_CAPP, 32);
+        qt_expand(t + QT_SECRET, "s ap traffic", &h[0], 32, t + QT_SAPP, 32);
+    }
+    qt_set(t, QT_KEYS, 2);
+    return 1;
+}
+
+// what a Finished has, by who owns that secret, for what is seen so far
+fn qt_finished(t: i64, secret: i64, out: i64) -> i64 {
+    var k: [i64; 4];
+    var h: [i64; 4];
+    raw {
+        qt_expand(secret, "finished", 0, 0, &k[0], 32);
+        qt_hash(t, &h[0]);
+        cy_hmac(&k[0], 32, &h[0], 32, out);
+    }
+    return 1;
+}
+
+// what a server signs
+fn qt_signed(t: i64) -> i64 {
+    var x: i64 = text_new();
+    var h: [i64; 4];
+    var i: i64 = 0;
+    while i < 64 {
+        ht_byte(x, 32);
+        i = i + 1;
+    }
+    text_add(x, "TLS 1.3, server CertificateVerify");
+    ht_byte(x, 0);
+    raw {
+        qt_hash(t, &h[0]);
+        qt_raw(x, &h[0], 32);
+    }
+    return x;
+}
+
+// after a HelloRetryRequest the first hello counts as its hash
+fn qt_fold(t: i64) -> i64 {
+    var h: [i64; 4];
+    var x: i64 = qt_get(t, QT_SEEN);
+    raw {
+        qt_hash(t, &h[0]);
+        text_clear(x);
+        ht_byte(x, 254);
+        qt_num(x, 32, 3);
+        qt_raw(x, &h[0], 32);
+    }
+    return 1;
+}
+
+fn qt_same(a: i64, b: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    var d: i64 = 0;
+    raw {
+        while i < n {
+            d = d | (peek8(a + i) ^ peek8(b + i));
+            i = i + 1;
+        }
+    }
+    return d == 0;
+}
+
+// ------------------------------------------------------------ messages ---
+
+fn qt_feed(t: i64, level: i64, p: i64, n: i64) -> i64 {
+    var x: i64 = qt_get(t, QT_IN + level * 8);
+    qt_raw(x, p, n);
+    while text_len(x) >= 4 {
+        var size: i64 = qt_at(x, 1, 3);
+        if size > 65536 { return qt_no(t, 50); }
+        if text_len(x) < 4 + size { return 1; }
+        var m: i64 = text_new();
+        text_add(m, text_part(x, 0, 4 + size));
+        var rest: i64 = text_new();
+        text_add(rest, text_part(x, 4 + size, text_len(x) - 4 - size));
+        text_clear(x);
+        text_add(x, rest);
+        text_free(rest);
+        var ok: i64 = qt_message(t, level, m);
+        text_free(m);
+        if ok == 0 { return qt_no(t, 80); }
+    }
+    return 1;
+}
+
+fn qt_message(t: i64, level: i64, m: i64) -> i64 {
+    var kind: i64 = text_at(m, 0);
+    var step: i64 = qt_get(t, QT_STEP);
+    var mine: [i64; 4];
+    var seen: i64 = qt_get(t, QT_SEEN);
+    if step == TS_DONE {
+        // tickets are for those who come back; we do not
+        if qt_get(t, QT_SERVER) == 0 && kind == 4 && level == 2 { return 1; }
+        return qt_no(t, 10);
+    }
+    if kind == 1 && step == TS_CLIENT_HELLO && level == 0 { return qt_client_hello(t, m); }
+    if kind == 2 && step == TS_SERVER_HELLO && level == 0 { return qt_server_hello(t, m); }
+    if level != 1 { return qt_no(t, 10); }   // unexpected_message
+    if kind == 8 && step == TS_EXTENSIONS {
+        var at: i64 = 0;
+        var n: i64 = 0;
+        at, n = qt_find(m, 4, 16);
+        if at < 0 { return qt_no(t, 120); }
+        var name: i64 = qt_get(t, QT_ALPN);
+        if n != 3 + text_len(name) { return qt_no(t, 120); }
+        if text_same(text_part(m, at + 3, text_len(name)), name) == 0 { return qt_no(t, 120); }
+        at, n = qt_find(m, 4, 57);
+        if at < 0 { return qt_no(t, 109); }
+        text_add(qt_get(t, QT_THEIRS), text_part(m, at, n));
+        text_add(seen, m);
+        qt_set(t, QT_STEP, TS_CERTIFICATE);
+        return 1;
+    }
+    if kind == 11 && step == TS_CERTIFICATE { return qt_certificate(t, m); }
+    if kind == 15 && step == TS_PROOF {
+        n = qt_at(m, 6, 2);
+        var chain: i64 = qt_get(t, QT_CHAIN);
+        if n < 1 || 8 + n != text_len(m) { return qt_no(t, 50); }
+        var x: i64 = qt_signed(t);
+        var ok: i64 = 0;
+        raw { ok = cy_verify(list_get(chain, 0), qt_at(m, 4, 2), text_view(x), text_len(x), text_view(m) + 8, n); }
+        text_free(x);
+        if ok == 0 { return qt_no(t, 51); }
+        if cy_trusted(chain, qt_get(t, QT_HOST)) == 0 { return qt_no(t, 42); }
+        text_add(seen, m);
+        qt_set(t, QT_STEP, TS_SERVER_FINISHED);
+        return 1;
+    }
+    if kind == 20 && (step == TS_FINISHED || step == TS_SERVER_FINISHED) {
+        if text_len(m) != 36 { return qt_no(t, 50); }
+        var secret: i64 = t + QT_CHS;
+        if step == TS_SERVER_FINISHED { secret = t + QT_SHS; }
+        raw {
+            qt_finished(t, secret, &mine[0]);
+            if qt_same(&mine[0], text_view(m) + 4, 32) == 0 { return qt_no(t, 51); }
+        }
+        text_add(seen, m);
+        if step == TS_SERVER_FINISHED {
+            qt_app_keys(t);
+            var f: i64 = text_new();
+            raw {
+                qt_finished(t, t + QT_CHS, &mine[0]);
+                qt_raw(f, &mine[0], 32);
+            }
+            qt_say(t, 1, 20, f);
+        }
+        qt_set(t, QT_STEP, TS_DONE);
+        qt_set(t, QT_KEYS, 3);
+        return 1;
+    }
+    return qt_no(t, 10);
+}
+
+// the server's certificates into QT_CHAIN
+fn qt_certificate(t: i64, m: i64) -> i64 {
+    var l: i64 = list_new();
+    qt_set(t, QT_CHAIN, l);
+    var at: i64 = 5 + text_at(m, 4);         // the request's context, empty
+    var all: i64 = qt_at(m, at, 3);
+    at = at + 3;
+    if all < 1 || at + all != text_len(m) { return qt_no(t, 50); }
+    while at < text_len(m) {
+        var n: i64 = qt_at(m, at, 3);
+        if n < 1 || at + 3 + n > text_len(m) { return qt_no(t, 50); }
+        var der: i64 = text_new();
+        text_add(der, text_part(m, at + 3, n));
+        list_add(l, der);
+        at = at + 3 + n;
+        n = qt_at(m, at, 2);
+        if n < 0 || list_len(l) > 16 { return qt_no(t, 50); }
+        at = at + 2 + n;
+    }
+    if at != text_len(m) { return qt_no(t, 50); }
+    text_add(qt_get(t, QT_SEEN), m);
+    qt_set(t, QT_STEP, TS_PROOF);
+    return 1;
+}
+
+// ------------------------------------------------------------ a server ---
+
+// where the extensions of a ClientHello start, -1 when it is malformed
+fn qt_hello_ext(m: i64) -> i64 {
+    var at: i64 = 4 + 2 + 32;
+    var n: i64 = qt_at(m, at, 1);
+    if n < 0 || n > 32 { return -1; }
+    at = at + 1 + n;
+    n = qt_at(m, at, 2);                     // suites
+    if n < 2 || (n & 1) { return -1; }
+    at = at + 2 + n;
+    n = qt_at(m, at, 1);                     // compressions
+    if n < 1 { return -1; }
+    at = at + 1 + n;
+    if qt_at(m, at, 2) != text_len(m) - at - 2 { return -1; }
+    return at;
+}
+
+// the name we speak among those of an ALPN extension
+fn qt_alpn(m: i64, i: i64, n: i64, name: i64) -> i64 {
+    var at: i64 = i + 2;
+    while at < i + n {
+        var k: i64 = text_at(m, at);
+        if at + 1 + k > i + n { return 0; }
+        if k == text_len(name) && text_same(text_part(m, at + 1, k), name) { return 1; }
+        at = at + 1 + k;
+    }
+    return 0;
+}
+
+// the client's half for a group: where it is in m, 0 when it sent none
+fn qt_share(m: i64, i: i64, n: i64, group: i64) -> (i64, i64) {
+    var at: i64 = i + 2;
+    while at + 4 <= i + n {
+        var g: i64 = qt_at(m, at, 2);
+        var k: i64 = qt_at(m, at + 2, 2);
+        if at + 4 + k > i + n { return 0, 0; }
+        if g == group { return at + 4, k; }
+        at = at + 4 + k;
+    }
+    return 0, 0;
+}
+
+fn qt_client_hello(t: i64, m: i64) -> i64 {
+    var ext: i64 = qt_hello_ext(m);
+    var seen: i64 = qt_get(t, QT_SEEN);
+    var at: i64 = 0;
+    var n: i64 = 0;
+    if ext < 0 { return qt_no(t, 50); }
+    var id: i64 = 39;                        // the session's, given back
+    var idn: i64 = text_at(m, 38);
+    at = 39 + idn;
+    if qt_has(m, at + 2, qt_at(m, at, 2), 0x1301) == 0 { return qt_no(t, 40); }
+    at, n = qt_find(m, ext, 43);
+    if at == -2 { return qt_no(t, 50); }
+    if at < 0 { return qt_no(t, 70); }
+    if qt_has(m, at + 1, n - 1, 0x0304) == 0 { return qt_no(t, 70); }
+    at, n = qt_find(m, ext, 16);
+    if at < 0 { return qt_no(t, 120); }
+    if qt_alpn(m, at, n, qt_get(t, QT_ALPN)) == 0 { return qt_no(t, 120); }
+    at, n = qt_find(m, ext, 13);
+    if at < 0 { return qt_no(t, 109); }
+    if qt_has(m, at + 2, n - 2, cy_scheme(qt_get(t, QT_SIGNER))) == 0 { return qt_no(t, 40); }
+    var tp: i64 = 0;
+    tp, n = qt_find(m, ext, 57);
+    if tp < 0 { return qt_no(t, 109); }
+    text_clear(qt_get(t, QT_THEIRS));
+    text_add(qt_get(t, QT_THEIRS), text_part(m, tp, n));
+    var groups: i64 = 0;
+    var gn: i64 = 0;
+    groups, gn = qt_find(m, ext, 10);
+    at, n = qt_find(m, ext, 51);
+    if groups < 0 || at < 0 { return qt_no(t, 109); }
+    // X25519 if it can be, even when that takes one more round
+    var share: i64 = 0;
+    var sn: i64 = 0;
+    var group: i64 = 29;
+    if qt_get(t, QT_DH) == 0 {
+        if qt_has(m, groups + 2, gn - 2, 29) { qt_set(t, QT_DH, cy_dh(29)); }
+        if qt_get(t, QT_DH) == 0 {
+            group = 23;
+            if qt_has(m, groups + 2, gn - 2, 23) == 0 { return qt_no(t, 40); }
+            qt_set(t, QT_DH, cy_dh(23));
+        }
+        if qt_get(t, QT_DH) == 0 { return qt_no(t, 80); }
+        qt_set(t, QT_GROUP, group);
+    }
+    group = qt_get(t, QT_GROUP);
+    share, sn = qt_share(m, at, n, group);
+    text_add(seen, m);
+    if share == 0 {
+        if qt_get(t, QT_AGAIN) { return qt_no(t, 47); }
+        qt_set(t, QT_AGAIN, 1);
+        qt_fold(t);
+        qt_server_says(t, m, id, idn, 1);
+        return 1;
+    }
+    var secret: [i64; 4];
+    var ok: i64 = 0;
+    raw { ok = cy_dh_shared(qt_get(t, QT_DH), text_view(m) + share, sn, &secret[0]); }
+    if ok == 0 { return qt_no(t, 47); }
+    qt_server_says(t, m, id, idn, 0);
+    raw {
+        qt_hello_keys(t, &secret[0]);
+        hp_zero(&secret[0], 32);
+    }
+    return qt_server_rest(t);
+}
+
+// ServerHello, or the HelloRetryRequest that looks like one
+fn qt_server_says(t: i64, m: i64, id: i64, idn: i64, again: i64) -> i64 {
+    var x: i64 = text_new();
+    var e: i64 = text_new();
+    var k: i64 = text_new();
+    var pub: [u8; 65];
+    qt_num(x, 0x0303, 2);
+    if again {
+        var magic: i64 = tw_bytes("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c");
+        text_add(x, magic);
+        text_free(magic);
+    } else {
+        raw { qt_raw(x, t + QT_RANDOM, 32); }
+    }
+    ht_byte(x, idn);
+    text_add(x, text_part(m, id, idn));
+    qt_num(x, 0x1301, 2);
+    ht_byte(x, 0);
+    qt_num(k, 0x0304, 2);
+    qt_ext(e, 43, k);
+    k = text_new();
+    qt_num(k, qt_get(t, QT_GROUP), 2);
+    if again == 0 {
+        raw {
+            var n: i64 = cy_dh_public(qt_get(t, QT_DH), &pub[0]);
+            qt_num(k, n, 2);
+            qt_raw(k, &pub[0], n);
+        }
+    }
+    qt_ext(e, 51, k);
+    qt_vec(x, e, 2);
+    text_free(e);
+    return qt_say(t, 0, 2, x);
+}
+
+// everything after it, up to our Finished
+fn qt_server_rest(t: i64) -> i64 {
+    var x: i64 = text_new();
+    var e: i64 = text_new();
+    var k: i64 = text_new();
+    var name: i64 = qt_get(t, QT_ALPN);
+    var chain: i64 = qt_get(t, QT_CHAIN);
+    var i: i64 = 0;
+    var mac: [i64; 4];
+    var sig: [u8; 1024];
+    // EncryptedExtensions
+    qt_num(k, text_len(name) + 1, 2);
+    qt_vec(k, name, 1);
+    qt_ext(e, 16, k);
+    k = text_new();
+    text_add(k, qt_get(t, QT_MINE));
+    qt_ext(e, 57, k);
+    qt_vec(x, e, 2);
+    text_free(e);
+    qt_say(t, 1, 8, x);
+    // Certificate
+    x = text_new();
+    e = text_new();
+    while i < list_len(chain) {
+        qt_vec(e, list_get(chain, i), 3);
+        qt_num(e, 0, 2);
+        i = i + 1;
+    }
+    ht_byte(x, 0);
+    qt_vec(x, e, 3);
+    text_free(e);
+    qt_say(t, 1, 11, x);
+    // CertificateVerify
+    var signed: i64 = qt_signed(t);
+    var n: i64 = 0;
+    raw { n = cy_sign(qt_get(t, QT_SIGNER), text_view(signed), text_len(signed), &sig[0]); }
+    text_free(signed);
+    if n == 0 { return qt_no(t, 80); }
+    x = text_new();
+    qt_num(x, cy_scheme(qt_get(t, QT_SIGNER)), 2);
+    qt_num(x, n, 2);
+    raw { qt_raw(x, &sig[0], n); }
+    qt_say(t, 1, 15, x);
+    // Finished
+    x = text_new();
+    raw {
+        qt_finished(t, t + QT_SHS, &mac[0]);
+        qt_raw(x, &mac[0], 32);
+    }
+    qt_say(t, 1, 20, x);
+    qt_app_keys(t);
+    qt_set(t, QT_STEP, TS_FINISHED);
+    return 1;
+}
+
+// ------------------------------------------------------------ a client ---
+
+fn qt_begin(t: i64) -> i64 {
+    qt_set(t, QT_GROUP, 29);
+    qt_set(t, QT_DH, cy_dh(29));
+    if qt_get(t, QT_DH) == 0 {
+        qt_set(t, QT_GROUP, 23);
+        qt_set(t, QT_DH, cy_dh(23));
+    }
+    if qt_get(t, QT_DH) == 0 { return qt_no(t, 80); }
+    return qt_client_says(t);
+}
+
+fn qt_client_says(t: i64) -> i64 {
+    var x: i64 = text_new();
+    var e: i64 = text_new();
+    var k: i64 = 0;
+    var host: i64 = qt_get(t, QT_HOST);
+    var name: i64 = qt_get(t, QT_ALPN);
+    var pub: [u8; 65];
+    qt_num(x, 0x0303, 2);
+    raw { qt_raw(x, t + QT_RANDOM, 32); }
+    ht_byte(x, 0);
+    qt_num(x, 2, 2);
+    qt_num(x, 0x1301, 2);
+    ht_byte(x, 1);
+    ht_byte(x, 0);
+    if ip_kind(host) == 0 && text_len(host) > 0 {
+        k = text_new();                      // server_name; not for addresses
+        qt_num(k, text_len(host) + 3, 2);
+        ht_byte(k, 0);
+        qt_vec(k, host, 2);
+        qt_ext(e, 0, k);
+    }
+    k = text_new();
+    var x25519: i64 = qt_get(t, QT_GROUP) == 29 || qt_get(t, QT_AGAIN);
+    qt_num(k, 2 + x25519 * 2, 2);
+    if x25519 { qt_num(k, 29, 2); }
+    qt_num(k, 23, 2);
+    qt_ext(e, 10, k);
+    k = text_new();
+    qt_num(k, 6, 2);
+    qt_num(k, 0x0403, 2);
+    qt_num(k, 0x0804, 2);
+    qt_num(k, 0x0503, 2);
+    qt_ext(e, 13, k);
+    k = text_new();
+    qt_num(k, text_len(name) + 1, 2);
+    qt_vec(k, name, 1);
+    qt_ext(e, 16, k);
+    k = text_new();
+    ht_byte(k, 2);
+    qt_num(k, 0x0304, 2);
+    qt_ext(e, 43, k);
+    if text_len(qt_get(t, QT_COOKIE)) > 0 {
+        k = text_new();
+        text_add(k, qt_get(t, QT_COOKIE));
+        qt_ext(e, 44, k);
+    }
+    k = text_new();
+    raw {
+        var n: i64 = cy_dh_public(qt_get(t, QT_DH), &pub[0]);
+        qt_num(k, n + 4, 2);
+        qt_num(k, qt_get(t, QT_GROUP), 2);
+        qt_num(k, n, 2);
+        qt_raw(k, &pub[0], n);
+    }
+    qt_ext(e, 51, k);
+    k = text_new();
+    text_add(k, qt_get(t, QT_MINE));
+    qt_ext(e, 57, k);
+    qt_vec(x, e, 2);
+    text_free(e);
+    return qt_say(t, 0, 1, x);
+}
+
+fn qt_server_hello(t: i64, m: i64) -> i64 {
+    var at: i64 = 38;
+    var n: i64 = qt_at(m, at, 1);
+    if n != 0 || qt_at(m, 39, 2) != 0x1301 || qt_at(m, 41, 1) != 0 { return qt_no(t, 47); }
+    var v: i64 = 0;
+    v, n = qt_find(m, 42, 43);
+    if v < 0 { return qt_no(t, 70); }
+    if qt_at(m, v, 2) != 0x0304 { return qt_no(t, 70); }
+    at, n = qt_find(m, 42, 51);
+    if at < 0 { return qt_no(t, 109); }
+    var magic: i64 = tw_bytes("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c");
+    var again: i64 = text_same(text_part(m, 6, 32), magic);
+    text_free(magic);
+    if again {
+        // our other group, once
+        if qt_get(t, QT_AGAIN) || qt_get(t, QT_GROUP) != 29 || n != 2 || qt_at(m, at, 2) != 23 { return qt_no(t, 47); }
+        qt_set(t, QT_AGAIN, 1);
+        qt_set(t, QT_GROUP, 23);
+        cy_dh_free(qt_get(t, QT_DH));
+        qt_set(t, QT_DH, cy_dh(23));
+        if qt_get(t, QT_DH) == 0 { return qt_no(t, 80); }
+        at, n = qt_find(m, 42, 44);
+        if at > 0 { text_add(qt_get(t, QT_COOKIE), text_part(m, at, n)); }
+        qt_fold(t);
+        text_add(qt_get(t, QT_SEEN), m);
+        return qt_client_says(t);
+    }
+    if qt_at(m, at, 2) != qt_get(t, QT_GROUP) || qt_at(m, at + 2, 2) != n - 4 { return qt_no(t, 47); }
+    var secret: [i64; 4];
+    var ok: i64 = 0;
+    raw { ok = cy_dh_shared(qt_get(t, QT_DH), text_view(m) + at + 4, n - 4, &secret[0]); }
+    if ok == 0 { return qt_no(t, 47); }
+    text_add(qt_get(t, QT_SEEN), m);
+    raw {
+        qt_hello_keys(t, &secret[0]);
+        hp_zero(&secret[0], 32);
+    }
+    qt_set(t, QT_STEP, TS_EXTENSIONS);
+    return 1;
+}
