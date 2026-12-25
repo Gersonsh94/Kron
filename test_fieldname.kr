@@ -1,0 +1,64 @@
+
+kron_program
+kron_domain test_fieldname;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// Fields found in the right struct when one name is several things: a
+// global, a local of another function, a parameter of a function value, an
+// array, a pointer. None of this is an error.
+// =========================================================================
+
+struct A { x: i64; }
+struct B { a: A; y: f64; }
+
+var v: A;
+var rows: [B; 3];
+
+enum Kind { First, Second }
+
+fn local_v() -> i64 {
+    var v: B;
+    v.a.x = 2;
+    v.y = 1.5;
+    print(v.y);
+    return v.a.x;
+}
+
+fn number_v(v: i64) -> i64 { return v + 1; }
+
+fn through(v: ptr<B>) -> i64 {
+    v.a.x = v.a.x + 1;
+    return v.a.x;
+}
+
+// a struct declared below its use
+fn later() -> i64 {
+    var c: C = C { p: 4, q: 5 };
+    return c.p * 10 + c.q;
+}
+
+struct C { p: i64; q: i64; }
+
+fn main() -> i64 {
+    v.x = 1;
+    print(local_v());
+    print(number_v(2));
+    print(v.x);
+    var a: A;
+    a.x = 7;
+    var f: fn(i64) -> i64 = fn(a: i64) -> i64 { return a * 2; };
+    print(f(4));
+    print(a.x);
+    rows[2].a.x = 9;
+    rows[2].y = 0.25;
+    print(rows[2].a.x);
+    print(rows[2].y);
+    print(through(&rows[2]));
+    print(later());
+    print(Kind.Second);
+    var c: C = C { 1, 2 };
+    print(c.p + c.q);
+    return 0;
+}

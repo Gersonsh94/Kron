@@ -2876,3 +2876,21 @@ The game engine reached them: 17 MB of ARM64 assembly, 78,557 labels.
   caller's frame, integers and reals apart. No division of integers.
 
 Tests: `test_inline`, `test_enums_many_bad`, `test_globals_many_bad`.
+
+# Fields and members that do not exist (25-12-2026)
+
+- `a.gone = 7` compiled, and **wrote over the first field** of `a`: a chain
+  that found no field was left at offset 0. The same happened with a field of a
+  number (`n.x = 3` changed `n`), a name never declared, `mk().x`, `l[0].x` and
+  `var a = mk(); a.x` (`a` has no struct when it is not declared with one).
+  `Enum.NOPE` was 0. `S { 1, 2, 3 }` with two fields wrote past the struct.
+- **The semantic pass says it** (kinds 13 to 15) with the struct and its
+  fields. It finds the variable the way codegen does: the last one of that
+  name in the function, else the global; a function value's names end with it.
+- **Codegen says what is left** (`cg_member_check`): a field of what is no
+  struct. A call's result and an element of a list are refused, not computed.
+- The compiler had the mistake itself, twice: `d.left.kind` in cg_expr.kr, an
+  i64 read as a token.
+
+Tests: `test_fieldname`, `test_field_bad`, `test_fieldread_bad`,
+`test_fieldbase_bad`, `test_member_bad`.

@@ -104,6 +104,7 @@ fn cg_member_resolve(m: ptr<Ast>) -> i64 {
     mem_isfloat = 0;
     mem_unsigned = 0;
     mem_vtag = 0;
+    mem_found = 0;
     if mem_sid == -1 {
         return 0;
     }
@@ -112,6 +113,7 @@ fn cg_member_resolve(m: ptr<Ast>) -> i64 {
         mem_sid = -1;
         return 0;
     }
+    mem_found = 1;
     f = cg_u32(f + cg_q(&struct_first, mem_sid));
     mem_off = cg_u32(mem_off + cg_q(&field_offs, f));
     mem_width = cg_q(&field_sizes, f);
@@ -120,6 +122,24 @@ fn cg_member_resolve(m: ptr<Ast>) -> i64 {
     mem_vtag = cg_q(&field_vtag, f);
     mem_sid = cg_q(&field_struct, f);        // a nested struct, or -1
     return 0;
+}
+
+// A field is read or written: the chain has to end in one. The semantic
+// pass says it with the struct's name for what is declared with its type;
+// here falls the rest -- a value that is no struct, a call's result.
+// Before, the first bytes of the variable were read, or written over.
+fn cg_member_check(m: ptr<Ast>) -> i64 {
+    var inner: ptr<Ast> = m.right;
+    cg_member_resolve(m);
+    if mem_found != 0 {
+        return 1;
+    }
+    if inner != 0 {
+        if inner.node_type == AST_CALL {
+            return cg_table_full(m.left, "a field of a call's result or of an element of a list: ", "  hint: put it in a variable first: var a: S = f(); a.x\r\n");
+        }
+    }
+    return cg_table_full(m.left, "a field of something that is not a struct: ", "  hint: declare the variable with its struct (var a: S = ...), or ptr<S> for the address of one\r\n");
 }
 
 // cg_member_enum(member node) -> 1 when it is really Enum.Member, its value

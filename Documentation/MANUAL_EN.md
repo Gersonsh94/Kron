@@ -148,6 +148,11 @@ print(Color.Blue);
 Structs are passed by value. Enums and structs may be declared after they are
 used.
 
+A field its struct does not have, or a member its enum does not have, is an
+error that names both and lists what there is. A field is read from a variable
+declared with its struct, an element of an array of them, or a `ptr<S>`: the
+result of a call, or an element of a list, goes to a variable first.
+
 ### Conversions
 
 ```

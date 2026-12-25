@@ -1,0 +1,19 @@
+
+kron_program
+kron_domain test_fieldread_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// NEGATIVE TEST: a field a nested struct does not have, read
+// =========================================================================
+
+struct A { x: i64; }
+struct B { a: A; k: i64; }
+
+fn main() -> i64 {
+    var b: B;
+    b.a.x = 1;
+    print(b.a.gone);
+    return 0;
+}

@@ -1,0 +1,20 @@
+
+kron_program
+kron_domain test_field_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// NEGATIVE TEST: a field its struct does not have, written. It was
+// written over the first field.
+// =========================================================================
+
+struct A { x: i64; }
+
+fn main() -> i64 {
+    var a: A;
+    a.x = 1;
+    a.gone = 7;
+    print(a.x);
+    return 0;
+}

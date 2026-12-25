@@ -1,0 +1,16 @@
+
+kron_program
+kron_domain test_member_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// NEGATIVE TEST: a member its enum does not have. It was 0.
+// =========================================================================
+
+enum E { P, Q }
+
+fn main() -> i64 {
+    print(E.R);
+    return 0;
+}

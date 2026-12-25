@@ -205,6 +205,7 @@ var emem_count: i64;
 var emem_toks: [i64; 4096];
 var emem_vals: [i64; 4096];
 // a member chain, as cg_member_resolve leaves it
+var mem_found: i64;                      // 1: its last name is a field
 var mem_off: i64;
 var mem_sid: i64;
 var mem_width: i64;

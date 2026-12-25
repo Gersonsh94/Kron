@@ -355,8 +355,9 @@ fn cg_global_note(d: ptr<Ast>) -> i64 {
     cg_qs(&g_structs, i, -1);
     cg_qs(&g_estruct, i, 0);
     // an array of structs: remember the struct its elements are
-    if d.type_info != 0 && d.left != 0 && d.left.kind != KW_STR {
-        s = cg_find_struct(d.left);
+    tt = d.left;
+    if d.type_info != 0 && tt != 0 && tt.kind != KW_STR {
+        s = cg_find_struct(tt);
         if s != -1 {
             cg_qs(&g_estruct, i, s + 1);
         }
@@ -415,8 +416,9 @@ fn cg_global_decl(d: ptr<Ast>) -> i64 {
             }
         }
         // an array of structs: each element takes the struct's own bytes
-        if d.type_info != 0 && d.left != 0 && d.left.kind != KW_STR {
-            s = cg_find_struct(d.left);
+        tt = d.left;
+        if d.type_info != 0 && tt != 0 && tt.kind != KW_STR {
+            s = cg_find_struct(tt);
             if s != -1 {
                 n = (cg_u32(d.type_info) * cg_struct_bytes(s) + 7) >>> 3;
             }

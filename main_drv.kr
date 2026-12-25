@@ -66,6 +66,9 @@ extern "kronc" {
     fn sem_name() -> i64;
     fn sem_suggest_name() -> i64;
     fn sem_suggest_len() -> i64;
+    fn sem_type_name() -> i64;
+    fn sem_type_len() -> i64;
+    fn sem_type_field(i: i64) -> i64;
     fn cgk_init(buf: i64, cap: i64) -> i64;
     fn cgk_set_target(t: i64) -> i64;
     fn cgk_set_lib(l: i64) -> i64;
@@ -426,7 +429,33 @@ fn md_sem_message(k: i64) -> i64 {
     if k == 7 { return "only allowed inside raw: "; }
     if k == 9 { return "array element type differs from the parameter's "; }
     if k == 12 { return "not an array: "; }
+    if k == 13 { return " has no field "; }
+    if k == 14 { return " has no member "; }
+    if k == 15 { return "more values than fields in the struct "; }
     return "undeclared name ";
+}
+
+// 'it has x, y, z': what the struct or the enum does have
+fn md_say_fields() -> i64 {
+    var i: i64 = 0;
+    var t: ptr<Tok> = sem_type_field(0);
+    if t == 0 {
+        return 0;
+    }
+    md_say("  hint: it has ");
+    while t != 0 {
+        if i > 0 {
+            md_say(", ");
+        }
+        if i == 16 {
+            md_say("...");
+            break;
+        }
+        print_bytes(t.value, t.length);
+        i += 1;
+        t = sem_type_field(i);
+    }
+    return md_say("\r\n");
 }
 
 // file:line:col: <what went wrong> 'name', the source line, its carets,
@@ -434,6 +463,16 @@ fn md_sem_message(k: i64) -> i64 {
 fn md_sem_report(msg: i64) -> i64 {
     md_position(sem_line(), sem_col());
     md_say(": ");
+    if sem_kind() == 13 || sem_kind() == 14 {
+        // the struct 'A' has no field 'gone'
+        if sem_kind() == 13 {
+            md_say("the struct '");
+        } else {
+            md_say("the enum '");
+        }
+        print_bytes(sem_type_name(), sem_type_len());
+        md_say("'");
+    }
     md_say(msg);
     // the offending name, straight out of the source. Skipped for kind 5,
     // where what is wrong is the shape of the target, not a name.
@@ -467,6 +506,8 @@ fn md_sem_report(msg: i64) -> i64 {
         md_say("  hint: elements are stored at their own width ([u8; N] one byte each), so the parameter must declare the same element type\r\n");
     } else if k == 12 {
         md_say("  hint: [ ] is for arrays, lists, maps and slices. Memory by address is read with peek(p + 8 * i) and written with poke, inside raw; a parameter declared [i64; N] takes an array\r\n");
+    } else if k >= 13 && k <= 15 {
+        md_say_fields();
     } else if k == 10 || k == 11 {
         if md_hint != 0 {
             md_say(md_hint);

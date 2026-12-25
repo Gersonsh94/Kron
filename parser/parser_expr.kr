@@ -451,7 +451,9 @@ fn prs_postfix() -> ptr<Ast> {
             n.data = e.data;               // the variable, carried along
             // the node this one reads FROM: m.v.x keeps its middle field,
             // and a[i].x keeps the index: the element, not element 0
-            if e.node_type == AST_MEMBER || e.node_type == AST_INDEX {
+            // (and what is no name at all, a call's result, is kept too:
+            // codegen refuses it instead of taking its name for a variable)
+            if e.node_type != AST_IDENTIFIER {
                 n.right = e;
             }
             e = n;

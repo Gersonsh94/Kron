@@ -457,6 +457,7 @@ fn cg_e_assign_member(n: ptr<Ast>) -> i64 {
     var w: i64 = 0;
     var off: i64 = 0;
     var s: i64 = 0;
+    if cg_member_check(m) == 0 { return 0; }
     if cg_member_is_float(m) != 0 {
         return cg_e_assign_mfloat(n);
     }
@@ -591,6 +592,7 @@ fn cg_e_member(n: ptr<Ast>) -> i64 {
     if cg_member_enum(n) != 0 {
         return cg_e_wrap("    mov rax, ", cg_enum_found, "\n");
     }
+    if cg_member_check(n) == 0 { return 0; }
     if cg_member_global(n) != 0 {
         w = mem_width;
         s = "    mov rax, [rdx]\n";

@@ -5,6 +5,12 @@ acquire_domain "include/tokens.kr";
 acquire_domain "include/ast.kr";
 kron_definitions
 
+// the parser's table of ptr<S> declarations: 1 how many, 2 the name's
+// token, 3 the struct's
+extern "kronc" {
+    fn cg_parser_q(which: i64, i: i64) -> i64;
+}
+
 // =========================================================================
 // THE SEMANTIC PASS
 //
@@ -29,6 +35,10 @@ kron_definitions
 //     4 an array not declared             outside raw { }
 //     5 something that cannot be        9 an array of another element
 //       assigned to                       width than the parameter's
+//    13 a field its struct does not    14 a member its enum does not
+//       have                              have
+//    15 a struct literal with more
+//       values than fields
 // (8, 10 and 11 come from codegen and the lexer through sem_set_error.)
 //
 // The symbol table is a hash of 4096 chains; a name is found from the
@@ -48,6 +58,8 @@ struct Sym {
     s_value: i64;           // +24 a function's node; an array's length,
                             //     with its element width in the top byte
     s_next: i64;            // +32 the next symbol of the same chain
+    s_struct: i64;          // +40 the token of its struct type: a struct,
+                            //     an array of them, a ptr<S>; 0 for none
 }
 
 const SEM_SYM_SIZE: i64 = 64;
@@ -63,6 +75,8 @@ const SEM_SCOPE_HARDWARE: i64 = 3;
 // what a symbol is
 const SEM_F_CONST: i64 = 1;
 const SEM_F_FUNCTION: i64 = 2;
+const SEM_F_GLOBAL: i64 = 4;        // declared outside every function
+const SEM_F_GONE: i64 = 8;          // of a function value that has ended
 const SEM_F_DEFINED: i64 = 16;
 
 // its type, as include/kron_types.inc numbers them (JTYPE_*)
@@ -74,6 +88,8 @@ const SEM_T_PTR: i64 = 16;
 
 // --- the symbol table ---
 var sem_table: [i64; 4096];         // the head of each chain, 0 for none
+var sem_types: [i64; 4096];         // structs and enums, in chains of their own
+var sem_fn_first: i64;              // the function's first symbol, 0 outside
 var sem_arena: i64;                 // the memory for the symbols
 var sem_arena_ptr: i64;             // the next free symbol
 var sem_arena_end: i64;
@@ -88,6 +104,7 @@ var sem_had_error: i64;
 var sem_error_line: i64;
 var sem_error_tok: i64;             // the token it is reported at
 var sem_error_kind: i64;
+var sem_error_type: i64;            // kinds 13 to 15: the struct or the enum
 var sem_raw_depth: i64;             // how many raw { } enclose this point
 
 // --- the closest declared name, for the hint ---
@@ -206,6 +223,9 @@ fn sem_insert(name: i64, len: i64, kind: i64, flags: i64, value: i64) -> i64 {
     e.s_len = len;
     e.s_type = kind;
     e.s_flags = flags | SEM_F_DEFINED;
+    if sem_fn_first == 0 {
+        e.s_flags = e.s_flags | SEM_F_GLOBAL;
+    }
     e.s_value = value;
     // the block it belongs to. With every block closed (more were closed
     // than could be opened: past 255 at once) it belongs to none.
@@ -242,6 +262,226 @@ fn sem_lookup_tok(t: ptr<Tok>) -> ptr<Sym> {
 // a token's name is declared
 fn sem_insert_tok(t: ptr<Tok>, kind: i64, flags: i64, value: i64) -> i64 {
     return sem_insert(t.value, t.length, kind, flags, value);
+}
+
+// a variable or a parameter is declared: the struct it is made of goes
+// with it. A list, a map or a slice of structs has no fields of its own.
+fn sem_insert_var(d: ptr<Ast>) -> i64 {
+    var e: ptr<Sym> = sem_insert_tok(d.data, sem_node_type(d), 0, sem_arr_value(d));
+    var i: i64 = 0;
+    if e == 0 || (d.col >> 8) != 0 {
+        return 0;
+    }
+    if d.left != 0 {
+        e.s_struct = d.left;
+        return 0;
+    }
+    if d.child_count != 0 {
+        i = cg_parser_q(1, 0);
+        while i > 0 {
+            i -= 1;
+            if cg_parser_q(2, i) == d.data {
+                e.s_struct = cg_parser_q(3, i);
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
+// =========================================================================
+// structs and enums: their fields and members
+// =========================================================================
+
+// every struct and enum of the program, before the walk: one may be used
+// above its own declaration
+fn sem_note_types(root: ptr<Ast>) -> i64 {
+    var c: ptr<Ast> = root;
+    var d: ptr<Ast> = 0;
+    while c != 0 {
+        d = c;
+        if c.node_type == AST_PROGRAM {
+            d = c.left;
+        }
+        if d != 0 {
+            if (d.node_type == AST_STRUCT_DEF || d.node_type == AST_ENUM_DEF) && d.data != 0 {
+                sem_note_type(d);
+            }
+        }
+        if c.node_type != AST_PROGRAM {
+            return 0;
+        }
+        c = c.right;
+    }
+    return 0;
+}
+
+fn sem_note_type(d: ptr<Ast>) -> i64 {
+    var t: ptr<Tok> = d.data;
+    var e: ptr<Sym> = 0;
+    var b: i64 = 0;
+    if sem_type(t) != 0 || sem_arena_ptr + SEM_SYM_SIZE > sem_arena_end {
+        return 0;
+    }
+    e = sem_arena_ptr;
+    sem_arena_ptr += SEM_SYM_SIZE;
+    e.s_name = t.value;
+    e.s_len = t.length;
+    e.s_value = d;
+    b = sem_bucket(t.value, t.length);
+    e.s_next = sem_tget(&sem_types, b);
+    sem_tset(&sem_types, b, e);
+    return 0;
+}
+
+// the declaration of a struct or an enum, by the token of its name; 0 when
+// it is neither (stream is built in: codegen knows its fields)
+fn sem_type(t: ptr<Tok>) -> ptr<Ast> {
+    var e: ptr<Sym> = 0;
+    if t == 0 {
+        return 0;
+    }
+    e = sem_tget(&sem_types, sem_bucket(t.value, t.length));
+    while e != 0 {
+        if e.s_len == t.length {
+            if sem_memeq(e.s_name, t.value, t.length) == 1 {
+                return e.s_value;
+            }
+        }
+        e = e.s_next;
+    }
+    return 0;
+}
+
+// a field of a struct, a member of an enum: its node, 0 for none
+fn sem_field(d: ptr<Ast>, t: ptr<Tok>) -> ptr<Ast> {
+    var f: ptr<Ast> = d.right;
+    var u: ptr<Tok> = 0;
+    while f != 0 {
+        u = f.data;
+        if u.length == t.length {
+            if sem_memeq(u.value, t.value, t.length) == 1 {
+                return f;
+            }
+        }
+        f = f.right;
+    }
+    return 0;
+}
+
+fn sem_type_error(t: i64, kind: i64, d: ptr<Ast>) -> i64 {
+    if sem_had_error == 0 {
+        sem_error_at(t, kind);
+        sem_error_type = d;
+    }
+    return 0;
+}
+
+// the variable a name is, as codegen finds it: the last one of its
+// function with that name, else the global
+fn sem_var(t: ptr<Tok>) -> ptr<Sym> {
+    var e: ptr<Sym> = sem_tget(&sem_table, sem_bucket(t.value, t.length));
+    while e != 0 {
+        if (e.s_flags & SEM_F_GONE) == 0 && ((e.s_flags & SEM_F_GLOBAL) != 0 || e >= sem_fn_first) {
+            if e.s_len == t.length {
+                if sem_memeq(e.s_name, t.value, t.length) == 1 {
+                    return e;
+                }
+            }
+        }
+        e = e.s_next;
+    }
+    return 0;
+}
+
+// a.b, a[i].b, a.b.c: the field is one its struct has. Returns the struct
+// the field itself is, 0 when it is none or this pass cannot tell (codegen
+// checks what is left, cg_member_check).
+fn sem_member(m: ptr<Ast>) -> ptr<Ast> {
+    var inner: ptr<Ast> = m.right;
+    var d: ptr<Ast> = 0;
+    var f: ptr<Ast> = 0;
+    var e: ptr<Sym> = 0;
+    if inner != 0 {
+        if inner.node_type == AST_MEMBER {
+            d = sem_member(inner);
+        } else {
+            sem_node(inner);
+            if inner.node_type == AST_INDEX && inner.data != 0 {
+                e = sem_var(inner.data);
+                if e != 0 {
+                    d = sem_type(e.s_struct);
+                }
+            }
+        }
+    } else {
+        e = sem_var(m.data);
+        if e != 0 {
+            d = sem_type(e.s_struct);
+        }
+        if e == 0 || (e.s_flags & SEM_F_GLOBAL) != 0 {
+            f = sem_type(m.data);
+            if f != 0 {
+                if f.node_type == AST_ENUM_DEF {
+                    if e == 0 && sem_field(f, m.left) == 0 {
+                        sem_type_error(m.left, 14, f);
+                    }
+                    return 0;
+                }
+            }
+            if e == 0 {
+                if sem_had_error == 0 {
+                    sem_error_at(m.data, 0);
+                }
+                return 0;
+            }
+        }
+    }
+    if d == 0 {
+        return 0;
+    }
+    if d.node_type != AST_STRUCT_DEF {
+        return 0;
+    }
+    f = sem_field(d, m.left);
+    if f == 0 {
+        sem_type_error(m.left, 13, d);
+        return 0;
+    }
+    if f.type_info != TOK_IDENT || (f.col >> 8) != 0 {
+        return 0;
+    }
+    return sem_type(f.left);
+}
+
+// S { x: 1 } or S { 1, 2 }: fields the struct has, and no more values
+fn sem_struct_lit(n: ptr<Ast>) -> i64 {
+    var d: ptr<Ast> = sem_type(n.data);
+    var i: ptr<Ast> = n.right;
+    var f: ptr<Ast> = 0;
+    var known: i64 = 0;
+    if d != 0 {
+        known = d.node_type == AST_STRUCT_DEF;
+    }
+    if known == 1 {
+        f = d.right;
+    }
+    while i != 0 {
+        if known == 1 {
+            if i.data != 0 {
+                if sem_field(d, i.data) == 0 {
+                    return sem_type_error(i.data, 13, d);
+                }
+            } else if f == 0 {
+                return sem_type_error(n.data, 15, d);
+            } else {
+                f = f.right;
+            }
+        }
+        sem_node(i.left);
+        i = i.right;
+    }
+    return 0;
 }
 
 // =========================================================================
@@ -679,8 +919,12 @@ fn sem_node(n: ptr<Ast>) -> i64 {
     var c: ptr<Ast> = 0;
     var d: ptr<Ast> = 0;
     var sy: ptr<Sym> = 0;
+    var links: i64 = 0;
     if n == 0 {
         return 0;
+    }
+    if sem_had_error != 0 && sem_error_kind >= 13 {
+        return 0;                       // said already, and with its struct
     }
     k = n.node_type;
 
@@ -707,8 +951,10 @@ fn sem_node(n: ptr<Ast>) -> i64 {
         // its node is its value, so that a call reaches the parameters
         sem_insert_tok(n.data, SEM_T_FN, SEM_F_FUNCTION, n);
         sem_push_scope(SEM_SCOPE_FUNCTION);
+        sem_fn_first = sem_arena_ptr;
         sem_node(n.left);
         sem_node(n.right);
+        sem_fn_first = 0;
         sem_pop_scope();
         return 0;
     }
@@ -720,7 +966,7 @@ fn sem_node(n: ptr<Ast>) -> i64 {
                 return sem_node(c);
             }
             if c.data != 0 {
-                sem_insert_tok(c.data, sem_node_type(c), 0, sem_arr_value(c));
+                sem_insert_var(c);
             }
             c = c.right;
         }
@@ -730,7 +976,7 @@ fn sem_node(n: ptr<Ast>) -> i64 {
         if n.data == 0 {
             return 0;
         }
-        sem_insert_tok(n.data, sem_node_type(n), 0, sem_arr_value(n));
+        sem_insert_var(n);
         return sem_node(n.right);
     }
     if k == AST_CONST_DECL {
@@ -769,10 +1015,24 @@ fn sem_node(n: ptr<Ast>) -> i64 {
         // a function as a value: a block of its own, the names around it
         // still in sight
         sem_push_scope(SEM_SCOPE_BLOCK);
+        links = sem_arena_ptr;
         sem_node(n.left);
         sem_node(n.right);
         sem_pop_scope();
+        // its own names end with it: a.x after it is the a outside
+        while links < sem_arena_ptr {
+            sy = links;
+            sy.s_flags = sy.s_flags | SEM_F_GONE;
+            links += SEM_SYM_SIZE;
+        }
         return 0;
+    }
+    if k == AST_MEMBER {
+        sem_member(n);
+        return 0;
+    }
+    if k == AST_STRUCT_LIT {
+        return sem_struct_lit(n);
     }
     // what holds one expression in right
     if k == AST_PRINT || k == AST_PRINTC || k == AST_CAST || k == AST_TRUNC || k == AST_INB || k == AST_ARG_GET {
@@ -887,7 +1147,7 @@ fn sem_node(n: ptr<Ast>) -> i64 {
     if k == AST_MMU_DEF {
         return sem_mmu(n);
     }
-    // a.b, imports, literals and the rest: nothing to check
+    // imports, literals and the rest: nothing to check
     return 0;
 }
 
@@ -902,6 +1162,7 @@ fn sem_init(buf: i64, size: i64) -> i64 {
     sem_arena_end = buf + size;
     while i < SEM_BUCKETS {
         sem_tset(&sem_table, i, 0);
+        sem_tset(&sem_types, i, 0);
         i += 1;
     }
     sem_depth = 0;
@@ -909,6 +1170,8 @@ fn sem_init(buf: i64, size: i64) -> i64 {
     sem_had_error = 0;
     sem_error_line = 0;
     sem_error_kind = 0;
+    sem_error_type = 0;
+    sem_fn_first = 0;
     sem_raw_depth = 0;
     sem_push_scope(SEM_SCOPE_GLOBAL);
     return 0;
@@ -918,6 +1181,7 @@ fn sem_run(root: ptr<Ast>) -> i64 {
     if root == 0 {
         return -1;
     }
+    sem_note_types(root);
     sem_node(root);
     if sem_had_error != 0 {
         return -1;
@@ -977,4 +1241,43 @@ fn sem_suggest_name() -> i64 {
 
 fn sem_suggest_len() -> i64 {
     return sem_sug_len;
+}
+
+// kinds 13 to 15: the name of the struct or the enum
+fn sem_type_name() -> i64 {
+    var d: ptr<Ast> = sem_error_type;
+    var t: ptr<Tok> = 0;
+    if d == 0 {
+        return 0;
+    }
+    t = d.data;
+    return t.value;
+}
+
+fn sem_type_len() -> i64 {
+    var d: ptr<Ast> = sem_error_type;
+    var t: ptr<Tok> = 0;
+    if d == 0 {
+        return 0;
+    }
+    t = d.data;
+    return t.length;
+}
+
+// its fields or members, for the hint: the i-th one's token, 0 past the end
+fn sem_type_field(i: i64) -> i64 {
+    var d: ptr<Ast> = sem_error_type;
+    var f: ptr<Ast> = 0;
+    if d == 0 {
+        return 0;
+    }
+    f = d.right;
+    while f != 0 && i > 0 {
+        f = f.right;
+        i -= 1;
+    }
+    if f == 0 {
+        return 0;
+    }
+    return f.data;
 }
