@@ -1,0 +1,18 @@
+
+kron_program
+kron_domain test_arraysingle_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// NEGATIVE TEST: one number given to a whole array. It went into the
+// first element.
+// =========================================================================
+
+var a: [f64; 3];
+
+fn main() -> i64 {
+    a = 5.0;
+    print(a[0]);
+    return 0;
+}

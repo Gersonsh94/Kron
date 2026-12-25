@@ -37,8 +37,8 @@ extern "kronc" {
 //       assigned to                       width than the parameter's
 //    13 a field its struct does not    14 a member its enum does not
 //       have                              have
-//    15 a struct literal with more
-//       values than fields
+//    15 a struct literal with more  16 [1, 2] written as the argument
+//       values than fields                of an array parameter
 // (8, 10 and 11 come from codegen and the lexer through sem_set_error.)
 //
 // The symbol table is a hash of 4096 chains; a name is found from the
@@ -837,6 +837,9 @@ fn sem_call(n: ptr<Ast>) -> i64 {
             while p != 0 && a != 0 {
                 want = p.type_info;
                 v = a.left;
+                if want != 0 && v != 0 && v.node_type == AST_ARRAY_LIT && sem_had_error == 0 {
+                    sem_error_at(n.data, 16);        // the values are nowhere yet
+                }
                 if want != 0 && v != 0 {
                     if v.node_type == AST_IDENTIFIER {
                         s = sem_lookup_tok(v.data);
@@ -1033,6 +1036,9 @@ fn sem_node(n: ptr<Ast>) -> i64 {
     }
     if k == AST_STRUCT_LIT {
         return sem_struct_lit(n);
+    }
+    if k == AST_ARRAY_LIT {
+        return sem_args(n.right);
     }
     // what holds one expression in right
     if k == AST_PRINT || k == AST_PRINTC || k == AST_CAST || k == AST_TRUNC || k == AST_INB || k == AST_ARG_GET {

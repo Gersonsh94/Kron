@@ -400,6 +400,11 @@ fn prs_postfix() -> ptr<Ast> {
                 par_custom_msg = "a function kept in a field is called through a variable: var f = s.field; f(...)";
                 return 0;
             }
+            // t[i](...) would call t[0], and f(a)(b) f again
+            if e.node_type != AST_IDENTIFIER && e.data != 0 {
+                par_custom_msg = "a function kept in an array or a list, or that a call returns, is called through a variable: var f: fn(i64) -> i64 = t[i]; f(...)";
+                return 0;
+            }
             args = prs_arg_list();
             if args == -1 {
                 return 0;

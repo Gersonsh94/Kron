@@ -153,23 +153,46 @@ fn cg_param_vtag(c: ptr<Ast>, w: i64) -> i64 {
     return 0;
 }
 
+// a call through a variable: 1 when it can hold a function (its type is one,
+// or an i64, which may be the address of one), 2 after the error when its
+// type says it is something else. It jumped to whatever was there.
+fn cg_callable(t: i64, arrlen: i64, sid: i64, real: i64, tag: i64) -> i64 {
+    var msg: i64 = 0;
+    tag = tag & 15;
+    if arrlen != 0 {
+        msg = "only a function can be called, and this is an array: ";
+    } else if sid != -1 {
+        msg = "only a function can be called, and this is a struct: ";
+    } else if tag >= 1 && tag <= 4 {
+        msg = "only a function can be called, and this is a text, a list or a map: ";
+    } else if real != 0 && tag == 0 {
+        msg = "only a function can be called, and this is a real: ";
+    }
+    if msg == 0 { return 1; }
+    cg_table_full(t, msg, "  hint: a[i] with brackets reads an element\r\n");
+    return 2;
+}
+
 // cg_call_kind(call) -> 0 a function, 1 through a variable holding a
 // function value, 2 nothing by that name (an error), 3 an extern function
 // (in a module an extern block names functions of the compiler's other
 // parts: they are called as Kron calls, by name)
 fn cg_call_kind(c: ptr<Ast>) -> i64 {
     var t: i64 = c.data;
+    var i: i64 = 0;
     if t == 0 {
         return 0;
     }
-    if cg_find_var_idx(t) != -1 {
-        return 1;
+    i = cg_find_var_idx(t);
+    if i != -1 {
+        return cg_callable(t, cg_q(&var_arrlen, i), cg_q(&var_structs, i), cg_q(&var_isfloat, i), cg_q(&var_vtag, i));
     }
     if cg_find_func(t) != -1 {
         return 0;
     }
-    if cg_find_global(t) != -1 {
-        return 1;
+    i = cg_find_global(t);
+    if i != -1 {
+        return cg_callable(t, cg_q(&g_arrlen, i), cg_q(&g_structs, i), cg_q(&g_isfloat, i), cg_q(&g_vtag, i));
     }
     if cg_is_intrinsic(t) != 0 {
         return 0;

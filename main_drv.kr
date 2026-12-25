@@ -431,6 +431,7 @@ fn md_sem_message(k: i64) -> i64 {
     if k == 12 { return "not an array: "; }
     if k == 13 { return " has no field "; }
     if k == 14 { return " has no member "; }
+    if k == 16 { return "an array parameter takes a declared array, not [a, b, c], in the call to "; }
     if k == 15 { return "more values than fields in the struct "; }
     return "undeclared name ";
 }
@@ -506,6 +507,8 @@ fn md_sem_report(msg: i64) -> i64 {
         md_say("  hint: elements are stored at their own width ([u8; N] one byte each), so the parameter must declare the same element type\r\n");
     } else if k == 12 {
         md_say("  hint: [ ] is for arrays, lists, maps and slices. Memory by address is read with peek(p + 8 * i) and written with poke, inside raw; a parameter declared [i64; N] takes an array\r\n");
+    } else if k == 16 {
+        md_say("  hint: var v: [i64; 3] = [1, 2, 3]; then pass v\r\n");
     } else if k >= 13 && k <= 15 {
         md_say_fields();
     } else if k == 10 || k == 11 {

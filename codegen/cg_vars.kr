@@ -344,57 +344,6 @@ fn cg_st_suffix(w: i64) -> i64 {
     return "], rax\n";
 }
 
-// cg_emit_array_lit(literal, base offset, reals): the elements straight
-// into the slots, element k at base - k * width. Elements past the declared
-// length are dropped.
-fn cg_emit_array_lit(n: ptr<Ast>, base: i64, reals: i64) -> i64 {
-    var e: ptr<Ast> = n.right;
-    var k: i64 = 0;
-    var w: i64 = 0;
-    var off: i64 = 0;
-    while e != 0 {
-        if reals != 0 {
-            cg_emit_float(e.left);
-            off = k * 8;
-            if cur_lit_aw == 4 {
-                off = k * 4;                 // [f32; N]: four bytes apart
-            }
-            off = cg_u32(base - off);
-            if cur_lit_aw == 4 {
-                emit_cstr("    cvtsd2ss xmm0, xmm0\n");
-                emit_cstr("    movss [rbp-");
-            } else {
-                emit_cstr("    movsd [rbp-");
-            }
-            emit_u32(off);
-            emit_cstr("], xmm0\n");
-        } else {
-            cg_emit_int(e.left);
-            w = cur_lit_aw;
-            if w == 1 || w == 2 || w == 4 {
-                // element i of a packed array sits i * width above the base
-                emit_cstr("    mov [rbp-");
-                emit_u32(base - k * w);
-                if w == 1 {
-                    emit_cstr("], al\n");
-                } else if w == 2 {
-                    emit_cstr("], ax\n");
-                } else {
-                    emit_cstr("], eax\n");
-                }
-            } else {
-                // text, not IR_STLOC: see cg_emit_struct_lit
-                emit_cstr("    mov [rbp-");
-                emit_u32(base - k * 8);
-                emit_cstr("], rax\n");
-            }
-        }
-        k += 1;
-        e = e.right;
-    }
-    return 0;
-}
-
 // cg_arr_aw(name) -> bytes per element: 1, 2, 4 or 8. Locals first, then
 // globals; anything unknown is eight.
 fn cg_arr_aw(t: i64) -> i64 {

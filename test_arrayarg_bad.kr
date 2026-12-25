@@ -1,0 +1,17 @@
+
+kron_program
+kron_domain test_arrayarg_bad;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// NEGATIVE TEST: a list of values written as the argument of an
+// array parameter: they are nowhere it could read them.
+// =========================================================================
+
+fn sum(v: [i64; 2]) -> i64 { return v[0] + v[1]; }
+
+fn main() -> i64 {
+    print(sum([1, 2]));
+    return 0;
+}

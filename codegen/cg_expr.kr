@@ -500,6 +500,18 @@ fn cg_global_arrlit(d: ptr<Ast>) -> i64 {
             e = e.right;
         }
     }
+    if bad == 0 {
+        e = lit.right;
+        while e != 0 {
+            k += 1;
+            e = e.right;
+        }
+        if k > d.type_info {
+            cg_table_full(d.data, "more values than the array has elements: ", 0);
+            return emit_cstr("section .text\n");
+        }
+        k = 0;
+    }
     if bad == 1 {
         cg_err_tok = d.data;
         cg_err_msg = "a global array starts from numbers written out: ";
@@ -513,9 +525,6 @@ fn cg_global_arrlit(d: ptr<Ast>) -> i64 {
     emit_cstr(":\n");
     e = lit.right;
     while e != 0 {
-        if cg_ult(k, d.type_info) == 0 {
-            break;                           // past the length: dropped
-        }
         if (k & 15) == 0 {
             if k != 0 {
                 emit_cstr("\n");

@@ -528,6 +528,14 @@ fn cg_assign_struct(dst: ptr<Ast>, v: ptr<Ast>) -> i64 {
         return 0;
     }
     if cg_struct_kind(v) == -1 {
+        // a stream takes a "...": anything else would fill the first field
+        if s != stream_struct_id && v.node_type != AST_STRING_LIT {
+            cg_struct_mismatch(v);
+            if cg_err_tok == 0 && dst.node_type == AST_IDENTIFIER {
+                cg_err_tok = dst.data;           // a number has no name to show
+            }
+            return 1;
+        }
         return 0;
     }
     if cg_struct_kind(v) != s {

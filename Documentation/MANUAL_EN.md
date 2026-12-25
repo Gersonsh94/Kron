@@ -112,6 +112,19 @@ var primes: [i64; 100] = [2, 3, 5, 7, 11];
 var mask: [u8; 4] = [0xFF, 0x0F, 0, -1];
 ```
 
+A whole array takes `[a, b, c]` or another array of the same type and length,
+when it is declared and later; the elements not given become zero, and the
+values may read the array itself:
+
+```
+v = [v[1], v[0]];
+var m: [[i64; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+var copy: [[i64; 3]; 2] = m;
+```
+
+More values than elements, or a single number, is an error. An array
+parameter takes a declared array, not `[a, b, c]` written in the call.
+
 Outside a `"..."` text and a `//` comment, a program is letters, digits,
 `_`, blanks and Kron's operators; any other character (`@`, `#`, an `é`) is
 an error at its line and column.
@@ -272,7 +285,7 @@ fn main() {
 ```
 
 A value of type `fn(...)` can be a parameter, a result, a variable, a global
-or a struct field; a function kept in a field is called through a variable,
+or a struct field; a function kept in a field, an array or a list is called through a variable,
 `var f = op.run; f(x)`. `thread_start` takes a function name as it is:
 `thread_start(worker, 5)`.
 

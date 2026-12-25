@@ -3,6 +3,7 @@ kron_domain cg_titan;
 kron_imports
 acquire_domain "codegen/cg_bare.kr";
 acquire_domain "codegen/cg_inline.kr";
+acquire_domain "codegen/cg_array.kr";
 kron_definitions
 
 // =========================================================================

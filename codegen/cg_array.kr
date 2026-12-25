@@ -1,0 +1,296 @@
+kron_program
+kron_domain cg_array;
+kron_imports
+acquire_domain "codegen/cg_state.kr";
+kron_definitions
+
+// =========================================================================
+// A whole array given its value: [1, 2, 3], [[1, 2], [3, 4]], [S { }, S { }]
+// or another array of the same type and length. In a declaration and in an
+// assignment, to a local, a global or an array parameter. The elements that
+// are not given are 0. More values than elements, or anything that is no
+// array, is an error.
+// =========================================================================
+
+// the array cg_arr_info was asked for
+var ar_len: i64;                         // its elements, all rows together
+var ar_w: i64;                           // bytes of each
+var ar_sid: i64;                         // the struct they are, -1 none
+var ar_real: i64;
+var ar_stride: i64;                      // elements in a row, 0 when flat
+var ar_gap: i64;                         // a row was not whole
+
+// 1 when the name is an array: ar_* say which
+fn cg_arr_info(t: i64) -> i64 {
+    var i: i64 = 0;
+    if t == 0 { return 0; }
+    i = cg_find_var_idx(t);
+    if i != -1 {
+        ar_len = cg_q(&var_arrlen, i);
+        ar_sid = cg_q(&var_estruct, i) - 1;
+        ar_real = cg_q(&var_isfloat, i);
+        ar_stride = cg_q(&var_stride, i);
+    } else {
+        i = cg_find_global(t);
+        if i == -1 { return 0; }
+        ar_len = cg_q(&g_arrlen, i);
+        ar_sid = cg_q(&g_estruct, i) - 1;
+        ar_real = cg_q(&g_isfloat, i);
+        ar_stride = 0;
+    }
+    if ar_len == 0 { return 0; }
+    ar_w = cg_arr_aw(t);
+    if ar_sid != -1 {
+        ar_w = cg_struct_bytes(ar_sid);
+        ar_real = 0;
+    }
+    return 1;
+}
+
+fn cg_arr_error(t: i64, msg: i64, hint: i64) -> i64 {
+    return cg_table_full(t, msg, hint);
+}
+
+// the values of a literal, checked against the array: how many elements it
+// reaches (whole rows when it is made of rows), -1 after an error
+fn cg_arr_count(t: i64, lit: ptr<Ast>) -> i64 {
+    var a: ptr<Ast> = lit.right;
+    var e: ptr<Ast> = 0;
+    var b: ptr<Ast> = 0;
+    var n: i64 = 0;
+    var c: i64 = 0;
+    var rows: i64 = 0;
+    ar_gap = 0;
+    while a != 0 {
+        e = a.left;
+        if e.node_type == AST_ARRAY_LIT {
+            if ar_stride == 0 || (rows == 0 && n != 0) {
+                cg_arr_error(t, "a list of values inside another, for an array without rows: ", 0);
+                return -1;
+            }
+            rows += 1;
+            c = 0;
+            b = e.right;
+            while b != 0 {
+                c += 1;
+                e = b.left;
+                if e.node_type == AST_ARRAY_LIT { c = ar_stride + 1; }
+                b = b.right;
+            }
+            if c > ar_stride {
+                cg_arr_error(t, "more values than a row of the array has: ", 0);
+                return -1;
+            }
+            if c < ar_stride { ar_gap = 1; }
+            n += ar_stride;
+        } else {
+            if rows != 0 {
+                cg_arr_error(t, "a value among the rows of an array: ", 0);
+                return -1;
+            }
+            n += 1;
+        }
+        a = a.right;
+    }
+    if n > ar_len {
+        cg_arr_error(t, "more values than the array has elements: ", 0);
+        return -1;
+    }
+    return n;
+}
+
+// the literal's values into the frame, element k at [rbp - (off - k * w)]
+fn cg_arr_lit(t: i64, lit: ptr<Ast>, off: i64, w: i64, sid: i64, real: i64, stride: i64) -> i64 {
+    var a: ptr<Ast> = lit.right;
+    var b: ptr<Ast> = 0;
+    var e: ptr<Ast> = 0;
+    var k: i64 = 0;
+    var i: i64 = 0;
+    while a != 0 {
+        e = a.left;
+        if e.node_type == AST_ARRAY_LIT {
+            b = e.right;
+            i = k;
+            while b != 0 {
+                cg_arr_put(t, b.left, off - i * w, w, sid, real);
+                i += 1;
+                b = b.right;
+            }
+            k += stride;
+        } else {
+            cg_arr_put(t, e, off - k * w, w, sid, real);
+            k += 1;
+        }
+        a = a.right;
+    }
+    return 0;
+}
+
+// one value into its element of the frame. Written as text, not as a store
+// to a variable: an array lives in memory (see cg_emit_struct_lit)
+fn cg_arr_put(t: i64, e: ptr<Ast>, at: i64, w: i64, sid: i64, real: i64) -> i64 {
+    if sid != -1 {
+        if cg_store_struct(e, 1, at, sid) == 0 {
+            return cg_arr_error(t, "each value has to be a struct, as the array's elements are: ", 0);
+        }
+        return 0;
+    }
+    if real != 0 {
+        cg_emit_float(e);
+        if w == 4 {
+            emit_cstr("    cvtsd2ss xmm0, xmm0\n    movss [rbp-");
+        } else {
+            emit_cstr("    movsd [rbp-");
+        }
+        emit_u32(at);
+        return emit_cstr("], xmm0\n");
+    }
+    cg_emit_int(e);
+    emit_cstr("    mov [rbp-");
+    emit_u32(at);
+    if w == 1 { return emit_cstr("], al\n"); }
+    if w == 2 { return emit_cstr("], ax\n"); }
+    if w == 4 { return emit_cstr("], eax\n"); }
+    return emit_cstr("], rax\n");
+}
+
+// 1 when no value reads anything: numbers written out
+fn cg_arr_plain(lit: ptr<Ast>) -> i64 {
+    var a: ptr<Ast> = lit.right;
+    var e: ptr<Ast> = 0;
+    while a != 0 {
+        e = a.left;
+        if e.node_type == AST_ARRAY_LIT {
+            if cg_arr_plain(e) == 0 { return 0; }
+        } else if e.node_type != AST_INTEGER_LIT && e.node_type != AST_FLOAT_LIT {
+            return 0;
+        }
+        a = a.right;
+    }
+    return 1;
+}
+
+// n bytes from [rax] to [rdx]; rax and rdx stay
+fn cg_arr_copy(n: i64) -> i64 {
+    var top: i64 = 0;
+    var off: i64 = n & 0xFFFFFFF8;
+    if n <= 128 {
+        return cg_emit_copy(n);
+    }
+    top = new_label();
+    emit_cstr("    mov rcx, 0\n");
+    ir_ctl(IR_LABEL, top);
+    emit_cstr("    mov r8, [rax+rcx*8]\n    mov [rdx+rcx*8], r8\n    add rcx, 1\n    cmp rcx, ");
+    emit_u32(n >>> 3);
+    emit_cstr("\n");
+    ir_jcc(top, CC_B);
+    while off < n {
+        cg_cp_line("    movzx ecx, byte [rax+", off, ", cl\n");
+        off += 1;
+    }
+    return 0;
+}
+
+fn cg_arr_zero_at(off: i64, reg: i64) -> i64 {
+    emit_cstr("    mov [rdx+");
+    emit_u32(off);
+    emit_cstr("], ");
+    return emit_cstr(reg);
+}
+
+// the bytes from 'from' up to 'end' past [rdx] set to 0
+fn cg_arr_zero(from: i64, end: i64) -> i64 {
+    var top: i64 = 0;
+    if from >= end { return 0; }
+    emit_cstr("    mov rax, 0\n");
+    while from < end && (from & 7) != 0 {
+        cg_arr_zero_at(from, "al\n");
+        from += 1;
+    }
+    if end - from > 64 {
+        top = new_label();
+        emit_cstr("    mov rcx, ");
+        emit_u32(from >>> 3);
+        emit_cstr("\n");
+        ir_ctl(IR_LABEL, top);
+        emit_cstr("    mov [rdx+rcx*8], rax\n    add rcx, 1\n    cmp rcx, ");
+        emit_u32(end >>> 3);
+        emit_cstr("\n");
+        ir_jcc(top, CC_B);
+        from = end & 0xFFFFFFF8;
+    }
+    while end - from >= 8 {
+        cg_arr_zero_at(from, "rax\n");
+        from += 8;
+    }
+    while from < end {
+        cg_arr_zero_at(from, "al\n");
+        from += 1;
+    }
+    return 0;
+}
+
+// cg_arr_store(array's name, value, its frame offset when it is being
+// declared and 0 when it is assigned)
+fn cg_arr_store(t: i64, v: ptr<Ast>, decl: i64) -> i64 {
+    var len: i64 = 0;
+    var w: i64 = 0;
+    var sid: i64 = 0;
+    var real: i64 = 0;
+    var stride: i64 = 0;
+    var n: i64 = 0;
+    var off: i64 = decl;
+    var i: i64 = 0;
+    cg_arr_info(t);
+    len = ar_len;
+    w = ar_w;
+    sid = ar_sid;
+    real = ar_real;
+    stride = ar_stride;
+    if v.node_type == AST_ARRAY_LIT {
+        n = cg_arr_count(t, v);
+        if n == -1 { return 0; }
+        // a local, and nothing in the values reads it: written in place
+        i = cg_find_var_idx(t);
+        if off == 0 && i != -1 && cg_q(&var_isref, i) == 0 && sid == -1 && cg_arr_plain(v) == 1 {
+            off = cg_find_var(t);
+        }
+        if off != 0 {
+            if n < len || ar_gap != 0 {
+                cg_zero_local(off, (len * w + 7) >>> 3);
+            }
+            return cg_arr_lit(t, v, off, w, sid, real, stride);
+        }
+        // the values first, apart: they may read the array itself
+        if n > 0 {
+            pending_struct = -1;
+            cg_add_fresh = 1;
+            off = cg_add_var(cg_tok(CT_TMP), (n * w + 7) >>> 3);
+            cg_add_fresh = 0;
+            if ar_gap != 0 {
+                cg_zero_local(off, (n * w + 7) >>> 3);
+            }
+            cg_arr_lit(t, v, off, w, sid, real, stride);
+            emit_cstr("    lea rax, [rbp-");
+            emit_u32(off);
+            emit_cstr("]\n");
+        }
+        cg_emit_idx_base(t);
+        if n > 0 {
+            cg_arr_copy(n * w);
+        }
+        return cg_arr_zero(n * w, len * w);
+    }
+    if v.node_type == AST_IDENTIFIER {
+        if cg_arr_info(v.data) != 0 {
+            if ar_len != len || ar_w != w || ar_sid != sid || ar_real != real {
+                return cg_arr_error(v.data, "an array is copied into one of the same type and length, and this is not: ", 0);
+            }
+            cg_emit_idx_base(v.data);
+            emit_cstr("    mov rax, rdx\n");
+            cg_emit_idx_base(t);
+            return cg_arr_copy(len * w);
+        }
+    }
+    return cg_arr_error(t, "an array takes [a, b, c] or another array, not a single value: ", "  hint: a[i] = value for one element\r\n");
+}

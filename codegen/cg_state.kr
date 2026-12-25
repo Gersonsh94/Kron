@@ -175,7 +175,6 @@ var pending_aw: i64;
 var pending_vtag: i64;
 var pending_fstruct: i64;
 var cg_add_fresh: i64;                   // a new slot, never one reused
-var cur_lit_aw: i64;                     // element width for cg_emit_array_lit
 var cur_ret_float: i64;
 var cur_ret_id: i64;
 var cur_fn_multi: i64;

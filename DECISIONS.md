@@ -2894,3 +2894,26 @@ Tests: `test_inline`, `test_enums_many_bad`, `test_globals_many_bad`.
 
 Tests: `test_fieldname`, `test_field_bad`, `test_fieldread_bad`,
 `test_fieldbase_bad`, `test_member_bad`.
+
+# Whole arrays, and calling what is no function (25-12-2026)
+
+- `a = [1.0, 2.0, 3.0]` made a list and put its handle in the first element;
+  `b = c` copied the first element; `b = 5` wrote it. In a declaration, rows
+  and structs stored garbage and a value too many was dropped. All of it goes
+  through one place now, `cg_arr_store` (codegen/cg_array.kr): copied whole,
+  or an error.
+- **The values are computed before the array is written** (in slots of the
+  frame) unless they are numbers written out: `v = [v[1], v[0]]` swaps.
+- **The elements not given are 0**, in an assignment too and each time a
+  declaration in a loop runs: `[1]` is a whole value, not a part of one.
+- `sum([1, 2])` with an array parameter is an error: it passed a list's handle
+  as an address.
+- **`room(5)` with an array, a struct, a real, a text, a list or a map is an
+  error** (`cg_callable`). A plain `i64` is still called: it may hold a
+  function, and its type does not say.
+- `t[1](4)` lost the index and called `t[0]`: refused, like `s.field(4)`. The
+  function goes to a variable first.
+- A struct given a number (`rec = 5`) took it in its first field: an error.
+
+Tests: `test_arraylit`, `test_callarray_bad`, `test_calltable_bad`,
+`test_arraymany_bad`, `test_arraysingle_bad`, `test_arrayarg_bad`.

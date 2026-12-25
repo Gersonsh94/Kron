@@ -237,11 +237,9 @@ fn cg_e_vardecl(n: ptr<Ast>) -> i64 {
     pending_stride = cg_u32(n.owner_type);   // row stride, 0 when flat
     off = cg_add_var(n.data, slots);
     if r != 0 {
-        // an array literal writes itself into the slots -- unless the
-        // variable is a list<T>, which makes a list of it
-        if ((col >> 8) & 15) != 2 && r.node_type == AST_ARRAY_LIT {
-            cur_lit_aw = (col >> 4) & 15;
-            return cg_emit_array_lit(r, off, col & 1);
+        // an array: its values straight into the slots, or another copied
+        if n.type_info != 0 {
+            return cg_arr_store(n.data, r, off);
         }
         // a struct literal writes itself into the slots
         if r.node_type == AST_STRUCT_LIT {
@@ -382,6 +380,12 @@ fn cg_e_assign(n: ptr<Ast>) -> i64 {
     var l: ptr<Ast> = n.left;
     var i: i64 = 0;
     var k: i64 = 0;
+    // a whole array
+    if r != 0 && l.node_type == AST_IDENTIFIER {
+        if cg_arr_info(l.data) != 0 {
+            return cg_arr_store(l.data, r, 0);
+        }
+    }
     // a struct literal into a local writes straight into its slots
     if r != 0 {
         if r.node_type == AST_STRUCT_LIT && l.node_type == AST_IDENTIFIER {
