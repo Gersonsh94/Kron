@@ -702,11 +702,20 @@ fn ks_rel32_target() -> i64 {
     return ks_emit_d(0);
 }
 
-// setcc al: 0F <cc> C0
+// setcc r8: 0F <cc> /0, on the register it names
 fn ks_setcc(cc: i64) -> i64 {
+    var r: i64 = 0;
+    if ks_lo(ks_parse_operand(&tok_b)) != 7 {
+        return ks_unsupported();
+    }
+    r = ks_lo(po_val);
+    if r >= 4 && r <= 7 {
+        rex8_force = 1;                      // spl, bpl, sil, dil
+    }
+    ks_emit_rex(0, 0, r);
     ks_emit_b(0x0F);
     ks_emit_b(cc);
-    return ks_emit_b(0xC0);
+    return ks_emit_modrm(3, 0, r);
 }
 
 // -------------------------------------------------------------------------
@@ -752,7 +761,11 @@ fn ks_i_movzx() -> i64 {
     if k == 7 || k == 10 {
         ks_emit_rex(1, mz_d, mz_s);
         ks_emit_b(0x0F);
-        ks_emit_b(0xB6);
+        if k == 10 {
+            ks_emit_b(0xB7);                 // from a word
+        } else {
+            ks_emit_b(0xB6);
+        }
         return ks_emit_modrm(3, mz_d, mz_s);
     }
     return ks_unsupported();

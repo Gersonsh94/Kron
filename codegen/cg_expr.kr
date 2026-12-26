@@ -295,7 +295,7 @@ fn cg_ptr_width(b: ptr<Ast>) -> i64 {
     if i == -1 {
         return 0;
     }
-    w = cg_u32(cg_q(&var_elemsz, i));
+    w = cg_q(&var_elemsz, i) & PTR_WIDTH;
     if w <= 1 {
         return 0;
     }
@@ -352,6 +352,7 @@ fn cg_global_note(d: ptr<Ast>) -> i64 {
     cg_qs(&g_arrlen, i, cg_u32(d.type_info));
     cg_qs(&g_aw, i, (c >> 4) & 15);
     cg_qs(&g_vtag, i, c >> 8);
+    cg_qs(&g_pelem, i, d.child_count);
     cg_qs(&g_structs, i, -1);
     cg_qs(&g_estruct, i, 0);
     // an array of structs: remember the struct its elements are
@@ -805,6 +806,12 @@ fn cg_expr_is_unsigned(e: ptr<Ast>) -> i64 {
     if k == AST_CAST {
         return (e.col >> 1) & 1;
     }
+    if k == AST_DEREF {
+        if (cg_ptr_elem(e.right) & PTR_UNSIGNED) != 0 {
+            return 1;
+        }
+        return 0;
+    }
     if k == AST_MEMBER {
         cg_member_resolve(e);
         if mem_unsigned != 0 {
@@ -861,6 +868,96 @@ fn cg_expr_is_unsigned(e: ptr<Ast>) -> i64 {
     return 0;
 }
 
+// what the pointer e points to: PTR_KNOWN with its width, kind and sign
+// for a ptr<T> of numbers -- a variable, a field, a cast, p + n -- else 0
+fn cg_ptr_elem(e: ptr<Ast>) -> i64 {
+    var k: i64 = 0;
+    var i: i64 = 0;
+    var w: i64 = 0;
+    if e == 0 {
+        return 0;
+    }
+    k = e.node_type;
+    if k == AST_BINOP && (e.data == TOK_PLUS || e.data == TOK_MINUS) {
+        return cg_ptr_elem(e.left);
+    }
+    if k == AST_IDENTIFIER {
+        i = cg_find_var_idx(e.data);
+        if i != -1 {
+            w = cg_q(&var_elemsz, i);
+        } else {
+            i = cg_find_global(e.data);
+            if i != -1 {
+                w = cg_q(&g_pelem, i);
+            }
+        }
+    } else if k == AST_MEMBER {
+        i = cg_member_field(e);
+        if i != -1 {
+            w = cg_q(&field_pelem, i);
+        }
+    } else if k == AST_CAST {
+        w = e.child_count;
+    }
+    if (w & PTR_KNOWN) == 0 {
+        return 0;
+    }
+    return w;
+}
+
+// *p as an integer in rax, or with real != 0 in xmm0
+fn cg_e_deref(e: ptr<Ast>, real: i64) -> i64 {
+    var t: i64 = cg_ptr_elem(e.right);
+    var w: i64 = t & PTR_WIDTH;
+    var un: i64 = t & PTR_UNSIGNED;
+    cg_emit(e.right);
+    if real != 0 {
+        if w == 4 {
+            return emit_cstr("    mov rdx, rax\n    movss xmm0, [rdx]\n    cvtss2sd xmm0, xmm0\n");
+        }
+        return emit_cstr("    mov rdx, rax\n    movsd xmm0, [rdx]\n");
+    }
+    if t == 0 || w == 8 {
+        return emit_cstr("    mov rax, [rax]\n");
+    }
+    emit_cstr("    mov rdx, rax\n");
+    if w == 4 {
+        emit_cstr("    mov eax, dword [rdx]\n");
+        if un == 0 { emit_cstr("    shl rax, 32\n    sar rax, 32\n"); }
+        return 0;
+    }
+    if w == 2 {
+        emit_cstr("    movzx eax, word [rdx]\n");
+        if un == 0 { emit_cstr("    shl rax, 48\n    sar rax, 48\n"); }
+        return 0;
+    }
+    emit_cstr("    movzx eax, byte [rdx]\n");
+    if un == 0 { emit_cstr("    shl rax, 56\n    sar rax, 56\n"); }
+    return 0;
+}
+
+// *p = value: at the width of what p points to
+fn cg_e_deref_store(l: ptr<Ast>, r: ptr<Ast>) -> i64 {
+    var t: i64 = cg_ptr_elem(l.right);
+    var w: i64 = t & PTR_WIDTH;
+    cg_emit(l.right);                        // the pointer
+    emit_cstr("    push rax\n");
+    if (t & PTR_REAL) != 0 {
+        cg_emit_float(r);
+        emit_cstr("    pop rdx\n");
+        if w == 4 {
+            return emit_cstr("    cvtsd2ss xmm0, xmm0\n    movss [rdx], xmm0\n");
+        }
+        return emit_cstr("    movsd [rdx], xmm0\n");
+    }
+    cg_emit_int(r);
+    emit_cstr("    pop rdx\n");
+    if t != 0 && w == 4 { return emit_cstr("    mov [rdx], eax\n"); }
+    if t != 0 && w == 2 { return emit_cstr("    mov [rdx], ax\n"); }
+    if t != 0 && w == 1 { return emit_cstr("    mov [rdx], al\n"); }
+    return emit_cstr("    mov [rdx], rax\n");
+}
+
 // cg_expr_is_float(expression) -> 1 when the value is a real. Decided
 // before emitting, so the whole subtree uses one register set.
 fn cg_expr_is_float(e: ptr<Ast>) -> i64 {
@@ -879,6 +976,12 @@ fn cg_expr_is_float(e: ptr<Ast>) -> i64 {
     }
     if k == AST_MEMBER {
         return cg_member_is_float(e);
+    }
+    if k == AST_DEREF {
+        if (cg_ptr_elem(e.right) & PTR_REAL) != 0 {
+            return 1;
+        }
+        return 0;
     }
     if k == AST_INDEX {
         return cg_index_is_float(e);
@@ -1023,6 +1126,9 @@ fn cg_emit_float(e: ptr<Ast>) -> i64 {
     if k == AST_BINOP {
         return cg_emit_float_binop(e);
     }
+    if k == AST_DEREF && cg_expr_is_float(e) != 0 {
+        return cg_e_deref(e, 1);
+    }
     if k == AST_MEMBER {
         if cg_member_is_float(e) == 0 {
             // an integer field: loaded as one, converted
@@ -1073,12 +1179,12 @@ fn cg_emit_float(e: ptr<Ast>) -> i64 {
         return emit_cstr("    cvtsi2sd xmm0, rax\n");
     }
     if k == AST_UNOP {
-        // -x of a real is computed as a real: 0 - x
+        // -x of a real is x with its sign turned: 0 - x gives 0.0 for 0.0
         op = e.data;
         if op != TOK_TILDE && op != TOK_NOT && op != KW_INVCACHE && op != KW_PREFETCH0 {
             if cg_expr_is_float(e.right) != 0 {
                 cg_emit_float(e.right);
-                return emit_cstr("    movaps xmm1, xmm0\n    xorps xmm0, xmm0\n    subsd xmm0, xmm1\n");
+                return emit_cstr("    mov rax, 0x8000000000000000\n    movq xmm1, rax\n    xorps xmm0, xmm1\n");
             }
         }
     }

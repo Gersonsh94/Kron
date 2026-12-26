@@ -88,7 +88,7 @@ set RUNLIST=%RUNLIST% test_libthreads
 set RUNLIST=%RUNLIST% test_exp_lit
 set RUNLIST=%RUNLIST% test_trace test_texttype test_collections test_multi test_fnvalues test_simd4
 set RUNLIST=%RUNLIST% test_extern test_callback test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname test_inline test_fieldname test_arraylit test_osthread test_streamval test_fnempty
-set RUNLIST=%RUNLIST% test_fieldlist test_threadfile test_longlines test_manyglobals test_textlines
+set RUNLIST=%RUNLIST% test_fieldlist test_threadfile test_longlines test_manyglobals test_textlines test_nan test_realbits test_deref
 
 REM ---- Slow tests (3D rendering): only with /slow ----
 set SLOWLIST=tri bmp solidcube cube3d
@@ -123,7 +123,7 @@ REM  compiler simply did not use that path, so no test exercised it. The day
 REM  it did, imports stopped expanding and the fixpoint still reported
 REM  success. mbr is the boot sector of BUILDOS.bat (16-bit code written as
 REM  bytes, 'org', expressions of labels), checked by booting it.
-set ENCLIST=kasmchar kasmsimd kasmnew kasmrex kasmalu kasmxmm kasmxmm16 kasmdb mbr
+set ENCLIST=kasmchar kasmsimd kasmnew kasmrex kasmalu kasmxmm kasmxmm16 kasmdb kasmset mbr
 REM
 REM  Hand-written assembler programs, built by kasm alone and run. They test
 REM  the assembler, not the language, which is why they have no .kr: test_scope

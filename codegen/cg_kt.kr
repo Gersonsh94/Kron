@@ -757,6 +757,7 @@ fn cg_register_struct(n: ptr<Ast>) -> i64 {
         }
         cg_qs(&field_unsigned, i, un);
         cg_qs(&field_vtag, i, f.col >> 8);
+        cg_qs(&field_pelem, i, f.child_count);
         cg_qs(&field_sizes, i, w);
         cg_qs(&field_offs, i, off);
         cg_qs(&field_struct, i, pending_fstruct);

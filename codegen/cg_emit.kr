@@ -72,7 +72,7 @@ fn cg_emit(n: ptr<Ast>) -> i64 {
     if k == AST_INDEX { return cg_e_index(n); }
     if k == AST_MEMBER { return cg_e_member(n); }
     if k == AST_ADDR_OF { return cg_e_addr(n); }
-    if k == AST_DEREF { return cg_e_after(n.right, "    mov rax, [rax]\n"); }
+    if k == AST_DEREF { return cg_e_deref(n, 0); }
     if k == AST_PEEK { return cg_e_after(n.right, "    mov rax, [rax]\n"); }
     if k == AST_READKEY { return emit_cstr("    sub rsp, 32\n    call __read_key\n    add rsp, 32\n"); }
     if k == AST_STRING_LIT { return cg_e_strlit(n); }
@@ -404,10 +404,7 @@ fn cg_e_assign(n: ptr<Ast>) -> i64 {
     k = l.node_type;
     if k == AST_INDEX { return cg_e_assign_idx(n); }
     if k == AST_DEREF {
-        cg_emit(l.right);                    // the pointer
-        emit_cstr("    push rax\n");
-        cg_emit(r);
-        return emit_cstr("    mov rcx, rax\n    pop rdx\n    mov [rdx], rcx\n");
+        return cg_e_deref_store(l, r);
     }
     if k == AST_MEMBER { return cg_e_assign_member(n); }
     if k == AST_IDENTIFIER {
@@ -661,7 +658,7 @@ fn cg_e_addr(n: ptr<Ast>) -> i64 {
     // a pointer's element width, else the array's
     i = cg_find_var_idx(n.data);
     if i != -1 {
-        sc = cg_q(&var_elemsz, i);
+        sc = cg_q(&var_elemsz, i) & PTR_WIDTH;
     }
     if sc == 0 {
         sc = cg_arr_aw(n.data);
@@ -1120,13 +1117,18 @@ fn cg_e_fcompare(n: ptr<Ast>) -> i64 {
     emit_cstr("    sub rsp, 8\n    movsd [rsp], xmm0\n");
     cg_emit_float(n.right);
     emit_cstr("    movaps xmm1, xmm0\n    movsd xmm0, [rsp]\n    add rsp, 8\n");                // xmm0 = left, xmm1 = right
+    // with a NaN the flags read below and equal at once: only 'above' and
+    // 'above or equal' are false then, so every test is made of them
+    if op == TOK_LT { return emit_cstr("    ucomisd xmm1, xmm0\n    seta al\n    movzx rax, al\n"); }
+    if op == TOK_LTE { return emit_cstr("    ucomisd xmm1, xmm0\n    setae al\n    movzx rax, al\n"); }
     emit_cstr("    ucomisd xmm0, xmm1\n");
-    if op == TOK_LT { return emit_cstr("    setb al\n    movzx rax, al\n"); }
     if op == TOK_GT { return emit_cstr("    seta al\n    movzx rax, al\n"); }
-    if op == TOK_LTE { return emit_cstr("    setbe al\n    movzx rax, al\n"); }
-    if op == TOK_GTE { return emit_cstr("    setae al\n    movzx rax, al\n"); }
-    if op == TOK_EQ { return emit_cstr("    sete al\n    movzx rax, al\n"); }
-    return emit_cstr("    setne al\n    movzx rax, al\n");
+    emit_cstr("    setae al\n    movzx rax, al\n");
+    if op == TOK_GTE { return 0; }
+    // equal: neither is below the other
+    emit_cstr("    ucomisd xmm1, xmm0\n    setae cl\n    movzx rcx, cl\n    and rax, rcx\n");
+    if op == TOK_EQ { return 0; }
+    return emit_cstr("    xor rax, 1\n");
 }
 
 // 1 when either side is unsigned

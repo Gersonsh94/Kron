@@ -514,6 +514,236 @@ fn tx_map(x: i64, mode: i64) -> i64 {
     return h;
 }
 
+// ------------------------------------------- a decimal number to a real ---
+// tx_dec(p, e): the bits of the double nearest to the text ddd[.ddd][e[+-]ddd]
+// that starts at p and ends at e or at the first character of no number; a
+// tie goes to the even one. Up to 15 digits and a power of ten to 22 are
+// exact in doubles, and so is one product or quotient of them. The rest is
+// done in whole numbers: digits * 10^x as N / M, divided bit by bit.
+const TX_LIMBS: i64 = 160;                // of 32 bits each
+const TX_DIGITS: i64 = 800;               // no tie needs more: past them, only
+                                          // whether one is not 0 counts
+shared var tx_bn: [i64; 160];
+shared var tx_bm: [i64; 160];
+shared var tx_dig: [u8; 808];
+
+// a = a * m + c
+fn tx_big_mul(a: i64, m: i64, c: i64) -> i64 {
+    var i: i64 = 0;
+    raw {
+        while i < TX_LIMBS {
+            c = c + peek(a + i * 8) * m;
+            poke(a + i * 8, c & 0xFFFFFFFF);
+            c = c >>> 32;
+            i += 1;
+        }
+    }
+    return 0;
+}
+
+// the bits a takes, 0 for 0
+fn tx_big_len(a: i64) -> i64 {
+    var i: i64 = TX_LIMBS - 1;
+    var v: i64 = 0;
+    var n: i64 = 0;
+    raw {
+        while i > 0 && peek(a + i * 8) == 0 {
+            i -= 1;
+        }
+        v = peek(a + i * 8);
+    }
+    while v != 0 {
+        v = v >>> 1;
+        n += 1;
+    }
+    return n + i * 32;
+}
+
+// a = a << n
+fn tx_big_shl(a: i64, n: i64) -> i64 {
+    var w: i64 = n / 32;
+    var b: i64 = n % 32;
+    var i: i64 = TX_LIMBS - 1;
+    var v: i64 = 0;
+    raw {
+        while i >= 0 {
+            v = 0;
+            if i - w >= 0 {
+                v = peek(a + (i - w) * 8) << b;
+            }
+            if i - w - 1 >= 0 {
+                v = v | ((peek(a + (i - w - 1) * 8) << b) >>> 32);
+            }
+            poke(a + i * 8, v & 0xFFFFFFFF);
+            i -= 1;
+        }
+    }
+    return 0;
+}
+
+// -1, 0 or 1: a less than b, equal, more
+fn tx_big_cmp(a: i64, b: i64) -> i64 {
+    var i: i64 = TX_LIMBS - 1;
+    var x: i64 = 0;
+    var y: i64 = 0;
+    while i >= 0 {
+        raw {
+            x = peek(a + i * 8);
+            y = peek(b + i * 8);
+        }
+        if x < y { return -1; }
+        if x > y { return 1; }
+        i -= 1;
+    }
+    return 0;
+}
+
+// a = a - b, with a >= b
+fn tx_big_sub(a: i64, b: i64) -> i64 {
+    var i: i64 = 0;
+    var c: i64 = 0;
+    raw {
+        while i < TX_LIMBS {
+            c = peek(a + i * 8) - peek(b + i * 8) + c;
+            poke(a + i * 8, c & 0xFFFFFFFF);
+            c = c >> 32;
+            i += 1;
+        }
+    }
+    return 0;
+}
+
+fn tx_dec(p: i64, e: i64) -> i64 {
+    var dig: i64 = &tx_dig;
+    var bn: i64 = &tx_bn;
+    var bm: i64 = &tx_bm;
+    var nd: i64 = 0;
+    var x: i64 = 0;                          // the number is digits * 10^x
+    var point: i64 = 0;
+    var more: i64 = 0;
+    var c: i64 = 0;
+    var i: i64 = 0;
+    var en: i64 = 0;
+    var ec: i64 = 0;
+    var m: i64 = 0;
+    var k: i64 = 0;
+    var bits: i64 = 0;
+    var r: f64 = 0.0;
+    var t: f64 = 1.0;
+    var ten: f64 = 10.0;
+    while p < e {
+        raw { c = peek8(p); }
+        if c == 46 && point == 0 {
+            point = 1;
+        } else if c >= 48 && c <= 57 {
+            if c == 48 && nd == 0 {
+                x -= point;                  // 0.000123: no digit yet
+            } else if nd < TX_DIGITS {
+                raw { poke8(dig + nd, c - 48); }
+                nd += 1;
+                x -= point;
+            } else {
+                if c != 48 { more = 1; }
+                x += 1 - point;
+            }
+        } else {
+            break;
+        }
+        p += 1;
+    }
+    if p + 1 < e && (c == 101 || c == 69) {
+        p += 1;
+        raw { c = peek8(p); }
+        if c == 45 { en = 1; }
+        if c == 45 || c == 43 { p += 1; }
+        while p < e {
+            raw { c = peek8(p); }
+            if c < 48 || c > 57 { break; }
+            if ec < 1000000000 { ec = ec * 10 + (c - 48); }
+            p += 1;
+        }
+        if en != 0 { ec = 0 - ec; }
+        x += ec;
+    }
+    raw {
+        while nd > 0 && more == 0 && peek8(dig + nd - 1) == 0 {
+            nd -= 1;
+            x += 1;
+        }
+    }
+    if nd == 0 || nd + x < -330 { return 0; }
+    if nd + x > 310 { return 0x7FF0000000000000; }
+    if nd <= 15 && x >= -22 && x <= 22 {
+        raw {
+            while i < nd {
+                m = m * 10 + peek8(dig + i);
+                i += 1;
+            }
+        }
+        r = m as f64;
+        i = x;
+        if i < 0 { i = 0 - i; }
+        while i > 0 {
+            t = t * ten;
+            i -= 1;
+        }
+        if x < 0 { r = r / t; } else { r = r * t; }
+        raw { bits = peek(&r); }
+        return bits;
+    }
+    raw {
+        i = 0;
+        while i < TX_LIMBS {
+            poke(bn + i * 8, 0);
+            poke(bm + i * 8, 0);
+            i += 1;
+        }
+        poke(bm, 1);
+        i = 0;
+        while i < nd {
+            tx_big_mul(bn, 10, peek8(dig + i));
+            i += 1;
+        }
+    }
+    if more != 0 {
+        tx_big_mul(bn, 10, 1);
+        x -= 1;
+    }
+    while x > 0 {
+        tx_big_mul(bn, 10, 0);
+        x -= 1;
+    }
+    while x < 0 {
+        tx_big_mul(bm, 10, 0);
+        x += 1;
+    }
+    // N / M brought to 1 or more and under 2: the number is that * 2^k
+    k = tx_big_len(bn) - tx_big_len(bm);
+    if k > 0 { tx_big_shl(bm, k); }
+    if k < 0 { tx_big_shl(bn, 0 - k); }
+    if tx_big_cmp(bn, bm) < 0 {
+        tx_big_shl(bn, 1);
+        k -= 1;
+    }
+    i = 53;                                  // the bits it has room for
+    if k < -1022 { i = 1075 + k; }
+    if i < 0 { return 0; }
+    while i > 0 {
+        bits = bits << 1;
+        if tx_big_cmp(bn, bm) >= 0 {
+            tx_big_sub(bn, bm);
+            bits = bits | 1;
+        }
+        tx_big_shl(bn, 1);
+        i -= 1;
+    }
+    c = tx_big_cmp(bn, bm);                  // what is left, to half a unit
+    if c > 0 || (c == 0 && (bits & 1) != 0) { bits += 1; }
+    if k >= -1022 { bits += (k + 1022) << 52; }
+    if bits >= 0x7FF0000000000000 { return 0x7FF0000000000000; }
+    return bits;
+}
+
 // a number read from x: tx_ok 1 when x was all number
 shared var tx_ok: i64;
 shared var tx_real: f64;
@@ -550,11 +780,11 @@ fn tx_parse(x: i64, want_real: i64) -> i64 {
                 i = i + 1;
             }
         }
+        var from: i64 = i;
         while i < n {
             c = peek8(p + i);
             if c >= 48 && c <= 57 {
                 v = v * 10 + (c - 48);
-                r = r * 10.0 + ((c - 48) as f64);
                 digits = digits + 1;
                 i = i + 1;
             } else {
@@ -565,12 +795,9 @@ fn tx_parse(x: i64, want_real: i64) -> i64 {
             if i < n {
                 if peek8(p + i) == 46 {
                     i = i + 1;
-                    var scale: f64 = 0.1;
                     while i < n {
                         c = peek8(p + i);
                         if c >= 48 && c <= 57 {
-                            r = r + ((c - 48) as f64) * scale;
-                            scale = scale / 10.0;
                             digits = digits + 1;
                             i = i + 1;
                         } else {
@@ -583,24 +810,16 @@ fn tx_parse(x: i64, want_real: i64) -> i64 {
                 c = peek8(p + i);
                 if c == 101 || c == 69 {
                     var j: i64 = i + 1;
-                    var eneg: i64 = 0;
-                    var e: i64 = 0;
                     var ed: i64 = 0;
                     if j < n {
                         c = peek8(p + j);
-                        if c == 45 {
-                            eneg = 1;
-                            j = j + 1;
-                        } else if c == 43 {
+                        if c == 45 || c == 43 {
                             j = j + 1;
                         }
                     }
                     while j < n {
                         c = peek8(p + j);
                         if c >= 48 && c <= 57 {
-                            if e < 10000 {
-                                e = e * 10 + (c - 48);
-                            }
                             ed = ed + 1;
                             j = j + 1;
                         } else {
@@ -609,16 +828,14 @@ fn tx_parse(x: i64, want_real: i64) -> i64 {
                     }
                     if ed > 0 {
                         i = j;
-                        while e > 0 {
-                            if eneg {
-                                r = r / 10.0;
-                            } else {
-                                r = r * 10.0;
-                            }
-                            e = e - 1;
-                        }
                     }
                 }
+            }
+        }
+        if want_real {
+            if digits > 0 {
+                var bits: i64 = tx_dec(p + from, p + i) | (neg << 63);
+                poke(&r, bits);
             }
         }
         while i < n {
@@ -637,7 +854,6 @@ fn tx_parse(x: i64, want_real: i64) -> i64 {
     }
     if neg {
         v = 0 - v;
-        r = 0.0 - r;
     }
     tx_real = r;
     return v;

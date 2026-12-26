@@ -273,6 +273,7 @@ fn prs_cast() -> ptr<Ast> {
         c.right = e;
         c.type_info = w;
         c.col = prs_fu_bits();
+        c.child_count = par_last_ptr_elem;
         e = c;
         par_last_is_float = sf;
         par_last_is_unsigned = su;

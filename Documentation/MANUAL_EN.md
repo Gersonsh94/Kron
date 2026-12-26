@@ -84,7 +84,7 @@ starts at `main`.
 | `fn(T1, T2) -> R` | | a function as a value (section 5) |
 | `stream` | | an address and a length: `s.bytes`, `s.len` |
 | `slice<i64>` `slice<f64>` | | a checked view into an arena (section 8) |
-| `ptr<T>` | | a raw pointer |
+| `ptr<T>` | | a raw pointer; inside `raw`, `*p` reads and `*p = v` writes a `T` |
 
 Unsigned types compare, divide and shift as unsigned, in variables, fields and
 return values.

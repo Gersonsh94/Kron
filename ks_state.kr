@@ -133,4 +133,3 @@ var rp_len: i64;                         // the length of the source
 var rp_src: i64;                         // the source
 
 // parse_float: the value's bits go through here
-var pf_val: f64;

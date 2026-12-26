@@ -3005,3 +3005,26 @@ Tests: `test_fieldlist`, `test_threadfile`, `test_longlines`,
   the one found.
 
 Tests: `test_textlines`, `test_manyglobals`, `test_globals_many_bad`.
+
+# Real numbers, *p, setcc (26-12-2026)
+
+- **A NaN compares false in everything but `!=`** (`cg_e_fcompare`). After
+  `ucomisd` a NaN sets below and equal, so the tests are made of above and
+  above-or-equal alone, with the operands turned for `<` and `<=`; `==` is both
+  sides above-or-equal.
+- **`-x` turns the sign.** It was `0 - x`, which gives 0.0 for 0.0. `print` and
+  `text_from_real` still show -0.0 with no sign.
+- **A real written out is the double nearest to it** (`ks_dec`), a tie the even
+  one: whole numbers of up to 800 digits, divided bit by bit; up to 15 digits
+  and a power of ten to 22 go the short way, exact in doubles. `text_to_real`
+  has the same (`tx_dec`), so what a program reads and what it has written
+  agree. The code is there twice: a program needs no new module for it.
+- **`*p` has the type of `p`** (`cg_ptr_elem`): `ptr<f64>`, `ptr<f32>` and the
+  integers of 1, 2 and 4 bytes, for a variable, a field, a cast and `p + n`. It
+  took eight bytes as an integer always. `*p = v` was refused.
+- **`setcc` writes the register it names.** kasm wrote `al` whatever was
+  asked, with no error, and `movzx r64, r16` took a byte.
+- What a text of several lines holds at each end of line is what the file has:
+  CR LF in a file saved so.
+
+Tests: `test_nan`, `test_realbits`, `test_deref`, `kasmset`.

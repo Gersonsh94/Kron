@@ -22,7 +22,7 @@ and 1 more after it, the last: add_row: b must be 1 x cols
 fail: not a number
 hint: digits with an optional sign, point and exponent: -12, 3.5, 1e6
   at heap_fail (std_heap.kr:605)
-  called from text_end (std_text.kr:652)
-  called from text_to_int (std_text.kr:938)
+  called from text_end (std_text.kr:868)
+  called from text_to_int (std_text.kr:1154)
   called from main (test_failkeep.kr:40)
 1

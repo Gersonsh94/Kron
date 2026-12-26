@@ -736,6 +736,15 @@ fn cg_tok_is(t: ptr<Tok>, name: i64) -> i64 {
 
 // the token that declares the field a member node reads, 0 for none
 fn cg_member_decl(m: ptr<Ast>) -> i64 {
+    var f: i64 = cg_member_field(m);
+    if f == -1 {
+        return 0;
+    }
+    return cg_q(&field_toks, f);
+}
+
+// the number of the field a member node reads, -1 for none
+fn cg_member_field(m: ptr<Ast>) -> i64 {
     var off: i64 = mem_off;
     var sid: i64 = mem_sid;
     var w: i64 = mem_width;
@@ -743,10 +752,10 @@ fn cg_member_decl(m: ptr<Ast>) -> i64 {
     var un: i64 = mem_unsigned;
     var tag: i64 = mem_vtag;
     var found: i64 = mem_found;
-    var t: i64 = 0;
+    var t: i64 = -1;
     cg_member_resolve(m);
     if mem_found != 0 {
-        t = cg_q(&field_toks, mem_field);
+        t = mem_field;
     }
     mem_off = off;                           // a question, not a read: what
     mem_sid = sid;                           // the member being emitted left

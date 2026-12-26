@@ -17,7 +17,7 @@ d";
     var a: [i64; 2];
     var i: i64 = 5;
     say(s);
-    print(text_len(t));
+    print(text_ends(t, "d"));             // its length is the file's: CRLF or LF
     a[i] = 1;                             // line 21
     return 0;
 }

@@ -1,0 +1,65 @@
+kron_program
+kron_domain test_nan;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: a NaN is not equal to, less than or more than anything: only != is
+// true. In an if, as a value, in f32, in && || and !, in a loop. And -x of
+// 0.0 is -0.0, as -0.0 written out.
+// The bits printed: 1 ==, 2 !=, 4 <, 8 <=, 16 >, 32 >=
+// =========================================================================
+
+var gz: f64 = 0.0;
+var gn: f64 = -0.0;
+const CN: f64 = -0.0;
+fn bits(x: f64) -> i64 { var y: f64 = x; var r: i64 = 0; raw { r = peek(&y); } return r; }
+fn cmp(a: f64, c: f64) -> i64 {
+    var r: i64 = 0;
+    if a == c { r = r + 1; }
+    if a != c { r = r + 2; }
+    if a < c { r = r + 4; }
+    if a <= c { r = r + 8; }
+    if a > c { r = r + 16; }
+    if a >= c { r = r + 32; }
+    return r;
+}
+fn vals(a: f64, c: f64) -> i64 {
+    var e: i64 = a == c; var n: i64 = a != c; var l: i64 = a < c; var le: i64 = a <= c; var g: i64 = a > c; var ge: i64 = a >= c;
+    return e + n * 2 + l * 4 + le * 8 + g * 16 + ge * 32;
+}
+fn f32cmp(a: f32, c: f32) -> i64 {
+    var r: i64 = 0;
+    if a == c { r = r + 1; }
+    if a != c { r = r + 2; }
+    if a < c { r = r + 4; }
+    if a <= c { r = r + 8; }
+    if a > c { r = r + 16; }
+    if a >= c { r = r + 32; }
+    return r;
+}
+fn logic(a: f64, c: f64) -> i64 {
+    var r: i64 = 0;
+    if a < c && a == a { r = 1; }
+    if a < c || a == a { r = r + 2; }
+    if !(a < c) { r = r + 4; }
+    while a < c { r = r + 8; break; }
+    if a { r = r + 16; }
+    return r;
+}
+fn main() -> i64 {
+    var z: f64 = gz;
+    var nan: f64 = z / z;
+    var one: f64 = 1.0;
+    print(cmp(nan, one)); print(cmp(one, nan)); print(cmp(nan, nan)); print(cmp(one, 2.0)); print(cmp(2.0, one)); print(cmp(one, one));
+    print(vals(nan, one)); print(vals(one, nan)); print(vals(nan, nan)); print(vals(one, 2.0)); print(vals(2.0, one)); print(vals(one, one));
+    var small: f32 = nan;
+    print(f32cmp(small, 1.0)); print(f32cmp(1.0, 2.0));
+    print(logic(nan, one)); print(logic(one, 2.0));
+    print(cmp(z, -z));
+    var m: f64 = -0.0;
+    print(bits(m) < 0); print(bits(-z) < 0); print(bits(gn) < 0); print(bits(CN) < 0); print(bits(0.0 - z) < 0);
+    print(1.0 / -z < 0.0);                // -infinity
+    return 0;
+}

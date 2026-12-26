@@ -751,7 +751,7 @@ fn sem_check_lvalue(n: ptr<Ast>) -> i64 {
         return 0;
     }
     k = n.node_type;
-    if k == AST_IDENTIFIER || k == AST_INDEX || k == AST_MEMBER || k == AST_UNOP {
+    if k == AST_IDENTIFIER || k == AST_INDEX || k == AST_MEMBER || k == AST_UNOP || k == AST_DEREF {
         return 0;
     }
     sem_error_kind = 5;

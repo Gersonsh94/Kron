@@ -197,6 +197,7 @@ var field_sizes: [i64; 4096];
 var field_isfloat: [i64; 4096];
 var field_unsigned: [i64; 4096];
 var field_vtag: [i64; 4096];
+var field_pelem: [i64; 4096];             // a ptr<T> field: PTR_* of T
 var field_offs: [i64; 4096];
 var field_struct: [i64; 4096];
 var enum_count: i64;
@@ -233,6 +234,7 @@ var g_unsigned: [i64; 16384];
 var g_arrlen: [i64; 16384];
 var g_aw: [i64; 16384];
 var g_vtag: [i64; 16384];
+var g_pelem: [i64; 16384];               // a ptr<T> global: PTR_* of T
 var g_structs: [i64; 16384];
 var g_estruct: [i64; 16384];              // a global array of structs: struct id + 1, 0 none
 var pending_estruct: i64;                // the struct an array of structs holds, + 1
