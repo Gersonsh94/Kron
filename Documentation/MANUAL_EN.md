@@ -631,7 +631,7 @@ functions (UTF-16), so a name outside the code page (`Canción 🎵.mp3`,
 | `os_args()` `os_name()` `os_cwd()` `os_chdir(path)` `os_exit(code)` | `os_name()` is `"windows"`, `"linux"`, `"macos"` or `"web"` |
 | `env_get(name)` `env_has(name)` | environment variables |
 | `os_run(command)` `os_run_output(command)` | run a command (cmd on Windows, sh on Linux): its exit code, or what it printed. The other threads go on meanwhile |
-| `os_start(command)` | starts it and comes back at once |
+| `os_start(command)` | starts it and comes back at once. It writes where the program writes, and keeps that file or pipe open until it ends |
 
 Pictures (`std_image.kr`): `image_load(path)` reads PNG (every kind) and BMP;
 `image_width` `image_height` `image_get(img, x, y)` `image_set` `image_new(w, h)`
