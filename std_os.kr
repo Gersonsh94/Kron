@@ -21,6 +21,9 @@ kron_definitions
 //                                  shell (cmd on Windows, sh on Linux) and
 //                                  waits; returns its exit code
 //   os_run_output(command)         the same, and what it printed, a new text
+//   os_start(command)              starts it and comes back at once: 1
+//                                  While a command runs, the program's other
+//                                  threads go on with their texts and lists
 //   os_cwd()  os_chdir(path)       the current folder
 //   os_exit(code)                  ends the program now
 // =========================================================================
@@ -280,7 +283,7 @@ fn os_exec_linux(command: i64, capture: i64, out: i64) -> i64 {
     var fds: [i64; 1];
     var rd: i64 = -1;
     var wr: i64 = -1;
-    if capture {
+    if capture == 1 {
         var ok: i64 = 0;
         raw { ok = syscall(22, &fds); }
         if ok < 0 {
@@ -295,8 +298,16 @@ fn os_exec_linux(command: i64, capture: i64, out: i64) -> i64 {
     var pid: i64 = 0;
     raw { pid = syscall(57); }
     if pid == 0 {
-        // the child: becomes the shell, or ends with 127
+        // the child: becomes the shell, or ends with 127. When nobody will
+        // wait for it (os_start), it is a child of this one, which ends now:
+        // the system takes care of it
         raw {
+            if capture == 2 {
+                if syscall(57) != 0 {
+                    os_ignore = syscall(231, 0);
+                }
+                capture = 0;
+            }
             if capture {
                 os_ignore = syscall(33, wr, 1);
                 os_ignore = syscall(3, rd);
@@ -310,13 +321,15 @@ fn os_exec_linux(command: i64, capture: i64, out: i64) -> i64 {
         hp_err = 12;
         return -1;
     }
-    if capture {
+    if capture == 1 {
         raw { os_ignore = syscall(3, wr); }
         var buf: [i64; 512];
         var going: i64 = 1;
         while going {
             var r: i64 = 0;
+            lock_give(HP_LOCK);
             raw { r = syscall(0, rd, &buf, 4096); }
+            lock_take(HP_LOCK);
             if r <= 0 {
                 going = 0;
             } else {
@@ -326,7 +339,10 @@ fn os_exec_linux(command: i64, capture: i64, out: i64) -> i64 {
         raw { os_ignore = syscall(3, rd); }
     }
     var status: [i64; 1];
-    raw { os_ignore = syscall(61, pid, &status, 0, 0); }
+    var waited: i64 = 0;
+    lock_give(HP_LOCK);
+    raw { waited = syscall(61, pid, &status, 0, 0); }
+    lock_take(HP_LOCK);
     var code: i64 = 0;
     raw { code = (peek32(&status) >> 8) & 255; }
     ob_drop(cmd);
@@ -355,7 +371,7 @@ fn os_exec_windows(command: i64, capture: i64, out: i64) -> i64 {
     var inherit: i64 = 0;
     raw {
         poke32(&os_si, 104);
-        if capture {
+        if capture == 1 {
             hp_zero(&os_sa, 24);
             poke32(&os_sa, 24);
             poke32(&os_sa + 16, 1);
@@ -381,7 +397,7 @@ fn os_exec_windows(command: i64, capture: i64, out: i64) -> i64 {
             started = started & 4294967295;
         }
     }
-    if capture {
+    if capture == 1 {
         raw {
             if wr != 0 {
                 os_ignore = call os_closef(wr);
@@ -399,17 +415,35 @@ fn os_exec_windows(command: i64, capture: i64, out: i64) -> i64 {
         hp_err = 12;
         return -1;
     }
+    // os_pi and the rest are everybody's: what this call needs of them is
+    // kept before the lock is given
+    var proc: i64 = 0;
+    var thread: i64 = 0;
+    var word: [i64; 1];
+    raw {
+        proc = peek(&os_pi);
+        thread = peek(&os_pi + 8);
+    }
+    if capture == 2 {
+        raw {
+            os_ignore = call os_closef(proc);
+            os_ignore = call os_closef(thread);
+        }
+        return 0;
+    }
     if capture {
         var buf: [i64; 512];
         var going: i64 = 1;
         while going {
             var ok: i64 = 0;
             var r: i64 = 0;
+            lock_give(HP_LOCK);
             raw {
-                poke(&os_word, 0);
-                ok = call os_readf(rd, &buf, 4096, &os_word, 0);
-                r = peek32(&os_word);
+                poke(&word, 0);
+                ok = call os_readf(rd, &buf, 4096, &word, 0);
+                r = peek32(&word);
             }
+            lock_take(HP_LOCK);
             if (ok & 4294967295) == 0 || r == 0 {
                 going = 0;
             } else {
@@ -420,13 +454,14 @@ fn os_exec_windows(command: i64, capture: i64, out: i64) -> i64 {
     }
     var code: i64 = 0;
     raw {
-        var proc: i64 = peek(&os_pi);
-        os_ignore = call os_waitf(proc, 4294967295);
-        poke(&os_word, 0);
-        os_ignore = call os_codef(proc, &os_word);
-        code = peek32(&os_word);
+        lock_give(HP_LOCK);
+        var done: i64 = call os_waitf(proc, 4294967295);
+        lock_take(HP_LOCK);
+        poke(&word, 0);
+        os_ignore = call os_codef(proc, &word);
+        code = peek32(&word);
         os_ignore = call os_closef(proc);
-        os_ignore = call os_closef(peek(&os_pi + 8));
+        os_ignore = call os_closef(thread);
     }
     return code;
 }
@@ -488,6 +523,17 @@ fn env_has(name: i64) -> i64 {
 fn os_run(command: i64) -> i64 {
     lock_take(HP_LOCK);
     return text_end(os_exec(command, 0, 0));
+}
+
+// starts the command and comes back at once: 1. Nobody waits for it, and
+// how it ends is not known.
+fn os_start(command: i64) -> i64 {
+    lock_take(HP_LOCK);
+    var r: i64 = 0;
+    if os_exec(command, 2, 0) != -1 {
+        r = 1;
+    }
+    return text_end(r);
 }
 
 fn os_run_output(command: i64) -> text {

@@ -56,6 +56,7 @@ var fix_addend: [i64; 2097152];           // +N of a [rel label+N]
 var fix_kind: [i64; 2097152];
 var fix_count: i64;
 var cur_fix_kind: i64;
+var kasm_data_align: i64;                // .data begins on a multiple of it
 var data_base: i64;
 var bss_base: i64;                       // .bss at run time, after .data
 var bss_cursor: i64;                     // offset within .bss during a pass

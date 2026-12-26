@@ -87,7 +87,7 @@ set RUNLIST=%RUNLIST% test_text test_list test_map test_files test_os
 set RUNLIST=%RUNLIST% test_libthreads
 set RUNLIST=%RUNLIST% test_exp_lit
 set RUNLIST=%RUNLIST% test_trace test_texttype test_collections test_multi test_fnvalues test_simd4
-set RUNLIST=%RUNLIST% test_extern test_callback test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname test_inline test_fieldname test_arraylit
+set RUNLIST=%RUNLIST% test_extern test_callback test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname test_inline test_fieldname test_arraylit test_osthread
 
 REM ---- Slow tests (3D rendering): only with /slow ----
 set SLOWLIST=tri bmp solidcube cube3d
@@ -96,7 +96,7 @@ REM ---- Tests that must only COMPILE (declarations, no main) ----
 set COMPILELIST=test_arena test_mmu2 test_mmu3 test_pool test_boot2
 set COMPILELIST=%COMPILELIST% kron_alloc
 REM  kernels: built for --target=uefi (test_bare.kr says how to run it)
-set BARELIST=test_bare
+set BARELIST=test_bare test_cpus
 
 REM ---- Negative tests: the compiler MUST reject them ----
 set BADLIST=test_bad_syntax test_arena_bad test_arena_dup test_arena_zero test_arenatok_bad test_mmu_bad test_pgf_bad test_pool_bad test_boot_bad test_arena_ovl test_cpu_bad test_isrframe_bad

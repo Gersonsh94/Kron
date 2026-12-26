@@ -79,6 +79,8 @@ var cg_had_error: i64;
 
 // --- what main sets ---
 var cg_target: i64;                      // TARGET_*
+var cg_user: i64;                        // --bare=user: no instruction of the system's
+var cg_isr_reals: i64;                   // isr_reals() is called: the isrs keep the xmm
 var cg_bare: i64;                        // no runtime: bare metal, a system image
 var cg_isr_slot: i64;                    // in an isr, where it keeps its frame's address; else 0
 var kt_cur: i64;                         // the function or isr being written

@@ -630,7 +630,8 @@ functions (UTF-16), so a name outside the code page (`Canción 🎵.mp3`,
 |---|---|
 | `os_args()` `os_name()` `os_cwd()` `os_chdir(path)` `os_exit(code)` | `os_name()` is `"windows"`, `"linux"`, `"macos"` or `"web"` |
 | `env_get(name)` `env_has(name)` | environment variables |
-| `os_run(command)` `os_run_output(command)` | run a command (cmd on Windows, sh on Linux): its exit code, or what it printed |
+| `os_run(command)` `os_run_output(command)` | run a command (cmd on Windows, sh on Linux): its exit code, or what it printed. The other threads go on meanwhile |
+| `os_start(command)` | starts it and comes back at once |
 
 Pictures (`std_image.kr`): `image_load(path)` reads PNG (every kind) and BMP;
 `image_width` `image_height` `image_get(img, x, y)` `image_set` `image_new(w, h)`
@@ -833,8 +834,11 @@ passes.
 | `cpu_read_msr(n)` `cpu_write_msr(n, v)` | 64 bits |
 | `cpu_id(leaf, sub, address)` | EAX, EBX, ECX, EDX: four `u32` at address |
 | `inb inw ind(port)` `outb outw outd(port, v)` | ports of 8, 16 and 32 bits |
+| `cpu_count()` | the processor's own counter (rdtsc): fast, and without privileges |
+| `cpu_start_code(address, cr3, stack, function)` | writes what another processor starts with, below |
+| `image_code()` `image_data()` `image_bss()` `image_end()` | where the program's code, its data and what starts empty begin, and where it ends |
 
-All but the ports go inside `raw { }`. A function of the program with one of
+All but the ports, the counter and the image go inside `raw { }`. A function of the program with one of
 these names comes first.
 
 ```
@@ -851,7 +855,50 @@ error code away and returns with `iretq`. `isr_error()` is that code, 0 for the
 vectors without one: the vector is the number written in the header.
 `isr_frame()` is the address of RIP, CS, RFLAGS, RSP and SS; below it, 8 bytes
 apart, are the error code, rax, rcx, rdx, rbx, rbp, rsi, rdi and r8 to r15, and
-what is written there is what the program goes on with.
+what is written there is what the program goes on with. `isr_reals()` is the
+address of the real registers kept, 512 bytes as `fxsave64` leaves them (xmm0
+at 160, 16 bytes each), and what is written there goes back too. A program
+that calls it keeps them in every isr, whether it uses reals itself or not.
+From `isr_frame()` they are 648 bytes down, and will stay there.
+
+The data begin on a page of their own (a multiple of 4096), so a system can
+let the code be run and not written, and the data written and not run. In
+assembly the same places are the labels `__code_start`, `__data_start`,
+`__bss_start` and `__image_end`, which kasm defines for any program;
+`section .data align=N` is what asks for the page.
+
+`--bare=user` is a program without privileges, for a system written in Kron:
+it does not touch CR0 or CR4 (the system turns the reals on), the functions
+only a system may use are an error in it, and when `main` ends its result goes
+to the program's own `fn bare_exit(code: i64)`, which has to be there.
+
+Another processor starts in 16 bits. `cpu_start_code` writes at `address`, a
+page under 0xA0000, the code that takes it to 64 bits and calls `function`:
+
+```
+raw { cpu_start_code(0x8000, cpu_read_cr(3), stack_end, second); }
+// then, through the local APIC: INIT, a wait, and STARTUP with 0x8000 >> 12
+```
+
+It gives that processor the CR0, CR4 and EFER of the one that calls, the page
+tables `cr3` (under 4 GB, with that page at its own address), a stack, and
+three segments of its own: 8 the code, 16 the data. The function loads the
+system's GDT and IDT itself. Wait until one has started before writing the
+page for the next. A waiting failure and what `print` uses are one for all the
+processors. `test_cpus.kr` is an example.
+
+`--assemble --krn` (or `--target=krn`) puts the bytes in a `.krn`
+(`KRN_FORMAT.md`). Two lines of the program's file, from the first column, say
+its name and what it asks for:
+
+```
+// name: Paint
+// may: files sound
+```
+
+The words are `ports memory interrupts dma files network programs display
+timer power sound`. Without a name, it is the domain's. In a `.asm` they are
+written `; name: ` and `; may: `.
 
 Arrays are checked and `fail`, `failed` and `print_fail` work; a failure says
 its function, file and line, not who called. One nobody took is shown when

@@ -1,0 +1,167 @@
+
+kron_program
+kron_domain test_cpus;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// TEST: a kernel's second processor, the counter, the parts of its image
+// and the reals of who was interrupted (codegen/cg_bare.kr). RUNTESTS only
+// builds it. To run it, with qemu and OVMF:
+//
+//     kronc test_cpus.kr --target=uefi -o esp/EFI/BOOT/BOOTX64.EFI
+//     qemu-system-x86_64 -M q35 -smp 2 -bios OVMF.fd -serial stdio
+//         -display none -drive format=raw,file=fat:rw:esp -net none
+//
+// Expected output, from "start" on: tests/bare/test_cpus.txt
+// =========================================================================
+
+const COM: i64 = 0x3F8;
+const START: i64 = 0x8000;           // the page the second processor starts at
+
+var idt: [i64; 512];
+var table: [u8; 10];
+var stack: [i64; 2048];
+var ready: i64;
+var other_id: i64;
+var other_sum: f64;
+var other_mode: i64;
+var seen: f64;
+var half: f64;
+var filled: i64 = 5;
+var code_seg: i64;
+var got: f64;
+
+fn putc(c: i64) -> i64 {
+    while (inb(COM + 5) & 0x20) == 0 { }
+    outb(COM, c);
+    return 0;
+}
+
+fn bare_print(s: i64) -> i64 {
+    raw {
+        while peek8(s) != 0 {
+            putc(peek8(s));
+            s = s + 1;
+        }
+    }
+    return 0;
+}
+
+fn line(name: i64, n: i64) -> i64 {
+    bare_print(name);
+    bare_print(" ");
+    print(n);
+    putc(10);
+    return 0;
+}
+
+fn apic_id() -> i64 {
+    var r: [u32; 4];
+    raw { cpu_id(1, 0, &r); }
+    return r[1] >> 24;
+}
+
+// what the second processor does: 64 bits, a stack of its own, reals
+fn second() -> i64 {
+    var i: i64 = 1;
+    var t: f64 = 0.0;
+    while i <= 100 {
+        t = t + i * 0.5;
+        i = i + 1;
+    }
+    other_sum = t;
+    other_id = apic_id();
+    raw { other_mode = (cpu_read_msr(0xC0000080) >> 10) & 1; }
+    ready = 1;
+    return 0;
+}
+
+// the reals of who was interrupted are at isr_reals(): xmm0 160 bytes in.
+// What is written there is what it goes on with.
+isr Reals vector 3 {
+    raw {
+        seen = 1.0;
+        var p: i64 = isr_reals();
+        line("place", isr_frame() - p);
+        poke(p + 160, 0x4022000000000000);       // 9.0
+    }
+}
+
+fn gate(n: i64, handler: i64) -> i64 {
+    var cs: i64 = 0;
+    raw {
+        asm { "xor rax, rax" "db 0x8C, 0xC8" "mov [rel __g_code_seg], rax" }
+        cs = code_seg;
+        poke(&idt + n * 16, (handler & 0xFFFF) | (cs << 16) | (0x8E00 << 32) | (((handler >> 16) & 0xFFFF) << 48));
+        poke(&idt + n * 16 + 8, handler >>> 32);
+    }
+    return 0;
+}
+
+fn trap() -> i64 {
+    raw { asm { "xor rax, rax" "movq xmm0, rax" "db 0xCC" "movsd [rel __g_got], xmm0" } }
+    return 0;
+}
+
+fn apic(reg: i64, v: i64) -> i64 {
+    raw {
+        var base: i64 = cpu_read_msr(0x1B) & 0xFFFFF000;
+        poke32(base + reg, v);
+        while (peek32(base + 0x300) & 0x1000) != 0 { }
+    }
+    return 0;
+}
+
+fn pause_for(n: i64) -> i64 {
+    var t: i64 = cpu_count();
+    while cpu_count() - t < n { }
+    return 0;
+}
+
+fn main(image: i64, system: i64) -> i64 {
+    var i: i64 = 0;
+    raw { cpu_interrupts(0); }
+    bare_print("start\n");
+    var a: i64 = cpu_count();
+    var b: i64 = cpu_count();
+    line("counts", b > a && a != 0);
+
+    // the image: code, then the data on a page, then what starts empty
+    line("order", image_code() < image_data() && image_data() < image_bss() && image_bss() < image_end());
+    line("data on a page", image_data() & 4095);
+    raw {
+        line("code in the code", &putc >= image_code() && &putc < image_data());
+        line("filled in the data", &filled >= image_data() && &filled < image_bss());
+        line("arrays in the rest", &idt >= image_bss() && &idt < image_end());
+    }
+
+    raw {
+        gate(3, &Reals);
+        poke16(&table, 4095);
+        poke(&table + 2, &idt);
+        cpu_load_idt(&table);
+    }
+    trap();
+    line("went on with", got == 9.0);
+
+    // the second processor
+    raw {
+        if cpu_start_code(START + 8, cpu_read_cr(3), &stack + 16384, second) == 0 { print_fail(); }
+        if failed() { bare_print("refused\n"); }
+        cpu_start_code(START, cpu_read_cr(3), &stack + 16384, second);
+    }
+    apic(0x310, 0);
+    apic(0x300, 0xC4500);                        // INIT, to all but this one
+    pause_for(50000000);
+    apic(0x300, 0xC4600 | (START >> 12));        // start at that page
+    a = cpu_count();
+    while ready == 0 && cpu_count() - a < 8000000000 { }
+    line("ready", ready);
+    line("another", other_id != apic_id());
+    line("64 bits", other_mode);
+    line("sum", other_sum == 2525.0);
+    bare_print("end\n");
+    outw(0x604, 0x2000);
+    return 0;
+}

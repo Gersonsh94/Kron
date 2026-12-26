@@ -1,0 +1,18 @@
+start
+counts 1
+order 1
+data on a page 0
+code in the code 1
+filled in the data 1
+arrays in the rest 1
+place 648
+went on with 1
+fail: a processor cannot start with that
+hint: the address is a page under 0xA0000, and cr3 is under 4 GB
+  at cpu_start_code
+refused
+ready 1
+another 1
+64 bits 1
+sum 1
+end

@@ -1,0 +1,63 @@
+
+kron_program
+kron_domain test_osthread;
+kron_imports
+acquire_domain "std_os.kr";
+acquire_domain "std_time.kr";
+kron_definitions
+
+// =========================================================================
+// While a command runs, the other threads go on: os_run and os_run_output
+// kept the lock of the texts until it had ended. And os_start, which does
+// not wait at all.
+// =========================================================================
+
+shared var at: i64;                  // when the thread had made its texts
+shared var go: i64;
+
+fn worker(n: i64) -> i64 {
+    while go == 0 { }
+    time_sleep(200);
+    var i: i64 = 0;
+    while i < 100 {
+        var t: text = "number " + text_from_int(i);
+        i = i + 1;
+    }
+    at = ticks();
+    return 0;
+}
+
+// a command that takes about two seconds
+fn slow() -> text {
+    if os_name() == "windows" {
+        return "ping -n 3 127.0.0.1 >nul";
+    }
+    return "sleep 2";
+}
+
+fn main() -> i64 {
+    var c: text = slow();
+    go = 0;
+    var a: i64 = thread_start(&worker, 1);
+    var t: i64 = ticks();
+    go = 1;
+    print(os_run(c));
+    var e: i64 = ticks();
+    thread_wait(a);
+    print(at - t < (e - t) / 2);
+
+    go = 0;
+    var b: i64 = thread_start(&worker, 2);
+    t = ticks();
+    go = 1;
+    var out: text = os_run_output(c + " && echo done");
+    e = ticks();
+    thread_wait(b);
+    print(at - t < (e - t) / 2);
+    print(text_trim(out));
+
+    t = ticks();
+    print(os_start(c));
+    print(ticks() - t < (e - at) / 2);
+    return 0;
+}

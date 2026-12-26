@@ -11,7 +11,7 @@ kron_definitions
 //                               --window, --lib, --module: 1 with an input
 //   mc_scan_target(cmd)         --target=..., --bare: the TARGET_ value,
 //                               255 for a name that is none
-//   mc_scan_flag(k)             --dump, --assemble, --pe, --krn's old name
+//   mc_scan_flag(k)             --dump, --assemble, --pe, --krn, --bare=user
 //   mc_build_bin_name()         the output's name (-o, or the input with the
 //                               extension of the target)
 //   mc_build_asm_name()         the .asm's name (-S, --module)
@@ -98,7 +98,8 @@ fn mc_word(t: i64, w: i64) -> i64 {
 // ---- flags anywhere on the command line ---------------------------------
 
 // 1 when the command line holds the flag: 0 --dump, 1 --assemble, 2 --pe
-// (a whole word), 3 --jpx (the --krn of old)
+// (a whole word), 3 --krn (a whole word, or --jpx, its old name),
+// 4 --bare=user
 fn mc_scan_flag(k: i64) -> i64 {
     var p: i64 = os_cmdline();
     if p == 0 {
@@ -111,6 +112,8 @@ fn mc_scan_flag(k: i64) -> i64 {
         w = "--pe";
     } else if k == 3 {
         w = "--jpx";
+    } else if k == 4 {
+        w = "--bare=user";
     }
     while mc_g8(p) != 0 {
         if mc_starts(p, w) != 0 {
@@ -121,6 +124,9 @@ fn mc_scan_flag(k: i64) -> i64 {
             if mc_g8(p + 4) == 0 || mc_g8(p + 4) == 32 {
                 return 1;
             }
+        }
+        if k == 3 && mc_blank(mc_g8(p)) != 0 && mc_word(p + 1, "--krn") != 0 {
+            return 1;
         }
         p = p + 1;
     }
@@ -140,6 +146,11 @@ fn mc_scan_target(cmd: i64) -> i64 {
         if mc_g8(p) == 45 && mc_g8(p + 1) == 45 {
             if mc_g8(p + 2) == 98 {
                 if mc_starts(p + 2, "bare") != 0 {
+                    // --bare=user, a program without privileges; another
+                    // word there is an error, not a kernel
+                    if mc_g8(p + 6) == 61 && mc_word(p + 7, "user") == 0 {
+                        return 255;
+                    }
                     return T_BARE;
                 }
             } else if mc_starts(p + 2, "target=") != 0 {

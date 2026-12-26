@@ -89,7 +89,10 @@ extern "kronc" {
     fn mw_write(out: i64, name: i64) -> i64;
     fn mw_set_flags(dylib: i64, platform: i64, idname: i64) -> i64;
     fn pw_set_flags(gui: i64, dll: i64, file: i64) -> i64;
-    fn kw_init() -> i64;
+    fn kw_init(out: i64) -> i64;
+    fn kw_set_name(p: i64, n: i64) -> i64;
+    fn kw_add_caps(p: i64) -> i64;
+    fn ks_set_data_align(a: i64) -> i64;
     fn kw_build() -> i64;
     fn kw_get_image() -> i64;
     fn ww_write_host() -> i64;
@@ -279,11 +282,156 @@ fn mx_output() -> i64 {
     return mx_write_asm();
 }
 
+// ---- what a .krn says of its program ----------------------------------------
+//
+//     // name: Paint
+//     // may: files sound
+//
+// two lines of the program's own file, from the first column. --bare writes
+// them at the end of the .asm, as "; name: " and "; may: ", and --krn reads
+// them there -- or in any .asm it is given.
+
+// 1 when the line at p, before e, begins with a and then b
+fn mx_line_is(p: i64, e: i64, a: i64, b: i64) -> i64 {
+    var i: i64 = 0;
+    while mx_g8(a) != 0 {
+        if p + i >= e || mx_g8(p + i) != mx_g8(a) {
+            return 0;
+        }
+        a = a + 1;
+        i = i + 1;
+    }
+    while mx_g8(b) != 0 {
+        if p + i >= e || mx_g8(p + i) != mx_g8(b) {
+            return 0;
+        }
+        b = b + 1;
+        i = i + 1;
+    }
+    return 1;
+}
+
+// how many bytes from p to the end of the line, without the blanks there
+fn mx_line_len(p: i64, e: i64) -> i64 {
+    var n: i64 = 0;
+    while p + n < e && mx_g8(p + n) != 10 && mx_g8(p + n) != 13 && mx_g8(p + n) != 0 {
+        n = n + 1;
+    }
+    while n > 0 && mx_g8(p + n - 1) <= 32 {
+        n = n - 1;
+    }
+    return n;
+}
+
+// every such line of the text into the writer: 0, or 1 after an error. The
+// text ends in a 0, as the buffers do.
+fn mx_krn_notes(s: i64, len: i64, mark: i64) -> i64 {
+    var p: i64 = s;
+    var e: i64 = s + len;
+    var bad: i64 = 0;
+    var n: i64 = 0;
+    mx_p8(e, 0);
+    while p < e {
+        if mx_g8(p) == mx_g8(mark) {
+            n = 0;
+            while mx_g8(mark + n) != 0 {
+                n = n + 1;
+            }
+            if mx_line_is(p, e, mark, "name: ") != 0 {
+                kw_set_name(p + n + 6, mx_line_len(p + n + 6, e));
+            } else if mx_line_is(p, e, mark, "may: ") != 0 {
+                bad = kw_add_caps(p + n + 5);
+                if bad != 0 {
+                    n = 0;
+                    while mx_g8(bad + n) > 32 && mx_g8(bad + n) != 44 {
+                        n = n + 1;
+                    }
+                    mx_say("\r\nERROR: 'may:' does not know '");
+                    print_bytes(bad, n);
+                    mx_say("'\r\n  hint: ports memory interrupts dma files network programs display timer power sound\r\n");
+                    return 1;
+                }
+            }
+        }
+        while p < e && mx_g8(p) != 10 {
+            p = p + 1;
+        }
+        p = p + 1;
+    }
+    return 0;
+}
+
+// the lines of the program's own file at the end of the generated text: the
+// new length, -1 after an error. Without a name, its domain is the name.
+fn mx_add_notes(code: i64, len: i64) -> i64 {
+    var p: i64 = mn_addr(A_SRC_BUFFER);
+    var named: i64 = 0;
+    var dom: i64 = 0;
+    var n: i64 = 0;
+    var e: i64 = 0;
+    if len + 4096 > CODE_BUFFER_SIZE {
+        return len;
+    }
+    while mx_g8(p + n) != 0 {
+        n = n + 1;
+    }
+    e = p + n;
+    kw_init(code);
+    if mx_krn_notes(p, n, "// ") != 0 {
+        return -1;
+    }
+    var room: i64 = len + 4096;
+    while p < e {
+        n = 0;
+        if named == 0 && mx_line_is(p, e, "// ", "name: ") != 0 {
+            named = 1;
+            n = mx_line_len(p, e);
+        } else if mx_line_is(p, e, "// ", "may: ") != 0 {
+            n = mx_line_len(p, e);
+        } else if dom == 0 && mx_line_is(p, e, "kron_domain ", "") != 0 {
+            dom = p + 12;
+        }
+        if n > 0 && len + n + 4 < room {
+            mx_p8(code + len, 59);        // ;
+            mx_copy(code + len + 1, p + 2, n - 2);
+            len = len + n - 1;
+            mx_p8(code + len, 10);
+            len = len + 1;
+        }
+        while p < e && mx_g8(p) != 10 {
+            p = p + 1;
+        }
+        p = p + 1;
+    }
+    if named == 0 && dom != 0 {
+        n = 0;
+        while mx_g8(dom + n) > 32 && mx_g8(dom + n) != 59 {
+            n = n + 1;
+        }
+        if n > 0 && len + n + 9 < room {
+            mx_copy(code + len, "; name: ", 8);
+            mx_copy(code + len + 8, dom, n);
+            len = len + n + 8;
+            mx_p8(code + len, 10);
+            len = len + 1;
+        }
+    }
+    return len;
+}
+
 // the generated text itself, as NAME.asm
 fn mx_write_asm() -> i64 {
+    var len: i64 = cgk_code_size();
+    var t: i64 = mx_flag(A_OUT_TARGET);
+    if (t == T_BARE || t == T_KRN) && mx_flag(A_FLAG_MODULE) == 0 {
+        len = mx_add_notes(cgk_code(), len);
+        if len == -1 {
+            return 1;
+        }
+    }
     mc_build_asm_name();
     var name: i64 = mn_addr(A_OUT_ASM_NAME);
-    if write_file(name, cgk_code(), cgk_code_size()) == 0 {
+    if write_file(name, cgk_code(), len) == 0 {
         return mx_write_error();
     }
     return mx_wrote(name, "\r\n");
@@ -634,7 +782,14 @@ fn mx_assemble() -> i64 {
         len = el_write_arm(code);
         mx_ext("");
     } else {
+        var krn: i64 = 0;
+        if mc_scan_flag(2) == 0 && (t == T_KRN || mc_scan_flag(3) != 0) {
+            krn = 1;
+        }
         ks_init();
+        if krn != 0 {
+            ks_set_data_align(4096);      // each section on its own pages
+        }
         if ks_assemble(exp, n) == 0 {
             return mx_kasm_error();
         }
@@ -642,9 +797,12 @@ fn mx_assemble() -> i64 {
             // --pe: the assembled bytes in a PE32+ executable
             len = pe_write(code);
             mx_ext(".exe");
-        } else if mc_scan_flag(3) != 0 {
-            // --krn: the assembled bytes in the Kron container
-            kw_init();
+        } else if krn != 0 {
+            // --krn, --target=krn: the assembled bytes in the Kron container
+            kw_init(code);
+            if mx_krn_notes(exp, n, "; ") != 0 {
+                return 1;
+            }
             len = kw_build();
             img = kw_get_image();
             mx_ext(".krn");

@@ -146,7 +146,7 @@ fn cg_function(n: ptr<Ast>) -> i64 {
         // on Linux too main is main: the preamble's _start calls it
         if cg_bare != 0 {
             emit_cstr("kmain:\n");
-            if cg_target == TARGET_BARE && cg_as_module == 0 {
+            if cg_target == TARGET_BARE && cg_as_module == 0 && cg_user == 0 {
                 emit_cstr("    call __bare_reals\n");   // before a register of theirs is kept
             }
         } else {
@@ -205,6 +205,8 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     if name_is_main(n.data) == 1 {
         if cg_target == TARGET_ELF {
             emit_cstr("    mov rcx, rax\n    call __main_exit\n");
+        } else if cg_user != 0 && cg_as_module == 0 {
+            cg_user_end(n);
         } else if cg_bare != 0 {
             // a failure nobody took is said; hlt ends with an interrupt that
             // cannot be masked: once more

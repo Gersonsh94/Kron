@@ -1266,6 +1266,9 @@ fn cg_emit_hdr() -> i64 {
 fn cg_emit_hdrbare() -> i64 {
     emit_cstr("bits 64\n");
     emit_cstr("global kmain\n");
+    // the data on a page of its own: who loads it can let the code be run
+    // and not written, and the data written and not run
+    emit_cstr("section .data align=4096\n");
     emit_cstr("section .bss\n");
     emit_cstr("__numbuf: resb 32\n");
     emit_cstr("__vgapos: resq 1\n");

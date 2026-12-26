@@ -14,7 +14,8 @@ kron_definitions
 //   header | section table | string pool | section data | signature
 //
 // It was krn.asm, and it is here now, byte for byte the same. main_out.kr
-// calls kw_init, kw_build and kw_get_image.
+// calls kw_init, kw_build and kw_get_image. The code and the data begin on
+// a page each, in the file as in memory.
 // =========================================================================
 
 extern "kronc" {
@@ -23,6 +24,7 @@ extern "kronc" {
     fn ksk_data() -> i64;
     fn ksk_data_size() -> i64;
     fn ksk_bss_size() -> i64;
+    fn ksk_data_base() -> i64;
 }
 
 const KW_MAGIC: i64 = 558781003;     // 'KRN!' little-endian, 0x214E524B
@@ -36,7 +38,8 @@ const KW_SEC_BSS: i64 = 3;
 const KW_JSIG_MAGIC: i64 = 1195987786; // 'JSIG' little-endian, 0x4749534A
 const KW_JSIG_ALG_DIGEST: i64 = 1;   // integrity only, no key
 
-var kw_buf: [u8; 2097152];           // the file being assembled
+var kw_out: i64;                     // where the file is assembled
+var kw_name: i64;                    // the program's name in the pool, 0 none
 var kw_len: i64;
 var kw_kind: i64;
 var kw_ring: i64;
@@ -91,7 +94,9 @@ fn kw_copy(dst: i64, src: i64, n: i64) -> i64 {
     return dst;
 }
 
-fn kw_init() -> i64 {
+fn kw_init(out: i64) -> i64 {
+    kw_out = out;
+    kw_name = 0;
     kw_len = 0;
     kw_kind = KW_KIND_APPLICATION;
     kw_ring = 3;
@@ -117,7 +122,7 @@ fn kw_set_caps(v: i64) -> i64 {
 }
 
 fn kw_get_image() -> i64 {
-    return &kw_buf;
+    return kw_out;
 }
 
 fn kw_get_size() -> i64 {
@@ -140,9 +145,83 @@ fn kw_add_string(p: i64) -> i64 {
     return at;
 }
 
+// the program's name, n bytes at p: up to 120 of them
+fn kw_set_name(p: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    if kw_name != 0 || n <= 0 {
+        return 0;
+    }
+    if n > 120 {
+        n = 120;
+        // not in the middle of a letter of several bytes
+        while n > 0 && (kw_g8(p + n) & 192) == 128 {
+            n = n - 1;
+        }
+    }
+    kw_name = kw_strlen;
+    while i < n {
+        kw_p8(&kw_strpool + kw_strlen + i, kw_g8(p + i));
+        i = i + 1;
+    }
+    kw_p8(&kw_strpool + kw_strlen + n, 0);
+    kw_strlen = kw_strlen + n + 1;
+    return 0;
+}
+
+// what "may:" allows, by the bit of 2.5: a word each, in their order
+fn kw_cap_words() -> i64 {
+    return "ports memory interrupts dma files network programs display timer power sound ";
+}
+
+// the words at p, up to the end of the line, into the capabilities: 0, or
+// where the one that is none of them begins
+fn kw_add_caps(p: i64) -> i64 {
+    var w: i64 = 0;
+    var n: i64 = 0;
+    var i: i64 = 0;
+    var bit: i64 = 0;
+    var same: i64 = 0;
+    while true {
+        while kw_g8(p) == 32 || kw_g8(p) == 9 || kw_g8(p) == 44 {
+            p = p + 1;
+        }
+        n = 0;
+        while kw_g8(p + n) > 32 && kw_g8(p + n) != 44 {
+            n = n + 1;
+        }
+        if n == 0 {
+            return 0;
+        }
+        w = kw_cap_words();
+        bit = 0;
+        same = 0;
+        while kw_g8(w) != 0 && same == 0 {
+            i = 0;
+            while i < n && kw_g8(w + i) == kw_g8(p + i) {
+                i = i + 1;
+            }
+            if i == n && kw_g8(w + n) == 32 {
+                same = 1;
+            } else {
+                while kw_g8(w) != 32 {
+                    w = w + 1;
+                }
+                w = w + 1;
+                bit = bit + 1;
+            }
+        }
+        if same == 0 {
+            return p;
+        }
+        kw_caps = kw_caps | (1 << bit);
+        p = p + n;
+    }
+    return 0;
+}
+
 // the file: its total length
 fn kw_build() -> i64 {
-    var b: i64 = &kw_buf;
+    var b: i64 = kw_out;
     // the header, zeroed
     var i: i64 = 0;
     while i < KW_HDR_SIZE {
@@ -154,9 +233,9 @@ fn kw_build() -> i64 {
     var ndata: i64 = kw_add_string(".data");
     var nbss: i64 = kw_add_string(".bss");
     // where each part of the file starts: three sections after the header,
-    // then the pool, then the section data aligned to 16
+    // then the pool, then the section data on a page
     var pool: i64 = KW_HDR_SIZE + KW_SECT_ENTRY * 3;
-    var body: i64 = (pool + kw_strlen + 15) / 16 * 16;
+    var body: i64 = (pool + kw_strlen + 4095) / 4096 * 4096;
     // header fields
     kw_p32(b + 0, KW_MAGIC);
     kw_p16(b + 4, 1);                 // format version
@@ -179,6 +258,7 @@ fn kw_build() -> i64 {
     kw_p32(b + 80, pool);             // string pool offset
     kw_p32(b + 84, kw_strlen);
     kw_p64(b + 104, kw_caps);
+    kw_p32(b + 112, kw_name);         // the program's name
     // the string pool into place
     kw_copy(b + pool, &kw_strpool, kw_strlen);
     // section 0: code
@@ -191,9 +271,9 @@ fn kw_build() -> i64 {
     kw_p32(s + 20, clen);             // size in the file
     kw_p32(s + 24, clen);             // size in memory
     kw_p32(s + 28, 5);                // read | execute
-    // section 1: data, right after the code, aligned to 16
+    // section 1: data, where kasm put it: on a page
     s = b + KW_HDR_SIZE + KW_SECT_ENTRY;
-    var doff: i64 = ((clen + 15) / 16 * 16) & 4294967295;   // the data within the image
+    var doff: i64 = ksk_data_base() & 4294967295;    // the data within the image
     kw_p32(s + 0, ndata);
     kw_p32(s + 4, KW_SEC_DATA);
     kw_p64(s + 8, (doff + 4096) & 4294967295);
@@ -211,11 +291,28 @@ fn kw_build() -> i64 {
     kw_p32(s + 20, 0);
     kw_p32(s + 24, ksk_bss_size());   // size in memory only
     kw_p32(s + 28, 3);
-    // the code body, then the data body
+    // all it takes in memory, from the image base
+    kw_p64(b + 32, 4096 + (doff + dlen + 15) / 16 * 16 + (ksk_bss_size() & 4294967295));
+    // the code body, then the data body, and nothing between them
     kw_copy(b + body, ksk_code(), ksk_code_size());
+    i = clen;
+    while i < doff {
+        kw_p8(b + body + i, 0);
+        i = i + 1;
+    }
+    i = pool + kw_strlen;
+    while i < body {
+        kw_p8(b + i, 0);
+        i = i + 1;
+    }
     kw_copy(b + body + doff, ksk_data(), ksk_data_size());
     // the length before the signature
     kw_len = (body + doff + dlen + 15) / 16 * 16;
+    i = body + doff + dlen;
+    while i < kw_len {
+        kw_p8(b + i, 0);
+        i = i + 1;
+    }
     kw_sign();
     return kw_len;
 }
@@ -224,7 +321,7 @@ fn kw_build() -> i64 {
 // integrity without authenticity: the file can be checked for tampering but
 // not attributed to a signer. Key-based algorithms slot into the same block.
 fn kw_sign() -> i64 {
-    var b: i64 = &kw_buf;
+    var b: i64 = kw_out;
     var n: i64 = kw_len;              // how many bytes are signed
     // where the signature sits, before it is written
     kw_p32(b + 88, n);

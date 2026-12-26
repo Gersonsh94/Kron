@@ -73,6 +73,7 @@ optimization is in Kron. Parts 1 to 5:
 | Large programs (24-12-2026) | 128 modules, 32 imports a file, 8192 functions, 1024 structs and enums, 64 MB of source and of assembly, 32 MB of machine code; every full table is an error that names it. The heap lock only with threads, list reads in one step, one-line functions computed in place (test_inline) |
 | Fields that do not exist (25-12-2026) | An error with the struct and its fields, in the semantic pass; also a member its enum does not have, a field of what is no struct, and more values than fields in S { } (test_fieldname, test_field_bad) |
 | Whole arrays (25-12-2026) | `a = [1, 2, 3]`, `a = b`, rows and structs in `[ ]`, in a declaration and later, to locals, globals and parameters (test_arraylit); calling an array, a struct, a real, a text, a list or a map is an error (test_callarray_bad) |
+| For a system (26-12-2026) | Code and data on pages apart, `--bare=user`, `cpu_count`, `isr_reals`, `cpu_start_code` for the other processors (test_cpus), `.krn` with name and permissions, `os_start` and `os_run` without stopping the other threads (test_osthread) |
 
 Still in assembly: nothing. The compiler is a Kron program (`kron.kr`),
 compiled by itself (03-11-2026).

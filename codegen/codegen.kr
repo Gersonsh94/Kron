@@ -288,6 +288,12 @@ fn cgk_set_target(t: i64) -> i64 {
     return 0;
 }
 
+// --bare=user: a program that runs without the processor's privileges
+fn cgk_set_user(v: i64) -> i64 {
+    cg_user = v;
+    return 0;
+}
+
 fn cgk_set_lib(v: i64) -> i64 {
     cg_lib = v;
     return 0;

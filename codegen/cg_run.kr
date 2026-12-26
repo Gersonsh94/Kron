@@ -39,6 +39,7 @@ fn cg_run(root: ptr<Ast>) -> i64 {
     }
     var text_at: i64 = cg_ptr;               // what follows is the program's
     cg_isr_slot = 0;
+    cg_isr_reals = 0;
     // the pre-pass: every function name, so &fn resolves in any order;
     // structs and enums, so a field may be of a type declared further down;
     // every global with its 'shared' mark; the extern blocks

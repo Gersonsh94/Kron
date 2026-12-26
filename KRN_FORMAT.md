@@ -62,7 +62,11 @@ All integers are little-endian. All offsets are from the start of the file.
 | 0x5C | 4 | `signature_size` | bytes in the signature block |
 | 0x60 | 8 | `build_epoch` | build timestamp, seconds since 2000-01-01 UTC |
 | 0x68 | 8 | `capabilities` | capability bitmask, §2.5 |
-| 0x70 | 16 | `reserved` | zero |
+| 0x70 | 4 | `program_name` | index into the string pool, 0 = no name |
+| 0x74 | 12 | `reserved` | zero |
+
+`kronc` writes `program_name` from the line `// name: ` of the program, and
+`capabilities` from `// may: ` (the words of 2.5).
 
 ### 2.1 architecture
 
@@ -112,18 +116,19 @@ Mirrors the `securityRingContext` of the grammar.
 What the program claims it needs. A loader may refuse a program that asks for
 more than the caller is allowed to grant.
 
-| Bit | Capability |
-|---:|---|
-| 0 | raw I/O port access |
-| 1 | physical memory mapping |
-| 2 | interrupt handler installation |
-| 3 | DMA programming |
-| 4 | filesystem access |
-| 5 | network access |
-| 6 | process creation |
-| 7 | direct display access |
-| 8 | timer programming |
-| 9 | power state control |
+| Bit | Capability | Word |
+|---:|---|---|
+| 0 | raw I/O port access | `ports` |
+| 1 | physical memory mapping | `memory` |
+| 2 | interrupt handler installation | `interrupts` |
+| 3 | DMA programming | `dma` |
+| 4 | filesystem access | `files` |
+| 5 | network access | `network` |
+| 6 | process creation | `programs` |
+| 7 | direct display access | `display` |
+| 8 | timer programming | `timer` |
+| 9 | power state control | `power` |
+| 10 | sound | `sound` |
 
 ---
 
@@ -148,6 +153,10 @@ more than the caller is allowed to grant.
 | 3 | zero-filled data |
 | 4 | read-only data |
 | 5 | TITAN module tables |
+
+`kronc` puts the code and the data on pages of their own (multiples of 4096),
+at the same distance from each other in the file and in memory, so each
+section can be given its own permissions.
 
 **attributes** — bit 0 read, bit 1 write, bit 2 execute, bit 3 cache-disabled.
 

@@ -2917,3 +2917,30 @@ Tests: `test_fieldname`, `test_field_bad`, `test_fieldread_bad`,
 
 Tests: `test_arraylit`, `test_callarray_bad`, `test_calltable_bad`,
 `test_arraymany_bad`, `test_arraysingle_bad`, `test_arrayarg_bad`.
+
+# What KronOS asked for next (26-12-2026)
+
+- **The data of a bare program begin on a page.** The preamble says
+  `section .data align=4096`, which kasm now reads: up to 4 KB more, for a code
+  that nobody can write. The multiple is of the address, org and all. kasm
+  defines `__code_start`, `__data_start`, `__bss_start` and `__image_end`
+  after pass one, when the sizes are known; `image_code()` and the rest read
+  them.
+- **`--bare=user`** ends in the program's `bare_exit(code)`, and it is an error
+  not to have one: there is no other end that every system would understand.
+  What needs privileges is an error too, instead of a fault when it runs.
+- **`isr_reals()` makes every isr keep the xmm**: a system that has no reals of
+  its own still has to keep those of the programs it interrupts.
+- **`cpu_start_code` writes the code and does not start the processor**: the
+  APIC is the system's. The new processor takes CR4, EFER and CR0 from the one
+  that calls, without what 16 bits do not admit (PCIDE, CET, VMXE), and enters
+  64 bits with one write to CR0.
+- **os_run gives the lock back while it waits**, os_run_output too, reading
+  included. What was in common variables is kept apart before. `os_start` on
+  Linux is a child of a child that has ended, so no zombie is left.
+- **`--krn` and `--target=krn` make a .krn**; `--jpx`, the old name, stays. The
+  file has its code and data on pages, `image_size`, a name and the
+  capabilities; it was limited to 2 MB, unchecked, and is written now in the
+  64 MB buffer the others use.
+
+Tests: `test_cpus` (qemu, two processors), `test_osthread`.

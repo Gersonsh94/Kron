@@ -11,6 +11,7 @@ fn ks_init() -> i64 {
     var i: i64 = 0;
     kasm_org = 0;
     kasm_org_set = 0;
+    kasm_data_align = 16;
     kasm_code_len = 0;
     kasm_data_len = 0;
     kasm_bss_len = 0;
@@ -61,6 +62,53 @@ fn ks_build_image() -> i64 {
     return b + kasm_data_len;
 }
 
+// .data comes after the code, at the next multiple of 16, or of what
+// 'section .data align=N' asks for (ks_set_data_align for a .krn). The
+// multiple is of the address, org and all, not of the place in the image.
+fn ks_data_at() -> i64 {
+    var a: i64 = kasm_data_align;
+    if a <= 16 {
+        return (kasm_code_len + 15) & -16;
+    }
+    return ((kasm_org + kasm_code_len + a - 1) & (0 - a)) - kasm_org;
+}
+
+fn ks_set_data_align(a: i64) -> i64 {
+    if a > kasm_data_align {
+        kasm_data_align = a;
+    }
+    return 0;
+}
+
+// where .data went in the image
+fn ksk_data_base() -> i64 {
+    return data_base;
+}
+
+// __code_start, __data_start, __bss_start and __image_end, after pass one:
+// where each part begins and where the .bss ends. A program that defines
+// one of them itself keeps its own.
+fn ks_image_labels() -> i64 {
+    ks_image_label("__code_start", 12, 0, 0);
+    ks_image_label("__data_start", 12, 1, 0);
+    ks_image_label("__bss_start", 11, 2, 0);
+    return ks_image_label("__image_end", 11, 2, kasm_bss_len);
+}
+
+fn ks_image_label(name: i64, n: i64, sec: i64, at: i64) -> i64 {
+    var i: i64 = ks_find_label(name, n);
+    if i != -1 {
+        return 0;
+    }
+    ks_add_label(name, n);
+    i = ks_find_label(name, n);
+    if i != -1 {
+        ks_qs(&lbl_section, i, sec);
+        ks_qs(&lbl_addr, i, at);
+    }
+    return 0;
+}
+
 // Pass one records where every label lands, pass two emits the bytes with
 // every reference resolved -> 1 assembled, 0 an error
 fn ks_assemble(src: i64, len: i64) -> i64 {
@@ -69,7 +117,8 @@ fn ks_assemble(src: i64, len: i64) -> i64 {
     kasm_pass = 1;
     bss_cursor = 0;
     ks_run_pass();
-    p1_data_base = (kasm_code_len + 15) & -16;
+    ks_image_labels();
+    p1_data_base = ks_data_at();
     p1_bss_base = (p1_data_base + kasm_data_len + 15) & -16;
     kasm_pass = 2;
     kasm_code_len = 0;
@@ -84,7 +133,7 @@ fn ks_assemble(src: i64, len: i64) -> i64 {
     kasm_bss_len = 0;
     ks_run_pass();
     // the data after the code, the .bss after the data, 16-aligned
-    data_base = (kasm_code_len + 15) & -16;
+    data_base = ks_data_at();
     bss_base = (data_base + kasm_data_len + 15) & -16;
     ks_apply_fixups();
     ks_prune_externs();
@@ -245,14 +294,43 @@ fn ks_directive() -> i64 {
 }
 
 fn ks_d_section() -> i64 {
-    if ks_str_eq(&tok_b, ".data") == 1 {
+    var n: i64 = 0;
+    var a: i64 = 0;
+    if ks_sect_is(".data", 5) == 1 {
         cur_section = 1;
-    } else if ks_str_eq(&tok_b, ".bss") == 1 {
+        // align=N, a power of two
+        while ks_b(&tok_b + n) != 0 && ks_b(&tok_b + n) != 61 {
+            n += 1;
+        }
+        if ks_b(&tok_b + n) == 61 {
+            n += 1;
+            while ks_b(&tok_b + n) >= 48 && ks_b(&tok_b + n) <= 57 {
+                a = a * 10 + ks_b(&tok_b + n) - 48;
+                n += 1;
+            }
+            if a > 0 && a <= 65536 && (a & (a - 1)) == 0 {
+                ks_set_data_align(a);
+            }
+        }
+    } else if ks_sect_is(".bss", 4) == 1 {
         cur_section = 2;
     } else {
         cur_section = 0;
     }
     return 1;
+}
+
+// the operand is that name, alone or with something after a blank
+fn ks_sect_is(name: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        if ks_b(&tok_b + i) != ks_b(name + i) {
+            return 0;
+        }
+        i += 1;
+    }
+    i = ks_b(&tok_b + n);
+    return i == 0 || i == 32 || i == 9;
 }
 
 // up to the next multiple of N: nop in code, 0 in data
