@@ -112,6 +112,14 @@ var primes: [i64; 100] = [2, 3, 5, 7, 11];
 var mask: [u8; 4] = [0xFF, 0x0F, 0, -1];
 ```
 
+A `"..."` is a `stream`, its address and its length, wherever one is expected:
+declared, assigned, passed or returned. A global struct, stream or array may
+begin with any value of its type, a call's result too: it is given when `main`
+begins, in the order they are written.
+
+A call through a variable that holds no function fails (`failed()`), as an
+index out of range does.
+
 A whole array takes `[a, b, c]` or another array of the same type and length,
 when it is declared and later; the elements not given become zero, and the
 values may read the array itself:

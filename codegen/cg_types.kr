@@ -213,20 +213,45 @@ fn cg_global_init_one(d: ptr<Ast>) -> i64 {
     var tt: ptr<Tok> = 0;
     var tag: i64 = 0;
     var k: i64 = 0;
+    var s: i64 = -1;
+    v = d.right;
     if d.type_info != 0 {
-        return 0;                            // an array
-    }
-    if d.left != 0 {
-        tt = d.left;
-        if tt.kind == KW_STR {
-            return 0;                        // a stream
+        // an array: its values are in the data already; another, copied
+        if v != 0 {
+            if v.node_type != AST_ARRAY_LIT {
+                cg_arr_store(d.data, v, 0);
+            }
         }
-        if cg_find_struct(tt) != -1 {
-            return 0;                        // a struct
-        }
+        return 0;
     }
     tag = cg_decl_vtag(d);
-    v = d.right;
+    if d.left != 0 && tag == 0 {
+        tt = d.left;
+        if tt.kind == KW_STR {
+            s = stream_struct_id;
+        } else {
+            s = cg_find_struct(tt);
+        }
+    }
+    if s != -1 {
+        // a struct, whole
+        if v == 0 {
+            return 0;
+        }
+        cg_mark_stream(v, s);
+        if cg_struct_kind(v) != s {
+            cg_struct_mismatch(v);
+            if cg_err_tok == 0 {
+                cg_err_tok = d.data;
+            }
+            return 0;
+        }
+        cg_emit_struct_addr(v);
+        cg_emit_gpre("    lea rdx, [rel __g_");
+        emit_tok(d.data);
+        emit_cstr("]\n");
+        return cg_emit_copy(cg_q(&struct_bytes, s));
+    }
     if v != 0 {
         cg_slot_store(d.data, v);            // a fn value's first value
     }

@@ -74,6 +74,7 @@ optimization is in Kron. Parts 1 to 5:
 | Fields that do not exist (25-12-2026) | An error with the struct and its fields, in the semantic pass; also a member its enum does not have, a field of what is no struct, and more values than fields in S { } (test_fieldname, test_field_bad) |
 | Whole arrays (25-12-2026) | `a = [1, 2, 3]`, `a = b`, rows and structs in `[ ]`, in a declaration and later, to locals, globals and parameters (test_arraylit); calling an array, a struct, a real, a text, a list or a map is an error (test_callarray_bad) |
 | For a system (26-12-2026) | Code and data on pages apart, `--bare=user`, `cpu_count`, `isr_reals`, `cpu_start_code` for the other processors (test_cpus), `.krn` with name and permissions, `os_start` and `os_run` without stopping the other threads (test_osthread) |
+| Streams, global structs, function values (26-12-2026) | A `"..."` is a stream wherever one is expected; a global struct or array begins with its value; a call through a variable without a function fails instead of ending the program (test_streamval, test_fnempty) |
 
 Still in assembly: nothing. The compiler is a Kron program (`kron.kr`),
 compiled by itself (03-11-2026).

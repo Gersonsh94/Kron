@@ -2944,3 +2944,22 @@ Tests: `test_arraylit`, `test_callarray_bad`, `test_calltable_bad`,
   64 MB buffer the others use.
 
 Tests: `test_cpus` (qemu, two processors), `test_osthread`.
+
+# Streams, global structs and empty function values (26-12-2026)
+
+- **A `"..."` is a stream where one is expected** (`cg_mark_stream`). Only the
+  declaration knew the length: `s = "abc"`, `var t: stream = s`, `return "abc"`
+  and a global left it at 0, and `f("abc")` read the letters as the pair. The
+  mark goes on the literal's node, so every path that takes a struct takes it;
+  anywhere else it is still an address.
+- **A global struct's first value was ignored**: `var g: P = P { x: 4 }` began
+  at zero, and `var b: [i64; 3] = a` too. `cg_global_init_one` stores them when
+  main begins.
+- **A struct parameter takes that struct** (`cg_check_struct_args`): a number
+  was read as an address.
+- **A call through a value under 64 KB fails** instead of ending the program
+  (`cg_emit_fnval_check`; 4096 without a system, where a kernel may live low).
+  An `i64` may still hold a function: refusing it would break programs that
+  keep them in arrays. A large number that is no function is not caught.
+
+Tests: `test_streamval`, `test_fnempty`, `test_structarg_bad`.

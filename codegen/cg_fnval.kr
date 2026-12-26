@@ -283,6 +283,32 @@ fn cg_fnval_args(c: ptr<Ast>) -> i64 {
     return 0;
 }
 
+// A variable that was never given a function, or an i64 that holds a small
+// number: no record is there (a system leaves the first 64 KB empty; without
+// one, the first page). It fails as an index out of range does, and the
+// function returns, instead of the program ending there.
+fn cg_emit_fnval_check() -> i64 {
+    var ok: i64 = 0;
+    if cg_as_module != 0 {
+        return 0;
+    }
+    cg_nofn_used = 1;
+    ok = new_label();
+    if cg_bare != 0 {
+        emit_cstr("    cmp r11, 4096\n");
+    } else {
+        emit_cstr("    cmp r11, 65536\n");
+    }
+    ir_jcc(ok, CC_AE);
+    emit_cstr("    lea rcx, [rel __nofn_msg]\n    lea rdx, [rel __nofn_hint]\n");
+    kt_failcall();
+    emit_cstr("    xor rax, rax\n");
+    if cur_ret_float != 0 { emit_cstr("    xorps xmm0, xmm0\n"); }
+    ir_ctl(IR_JMPRET, cur_ret_id);
+    ir_ctl(IR_LABEL, ok);
+    return 0;
+}
+
 // r11 = the value, then a call of the code its record starts with; the
 // arguments are already in their registers
 fn cg_emit_fnval_target(t: i64) -> i64 {
@@ -294,6 +320,7 @@ fn cg_emit_fnval_target(t: i64) -> i64 {
         cg_emit_gtok(t);
     }
     emit_cstr("]\n");
+    cg_emit_fnval_check();
     return emit_cstr("    mov r11, [r11]\n    call r11\n");
 }
 

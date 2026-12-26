@@ -96,6 +96,7 @@ var in_bound: i64;                       // names bound to them now,
 var in_tok: [i64; 8];                    // which,
 var in_var: [i64; 8];                    // and to which variable
 
+var cg_nofn_used: i64;                   // some call goes through a value
 var cg_mt_used: i64;                     // some code reads or sets __kron_mt
 var cg_as_module: i64;                   // --module
 var cg_mod_tag: [u8; 72];                // '<name>_', what a module's labels carry

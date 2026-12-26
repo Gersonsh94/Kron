@@ -1,0 +1,36 @@
+
+kron_program
+kron_domain test_fnempty;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// A call through a variable that holds no function fails, as an index out of
+// range does: the function that made it returns, and its caller goes on.
+// =========================================================================
+
+var kept: fn(i64) -> i64;
+
+fn twice(x: i64) -> i64 { return x * 2; }
+fn through(f: fn(i64) -> i64, x: i64) -> i64 { return f(x) + 1; }
+fn number(n: i64) -> i64 { return n(5); }
+fn real(f: fn(f64) -> f64) -> f64 { return f(2.0); }
+fn use_kept() -> i64 { return kept(6); }
+
+fn main() -> i64 {
+    print(through(twice, 3));
+    var none: fn(i64) -> i64;
+    print(through(none, 3));
+    if failed() { print("no function"); }
+    print(number(7));
+    if failed() { print("nor a number"); }
+    print(number(twice));
+    var nr: fn(f64) -> f64;
+    print(real(nr));
+    if failed() { print("nor a real one"); }
+    print(use_kept());
+    if failed() { print("nor a global"); }
+    kept = twice;
+    print(use_kept());
+    return 0;
+}

@@ -265,13 +265,20 @@ fn cg_e_vardecl(n: ptr<Ast>) -> i64 {
     }
     // var v: S = <a struct value>: copied whole (a call writes it in place)
     if n.type_info == 0 && t != 0 {
-        if t.kind == TOK_IDENT {
+        s = -1;
+        if t.kind == KW_STR {
+            s = stream_struct_id;
+        } else if t.kind == TOK_IDENT {
             s = cg_find_struct(t);
-            if s != -1 {
-                if cg_store_struct(r, 1, off, s) != 0 {
-                    return 0;
+        }
+        if s != -1 && (col >> 8) == 0 {
+            if cg_store_struct(r, 1, off, s) == 0 {
+                cg_struct_mismatch(r);
+                if cg_err_tok == 0 {
+                    cg_err_tok = n.data;
                 }
             }
+            return 0;
         }
     }
     if (col & 1) != 0 {
@@ -280,19 +287,7 @@ fn cg_e_vardecl(n: ptr<Ast>) -> i64 {
     }
     cg_emit_for(r, cg_decl_vtag(n));         // "..." into a text is a text
     ir_stloc(off);
-    // a 'stream' from a literal is a PAIR: the address went into the first
-    // slot, the byte count goes into the second
-    if t == 0 {
-        return 0;
-    }
-    if t.kind != KW_STR || r.node_type != AST_STRING_LIT {
-        return 0;
-    }
-    emit_cstr("    mov qword [rbp-");
-    emit_u32(off - 8);
-    emit_cstr("], ");
-    emit_u32(last_strlit_len);
-    return emit_cstr("\n");
+    return 0;
 }
 
 // declared without a value: a list<T> or map<T> starts empty; anything else
@@ -1309,6 +1304,7 @@ fn cg_e_call(n: ptr<Ast>) -> i64 {
     var vd0: i64 = cg_vd_n;
     if kind == 0 && n.owner_type != FNVAL_MARK && f != -1 {
         cg_check_arg_count(n, f);
+        cg_check_struct_args(n, f);
         cg_note_value_args(n, f);
         cg_slot_args(n, f);
     }

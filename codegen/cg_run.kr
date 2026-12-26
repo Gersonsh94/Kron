@@ -47,6 +47,7 @@ fn cg_run(root: ptr<Ast>) -> i64 {
     gs_count = 0;
     ce_count = 0;
     cg_mt_used = 0;
+    cg_nofn_used = 0;
     ie_count = 0;
     sl_count = 0;
     sl_full = 0;
@@ -149,6 +150,10 @@ fn cg_run(root: ptr<Ast>) -> i64 {
         cg_emit_lib();
     }
     kt_program_end();
+    if cg_nofn_used != 0 {
+        emit_cstr("section .data\n__nofn_msg: db 'the variable called holds no function', 0\n");
+        emit_cstr("__nofn_hint: db 'give it one first: f = name', 0\nsection .text\n");
+    }
     if cg_mt_used != 0 {
         // 1: more than one thread may run (cg_e_lock)
         emit_cstr("section .data\n__kron_mt: dq ");

@@ -1,0 +1,58 @@
+
+kron_program
+kron_domain test_streamval;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// A "..." is a stream, its address and its length, wherever one is expected:
+// declared, assigned, passed, returned, a global's first value. And a global
+// struct or array given a value that is not a list of numbers.
+// =========================================================================
+
+struct P { x: i64; y: f64; }
+
+var word: stream = "global";
+var later: stream;
+var here: P = P { x: 4, y: 2.5 };
+var made: P = make(9);
+var first: [i64; 3] = [1, 2, 3];
+var second: [i64; 3] = first;
+
+fn make(x: i64) -> P { return P { x: x, y: 0.5 }; }
+fn size(s: stream) -> i64 { return s.len; }
+fn seventh(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, s: stream) -> i64 { return s.len * 10 + f; }
+fn greeting(n: i64) -> stream {
+    if n == 1 { return "hi"; }
+    var s: stream = "good morning";
+    return s;
+}
+
+fn main() -> i64 {
+    print(word.len);
+    later = "abcd";
+    print(later.len);
+    print(here.x);
+    print(here.y);
+    print(made.x);
+    print(second[0] * 100 + second[1] * 10 + second[2]);
+
+    var s: stream;
+    s = "abc";
+    print(s.len);
+    var t: stream = s;
+    s = "";
+    print(t.len * 10 + s.len);
+    t = later;
+    print(t.len);
+    raw { print(peek8(t.bytes)); }
+
+    print(size("abcde"));
+    print(size(t));
+    print(seventh(1, 2, 3, 4, 5, 6, "seven77"));
+    var g: stream = greeting(1);
+    print(g.len);
+    g = greeting(2);
+    print(g.len);
+    return 0;
+}

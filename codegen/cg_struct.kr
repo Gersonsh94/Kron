@@ -276,6 +276,9 @@ fn cg_fn_ret_struct(t: i64) -> i64 {
     if nd == 0 {
         return -1;
     }
+    if nd.node_type == AST_FUNCTION && nd.owner_type == 0 && (nd.type_info >>> 16) == KW_STR {
+        return stream_struct_id;
+    }
     if nd.node_type != AST_FUNCTION || nd.owner_type == 0 {
         return -1;
     }
@@ -297,6 +300,46 @@ fn cg_alloc_temp(sid: i64) -> i64 {
     return off;
 }
 
+// a "..." where struct s is expected: when that is the stream it is one,
+// its address and its length, and from here on it is taken as such.
+// Anywhere else it stays an address.
+const STREAM_MARK: i64 = 0x5354524D;
+
+fn cg_mark_stream(v: ptr<Ast>, s: i64) -> i64 {
+    if v == 0 || s != stream_struct_id {
+        return 0;
+    }
+    if v.node_type == AST_STRING_LIT {
+        v.owner_type = STREAM_MARK;
+    }
+    return 0;
+}
+
+// the arguments of a call of function f that are structs, against their
+// parameters
+fn cg_check_struct_args(c: ptr<Ast>, f: i64) -> i64 {
+    var a: ptr<Ast> = c.right;
+    var fnode: ptr<Ast> = cg_q(&fn_nodes, f);
+    var p: ptr<Ast> = fnode.left;
+    var s: i64 = 0;
+    while a != 0 && p != 0 {
+        s = cg_param_struct_id(p);
+        if s != -1 && p.type_info == 0 && (p.col >> 8) == 0 {
+            cg_mark_stream(a.left, s);
+            if cg_struct_kind(a.left) != s {
+                cg_struct_mismatch(a.left);
+                if cg_err_tok == 0 {
+                    cg_err_tok = c.data;
+                }
+                return 0;
+            }
+        }
+        a = a.right;
+        p = p.right;
+    }
+    return 0;
+}
+
 // cg_struct_kind(expression) -> the struct it is a value of, or -1; emits
 // nothing
 fn cg_struct_kind(e: ptr<Ast>) -> i64 {
@@ -307,6 +350,9 @@ fn cg_struct_kind(e: ptr<Ast>) -> i64 {
         return -1;
     }
     k = e.node_type;
+    if k == AST_STRING_LIT && e.owner_type == STREAM_MARK {
+        return stream_struct_id;             // where a stream is expected
+    }
     if k == AST_IDENTIFIER {
         if e.data == 0 {
             return -1;
@@ -409,9 +455,9 @@ fn cg_emit_struct_addr(e: ptr<Ast>) -> i64 {
     } else if k == AST_CALL {
         cg_sret_kind = 0;                    // into a temporary
         cg_emit(e);                          // rax = where the result is
-    } else if k == AST_STRUCT_LIT {
+    } else if k == AST_STRUCT_LIT || k == AST_STRING_LIT {
         off = cg_alloc_temp(s);
-        cg_emit_struct_lit(e, off);
+        cg_store_struct(e, 1, off, s);
         emit_cstr("    lea rax, [rbp-");
         emit_u32(off);
         emit_cstr("]\n");
@@ -491,12 +537,22 @@ fn cg_struct_mismatch(e: ptr<Ast>) -> i64 {
 // into the struct at [rbp-off] (kind 1) or at the address [rbp-off] holds
 // (kind 2); 0 when it is no struct at all (nothing emitted)
 fn cg_store_struct(v: ptr<Ast>, kind: i64, off: i64, sid: i64) -> i64 {
-    var s: i64 = cg_struct_kind(v);
+    var s: i64 = 0;
+    cg_mark_stream(v, sid);
+    s = cg_struct_kind(v);
     if s == -1 {
         return 0;
     }
     if s != sid {
         cg_struct_mismatch(v);
+        return 1;
+    }
+    if v.node_type == AST_STRING_LIT {
+        cg_emit(v);
+        cg_emit_dest_rdx(off, kind);
+        emit_cstr("    mov [rdx], rax\n    mov qword [rdx+8], ");
+        emit_u32(last_strlit_len);
+        emit_cstr("\n");
         return 1;
     }
     if v.node_type == AST_STRUCT_LIT && kind == 1 {
@@ -527,16 +583,14 @@ fn cg_assign_struct(dst: ptr<Ast>, v: ptr<Ast>) -> i64 {
     if s == -1 {
         return 0;
     }
+    cg_mark_stream(v, s);
     if cg_struct_kind(v) == -1 {
-        // a stream takes a "...": anything else would fill the first field
-        if s != stream_struct_id && v.node_type != AST_STRING_LIT {
-            cg_struct_mismatch(v);
-            if cg_err_tok == 0 && dst.node_type == AST_IDENTIFIER {
-                cg_err_tok = dst.data;           // a number has no name to show
-            }
-            return 1;
+        // anything else would fill the first field
+        cg_struct_mismatch(v);
+        if cg_err_tok == 0 && dst.node_type == AST_IDENTIFIER {
+            cg_err_tok = dst.data;               // a number has no name to show
         }
-        return 0;
+        return 1;
     }
     if cg_struct_kind(v) != s {
         cg_struct_mismatch(v);
