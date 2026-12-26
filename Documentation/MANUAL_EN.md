@@ -1533,7 +1533,10 @@ q.x = 2.0;                       // through a pointer: p.x is 2
 
 `list<S>` holds structs by value: `l[i]` is a copy, `l[i] = s` stores one,
 `for s in l` gives each, and `list_add`, `list_insert`, `list_remove`,
-`list_pop`, `list_last`, `list_reverse` work on them as on numbers.
+`list_pop`, `list_last`, `list_reverse` work on them as on numbers. A field that is a
+`list<S>` works the same: `list_len(k.items)`, `return k.items[i]`, with `k` a
+struct, a `ptr<K>` or one inside another. `for` takes a variable:
+`var l: list<S> = k.items;` first.
 
 ### Generics
 

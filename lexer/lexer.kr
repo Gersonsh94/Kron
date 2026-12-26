@@ -17,11 +17,11 @@ kron_definitions
 //     klx_error_kind() / klx_error_token()      what stopped klx_run
 //
 // A token is 24 bytes in the buffer the compiler gives:
-//     +0  type     8 bytes
+//     +0  type     4 bytes
+//     +4  line     4 bytes: a program with its modules passes 65535
 //     +8  value    8 bytes: where its text starts in the source
 //     +16 length   4 bytes
-//     +20 line     2 bytes
-//     +22 column   2 bytes, of its first character
+//     +20 column   4 bytes, of its first character
 //
 // It runs inside the compiler, where there is no runtime: no texts, no
 // lists, no fail. Memory is reached with peek and poke, and every array
@@ -469,11 +469,11 @@ fn klx_punct(c: i64) -> i64 {
 // klx_put(t, kind, start): the token at t, from start to here
 fn klx_put(t: i64, kind: i64, start: i64) -> i64 {
     raw {
-        poke(t, kind);
+        poke32(t, kind);
         poke(t + 8, klx_src + start);
         poke32(t + 16, klx_pos - start);
-        poke16(t + 20, klx_tok_line);
-        poke16(t + 22, klx_tok_col);
+        poke32(t + 4, klx_tok_line);
+        poke32(t + 20, klx_tok_col);
     }
     return 0;
 }
@@ -484,11 +484,11 @@ fn klx_fail(kind: i64, start: i64, n: i64) -> i64 {
     klx_err_kind = kind;
     raw {
         var t: i64 = &klx_err_tok;
-        poke(t, 0);
+        poke32(t, 0);
         poke(t + 8, klx_src + start);
         poke32(t + 16, n);
-        poke16(t + 20, klx_tok_line);
-        poke16(t + 22, klx_tok_col);
+        poke32(t + 4, klx_tok_line);
+        poke32(t + 20, klx_tok_col);
     }
     return -1;
 }
@@ -499,11 +499,11 @@ fn klx_next(t: i64) -> i64 {
     klx_skip();
     if klx_pos >= klx_len {
         raw {
-            poke(t, TOK_EOF);
+            poke32(t, TOK_EOF);
             poke(t + 8, 0);
             poke32(t + 16, 0);
-            poke16(t + 20, klx_line);
-            poke16(t + 22, klx_col);
+            poke32(t + 4, klx_line);
+            poke32(t + 20, klx_col);
         }
         return 2;
     }

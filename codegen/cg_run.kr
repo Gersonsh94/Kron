@@ -538,14 +538,88 @@ fn cg_slot_edge(dst: i64, src: i64) -> i64 {
 fn cg_slot_store(t: i64, e: ptr<Ast>) -> i64 {
     var dst: i64 = cg_slot_of(t);
     if dst == 0 { return 0; }
+    if dst < SL_P && cg_is_foreign(e) == 0 { cg_qs8(&gx_kron, dst - SL_G, 1); }
     if (cg_vtag_of_name(t) & 15) != 5 { return 0; }
     return cg_slot_edge(dst, cg_slot_src(e));
+}
+
+// ------------------------------------------- pointers into a library ---
+// call p(args) with p an address dll_proc gave goes to the system's code,
+// never to a function of the program. A variable is such a pointer when
+// everything stored in it is a dll_proc(...) or a number written out:
+// std_file's CloseHandle takes one argument, and so does many a function
+// whose address the program takes, which is not what it calls.
+
+// 1 when e is a dll_proc(...) or a number
+fn cg_is_foreign(e: ptr<Ast>) -> i64 {
+    if e == 0 { return 1; }
+    if e.node_type == AST_DLL_PROC || e.node_type == AST_INTEGER_LIT { return 1; }
+    return 0;
+}
+
+// 1 when nothing under n stores in the local t anything else, or takes its
+// address, or keeps it in a fn value
+fn cg_foreign_walk(n: ptr<Ast>, t: i64) -> i64 {
+    var k: i64 = 0;
+    var l: ptr<Ast> = 0;
+    while n != 0 {
+        k = n.node_type;
+        if k == AST_LAMBDA || k == AST_ASM { return 0; }
+        if k == AST_ADDR_OF {
+            if n.data != 0 && tok_equal(n.data, t) == 1 { return 0; }
+            return cg_foreign_walk(n.right, t);
+        }
+        if k == AST_VAR_DECL || k == AST_CONST_DECL {
+            if tok_equal(n.data, t) == 1 && cg_is_foreign(n.right) == 0 { return 0; }
+        } else if k == AST_ASSIGN {
+            l = n.left;
+            if l != 0 && l.node_type == AST_IDENTIFIER {
+                if tok_equal(l.data, t) == 1 && cg_is_foreign(n.right) == 0 { return 0; }
+            } else if cg_foreign_walk(l, t) == 0 {
+                return 0;
+            }
+        } else if k == AST_MULTI {
+            l = n.left;
+            while l != 0 {
+                var tv: ptr<Ast> = l.left;
+                if tv != 0 && tv.data != 0 {
+                    if tok_equal(tv.data, t) == 1 { return 0; }
+                }
+                l = l.right;
+            }
+        } else if k == AST_IF || k == AST_WHILE {
+            if cg_foreign_walk(n.data, t) == 0 { return 0; }
+            if cg_foreign_walk(n.left, t) == 0 { return 0; }
+        } else if k != AST_MEMBER && k != AST_INDEX && k != AST_STRUCT_LIT && k != AST_CALL {
+            if cg_foreign_walk(n.left, t) == 0 { return 0; }
+        }
+        n = n.right;
+    }
+    return 1;
+}
+
+// what a call through the address e reaches: 0 anything of its shape, 1
+// nothing of the program (a local that only holds a library's), else the
+// slot of the global it is read from, looked at in the thread check
+fn cg_foreign_ptr(e: ptr<Ast>) -> i64 {
+    var s: i64 = 0;
+    var fnode: ptr<Ast> = 0;
+    if e == 0 || cg_as_module != 0 || in_bound != 0 { return 0; }
+    if e.node_type != AST_IDENTIFIER { return 0; }
+    s = cg_slot_of(e.data);
+    if s >= SL_P { return 0; }
+    if s != 0 { return s; }
+    if cg_find_var_idx(e.data) == -1 || cg_lam_cur != -1 || cg_param_index(e.data) >= 0 { return 0; }
+    fnode = cg_q(&fn_nodes, cg_cur_fn);
+    if fnode == 0 { return 0; }
+    return cg_foreign_walk(fnode.right, e.data);
 }
 
 // a slot written some way not followed: multiple results, its address taken
 fn cg_slot_lost(t: i64) -> i64 {
     var dst: i64 = cg_slot_of(t);
     if dst != 0 { cg_slot_open(dst); }
+    if dst >= SL_G && dst < SL_P { cg_qs8(&gx_kron, dst - SL_G, 1); }
     return 0;
 }
 
@@ -699,7 +773,10 @@ fn cg_note_indirect_addr(c: ptr<Ast>) -> i64 {
     var a: ptr<Ast> = c.right;
     var n: i64 = 0;
     var reals: i64 = 0;
+    var to: i64 = 0;
     if cg_cur_fn < 0 { return 0; }
+    to = cg_foreign_ptr(c.left);
+    if to == 1 { return 0; }
     if ie_count >= CG_MAX_EDGES {
         return cg_note_indirect();
     }
@@ -712,7 +789,7 @@ fn cg_note_indirect_addr(c: ptr<Ast>) -> i64 {
     }
     cg_qs(&ie_from, ie_count, cg_cur_fn);
     cg_qs(&ie_key, ie_count, cg_shape(n, reals) | CG_IE_ADDR);
-    cg_qs(&ie_slot, ie_count, 0);
+    cg_qs(&ie_slot, ie_count, to);
     ie_count += 1;
     return 0;
 }
@@ -773,7 +850,12 @@ fn cg_thread_check() -> i64 {
         i = 0;
         while i < ie_count {
             fr = cg_q(&ie_from, i);
-            if cg_q(&fn_reach, fr) != 0 {
+            // an address read from a global that only holds a library's
+            var ext: i64 = 0;
+            if (cg_q(&ie_key, i) & CG_IE_ADDR) != 0 && cg_q(&ie_slot, i) != 0 {
+                ext = 1 - cg_q8(&gx_kron, cg_q(&ie_slot, i) - SL_G);
+            }
+            if cg_q(&fn_reach, fr) != 0 && ext == 0 {
                 var key: i64 = cg_q(&ie_key, i);
                 var byaddr: i64 = 0;
                 if (key & CG_IE_ADDR) != 0 {

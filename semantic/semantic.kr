@@ -394,6 +394,8 @@ fn sem_var(t: ptr<Tok>) -> ptr<Sym> {
     return 0;
 }
 
+var sem_last_field: i64;       // the declaration of the field sem_member found last
+
 // a.b, a[i].b, a.b.c: the field is one its struct has. Returns the struct
 // the field itself is, 0 when it is none or this pass cannot tell (codegen
 // checks what is left, cg_member_check).
@@ -405,8 +407,10 @@ fn sem_member(m: ptr<Ast>) -> ptr<Ast> {
     if inner != 0 {
         if inner.node_type == AST_MEMBER {
             d = sem_member(inner);
+            sem_last_field = 0;
         } else {
             sem_node(inner);
+            sem_last_field = 0;
             if inner.node_type == AST_INDEX && inner.data != 0 {
                 e = sem_var(inner.data);
                 if e != 0 {
@@ -448,10 +452,58 @@ fn sem_member(m: ptr<Ast>) -> ptr<Ast> {
         sem_type_error(m.left, 13, d);
         return 0;
     }
+    sem_last_field = f;
     if f.type_info != TOK_IDENT || (f.col >> 8) != 0 {
         return 0;
     }
     return sem_type(f.left);
+}
+
+// s.items[i]: the parser made the call by the field's name alone, and two
+// structs can have a field of the same name, one a list of reals and the
+// other a list of a struct. Here the struct is known: the call becomes the
+// one for this field, and a field that is no collection is an error.
+fn sem_field_coll(c: ptr<Ast>) -> i64 {
+    var how: i64 = 0;
+    var kind: i64 = 0;
+    var a: ptr<Ast> = c.right;
+    var m: ptr<Ast> = 0;
+    var f: ptr<Ast> = 0;
+    if c.data == 0 || a == 0 {
+        return 0;
+    }
+    m = a.left;
+    if m == 0 {
+        return 0;
+    }
+    if m.node_type != AST_MEMBER {
+        return 0;
+    }
+    how = cg_parser_q(7, c.data);
+    if how == 0 {
+        return 0;
+    }
+    sem_last_field = 0;
+    sem_member(m);
+    f = sem_last_field;
+    if f == 0 {
+        return 0;
+    }
+    kind = cg_parser_q(8, f.data);
+    if kind == -1 {
+        if sem_had_error == 0 {
+            sem_error_at(m.left, 12);
+        }
+        return 0;
+    }
+    if how == 2 {
+        c.data = cg_parser_q(10, kind & 255);
+        return 0;
+    }
+    c.data = cg_parser_q(9, kind & 255);
+    c.owner_type = SLICE_GET_MARK + (kind & 255);
+    c.col = kind & 0xFF00;
+    return 0;
 }
 
 // S { x: 1 } or S { 1, 2 }: fields the struct has, and no more values
@@ -1002,6 +1054,7 @@ fn sem_node(n: ptr<Ast>) -> i64 {
         return sem_node(n.right);
     }
     if k == AST_CALL {
+        sem_field_coll(n);
         return sem_call(n);
     }
     if k == AST_RETURN {

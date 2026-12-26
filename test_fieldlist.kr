@@ -1,0 +1,84 @@
+kron_program
+kron_domain test_fieldlist;
+kron_imports
+acquire_domain "std_text.kr";
+acquire_domain "std_map.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: a struct's field that is a list of a struct, used as a variable
+// that is one: counted by elements, read and written whole, returned, with
+// the struct a local, a global, a parameter, behind a ptr<K>, inside
+// another and in an array. And fields of one name in several structs, each
+// a collection of its own kind.
+// =========================================================================
+
+struct T { x: i64; y: f64; name: text; }
+struct K { n: i64; items: list<T>; }
+struct R { items: list<f64>; }
+struct M { items: map<i64>; }
+struct N { items: list<i64>; }
+struct W { id: i64; k: K; }
+var ws: [W; 3];
+var gp: ptr<K>;
+fn total(k: K) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < list_len(k.items) { var t: T = k.items[i]; s += t.x; i += 1; }
+    return s;
+}
+fn at(k: K, i: i64) -> T { return k.items[i]; }
+fn at_ptr(k: ptr<K>, i: i64) -> T { return k.items[i]; }
+fn at_deep(i: i64) -> T { return ws[2].k.items[i]; }
+fn take(t: T) -> i64 { return t.x * 100; }
+fn main() -> i64 {
+    var w: W;
+    var k: K;
+    var t: T;
+    w.k.items = list_new();
+    list_add(w.k.items, T{x: 1, y: 1.5, name: "one"});
+    list_add(w.k.items, T{x: 2, y: 2.5, name: "two"});
+    list_insert(w.k.items, 1, T{x: 3, y: 3.5, name: "three"});
+    print(list_len(w.k.items));
+    print(total(w.k));
+    t = list_last(w.k.items); say(t.name); print(t.y);
+    list_reverse(w.k.items);
+    t = w.k.items[0]; say(t.name);
+    t = list_pop(w.k.items); say(t.name);
+    ws[2] = w;
+    print(list_len(ws[2].k.items));
+    t = ws[2].k.items[1]; say(t.name);
+    print(take(ws[2].k.items[1]));
+    k = w.k;
+    gp = &k;
+    print(list_len(gp.items));
+    t = gp.items[1]; print(t.x);
+    gp.items[0] = T{x: 9, y: 9.5, name: "nine"};
+    print(take(w.k.items[0]));
+    var l: list<T> = k.items;
+    t = l[0]; print(t.x);
+    var i: i64 = 0;
+    while i < 2 { t = k.items[i]; print(t.x); i += 1; }
+    for q in l { print(q.x); }
+    t = at(k, 1); print(t.x);
+    t = at_ptr(&k, 0); print(t.x);
+    t = at_deep(1); say(t.name);
+    list_remove(k.items, 0);
+    print(list_len(k.items));
+    var r: R;                            // the same field name, other kinds
+    var m: M;
+    var n: N;
+    r.items = list_new();
+    m.items = map_new();
+    n.items = list_new();
+    list_add_real(r.items, 1.25);
+    list_add(n.items, 40);
+    m.items["key"] = 50;
+    r.items[0] += 1.0;
+    n.items[0] += 2;
+    print(r.items[0]);
+    print(m.items["key"]);
+    print(n.items[0]);
+    print(list_len(n.items));
+    return 0;
+}

@@ -340,8 +340,27 @@ fn cgk_err_msg() -> i64 {
     return cg_err_msg;
 }
 
+// where the error is: its token, or the statement's line when it has none
+// or it is a name the compiler made
 fn cgk_err_tok() -> i64 {
-    return cg_err_tok;
+    var t: ptr<Tok> = cg_err_tok;
+    var at: ptr<Tok> = 0;
+    if t != 0 {
+        if t.line != 0 {
+            return t;
+        }
+    }
+    if cg_err_line == 0 {
+        return t;
+    }
+    at = &cg_err_at;
+    at.kind = TOK_IDENTIFIER;
+    at.line = cg_err_line;
+    if t != 0 {
+        at.value = t.value;
+        at.length = t.length;
+    }
+    return at;
 }
 
 fn cgk_err_end() -> i64 {

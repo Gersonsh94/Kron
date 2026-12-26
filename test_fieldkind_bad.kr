@@ -1,0 +1,16 @@
+kron_program
+kron_domain test_fieldkind_bad;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// NEGATIVE: a field that is no list indexed, with a list of its name in another struct
+
+struct E { items: [i64; 4]; n: i64; }
+struct C { items: list<i64>; }
+fn main() -> i64 {
+    var e: E;
+    e.items[1] = 5;
+    print(e.items[1]);
+    return 0;
+}

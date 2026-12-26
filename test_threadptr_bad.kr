@@ -1,0 +1,21 @@
+kron_program
+kron_domain test_threadptr_bad;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// NEGATIVE: a thread calls an address that is a function of the program using a global that is not shared
+
+var plain: i64;
+shared var hook: i64;
+fn cb(a: i64) -> i64 { plain = plain + a; return 0; }
+fn worker(x: i64) -> i64 {
+    var p: i64 = 0; p = hook; raw { x = call p(1); }
+    return 0;
+}
+fn main() -> i64 {
+    raw { hook = &cb; }
+    var h: i64 = thread_start(&worker, 1);
+    thread_wait(h);
+    return 0;
+}

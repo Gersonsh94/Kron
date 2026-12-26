@@ -151,9 +151,16 @@ fn cg_e_block(n: ptr<Ast>) -> i64 {
             cg_prev_stmt = 0;
             return cg_emit(n);
         }
+        // the first error is the one to tell: what follows it is not emitted
+        if cg_had_error != 0 {
+            return 0;
+        }
         prev = s;
         s = n.left;
         cg_prev_stmt = prev;
+        if s != 0 && s.line != 0 {
+            cg_err_line = s.line;            // where an error with no token is
+        }
         if n.type_info == BLOCK_RAW {
             cg_in_raw += 1;
             kt_mark(s);
@@ -549,7 +556,7 @@ fn cg_e_return(n: ptr<Ast>) -> i64 {
             // a struct result goes where the caller said, which goes back
             // in rax
             if cg_store_struct(r, 2, cg_sret_slot, cg_cur_sret) == 0 {
-                cg_err_tok = 0;
+                cg_err_tok = cg_expr_tok(r);
                 cg_err_msg = "this function returns a struct, and this is not one of that struct ";
                 cg_err_hint = "  hint: a struct is copied, passed and returned whole, as a value of the same struct\r\n";
                 cg_had_error = 1;

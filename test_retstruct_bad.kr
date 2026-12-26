@@ -1,0 +1,17 @@
+kron_program
+kron_domain test_retstruct_bad;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// NEGATIVE: an element of a list field returned as another struct
+
+struct T { a: i64; b: i64; }
+struct U { a: i64; }
+struct K { tracks: list<T>; }
+fn pick(k: ptr<K>, t: i64) -> U {
+    var z: i64 = 0;
+
+    return k.tracks[t];
+}
+fn main() -> i64 { return 0; }

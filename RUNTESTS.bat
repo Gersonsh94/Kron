@@ -88,6 +88,7 @@ set RUNLIST=%RUNLIST% test_libthreads
 set RUNLIST=%RUNLIST% test_exp_lit
 set RUNLIST=%RUNLIST% test_trace test_texttype test_collections test_multi test_fnvalues test_simd4
 set RUNLIST=%RUNLIST% test_extern test_callback test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname test_inline test_fieldname test_arraylit test_osthread test_streamval test_fnempty
+set RUNLIST=%RUNLIST% test_fieldlist test_threadfile test_longlines
 
 REM ---- Slow tests (3D rendering): only with /slow ----
 set SLOWLIST=tri bmp solidcube cube3d
@@ -112,7 +113,7 @@ set BADLIST=%BADLIST% test_shared_bad test_shared_bad2 test_syscall_bad
 set BADLIST=%BADLIST% test_aw_bad test_list_bad test_listshow_bad test_nofn_bad test_fieldcall_bad test_stray_bad
 set BADLIST=%BADLIST% test_imports_many_bad test_fieldindex_bad test_ptrindex_bad
 set BADLIST=%BADLIST% test_extern_bad test_generic_bad test_modnames_bad test_garray_bad test_char_bad test_text_bad test_regname_bad test_realbits_bad
-set BADLIST=%BADLIST% test_realarg_bad test_realret_bad test_multistruct_bad test_arrret_bad test_argcount_bad test_taskclass_bad test_taskclass_bad2 test_tasklambda_bad test_globaldup_bad test_globaldup2_bad test_fnglobal_bad test_fndup_bad test_textint_bad test_enums_many_bad test_globals_many_bad test_field_bad test_fieldread_bad test_fieldbase_bad test_member_bad test_callarray_bad test_calltable_bad test_arraymany_bad test_arraysingle_bad test_arrayarg_bad test_structarg_bad
+set BADLIST=%BADLIST% test_realarg_bad test_realret_bad test_multistruct_bad test_arrret_bad test_argcount_bad test_taskclass_bad test_taskclass_bad2 test_tasklambda_bad test_globaldup_bad test_globaldup2_bad test_fnglobal_bad test_fndup_bad test_textint_bad test_enums_many_bad test_globals_many_bad test_field_bad test_fieldread_bad test_fieldbase_bad test_member_bad test_callarray_bad test_calltable_bad test_arraymany_bad test_arraysingle_bad test_arrayarg_bad test_structarg_bad test_retstruct_bad test_fieldkind_bad test_threadptr_bad
 
 REM  --- encodings: kasm assembles each file and its bytes must be the ones in
 REM  tests\enc\NAME.bin, which were checked opcode by opcode against another

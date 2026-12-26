@@ -2963,3 +2963,28 @@ Tests: `test_cpus` (qemu, two processors), `test_osthread`.
   keep them in arrays. A large number that is no function is not caught.
 
 Tests: `test_streamval`, `test_fnempty`, `test_structarg_bad`.
+
+# Lists in fields, lines past 65535, system calls in threads (26-12-2026)
+
+- **A field that is a `list<S>` is a list of a struct** (`cg_list_struct`).
+  Only variables were recorded, so `list_len(k.items)` counted words and
+  `return k.items[t]` was no struct. The parser records the field's token too.
+- **`s.items[i]` goes by the struct, not by the field's name**
+  (`sem_field_coll`). The parser picks the call by name alone; with `items` a
+  list of reals in one struct and of a struct in another, one of them took the
+  other's call. The semantic pass knows the struct and puts the right one. A
+  field that is no collection is an error there.
+- **Lines take 32 bits in tokens and nodes.** They took 16, and a program that
+  passed 65535 lines with its modules named another file in every message and
+  trace. The size of both records is the same: the column moved.
+- **An error of the code generator always has a line**: its token's, one of the
+  expression's, or the statement's (`cg_expr_tok`, `cgk_err_tok`). The first
+  error is the one told.
+- **What `dll_proc` gives is no function of the program** (`cg_is_foreign`).
+  The thread check took `call p(args)` for any function whose address is taken
+  with as many arguments, so `file_close` in a thread reached the program's
+  callbacks. A global or a local that only takes `dll_proc(...)` or numbers
+  written out reaches none; one that takes anything else is as before.
+
+Tests: `test_fieldlist`, `test_threadfile`, `test_longlines`,
+`test_retstruct_bad`, `test_fieldkind_bad`, `test_threadptr_bad`.

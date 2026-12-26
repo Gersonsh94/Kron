@@ -115,6 +115,7 @@ fn cg_member_resolve(m: ptr<Ast>) -> i64 {
     }
     mem_found = 1;
     f = cg_u32(f + cg_q(&struct_first, mem_sid));
+    mem_field = f;
     mem_off = cg_u32(mem_off + cg_q(&field_offs, f));
     mem_width = cg_q(&field_sizes, f);
     mem_isfloat = cg_q(&field_isfloat, f);
@@ -516,17 +517,52 @@ fn cg_emit_dest_rdx(off: i64, kind: i64) -> i64 {
     return emit_cstr("]\n");
 }
 
+// a token written in the source that says where an expression is: its own
+// name, or for l[i] and the like, whose call the parser made, the first of
+// its arguments that has one. 0 when nothing in it has.
+fn cg_expr_tok(e: ptr<Ast>) -> i64 {
+    var k: i64 = 0;
+    var t: ptr<Tok> = 0;
+    var a: ptr<Ast> = 0;
+    if e == 0 {
+        return 0;
+    }
+    k = e.node_type;
+    if k == AST_MEMBER && e.left != 0 {
+        return e.left;                       // the field
+    }
+    if k == AST_IDENTIFIER || k == AST_CALL || k == AST_MEMBER || k == AST_STRUCT_LIT || k == AST_INDEX || k == AST_INTEGER_LIT || k == AST_STRING_LIT || k == AST_ADDR_OF {
+        t = e.data;
+        if t != 0 {
+            if t.line != 0 {
+                return t;
+            }
+        }
+    }
+    if k == AST_BINOP || k == AST_UNOP {
+        t = cg_expr_tok(e.left);
+        if t != 0 {
+            return t;
+        }
+        return cg_expr_tok(e.right);
+    }
+    if k == AST_CALL {
+        a = e.right;
+        while a != 0 {
+            t = cg_expr_tok(a.left);
+            if t != 0 {
+                return t;
+            }
+            a = a.right;
+        }
+    }
+    return 0;
+}
+
 // a value that is not the struct expected, reported with its name when it
 // has one
 fn cg_struct_mismatch(e: ptr<Ast>) -> i64 {
-    var k: i64 = 0;
-    cg_err_tok = 0;
-    if e != 0 {
-        k = e.node_type;
-        if k == AST_IDENTIFIER || k == AST_CALL || k == AST_MEMBER || k == AST_STRUCT_LIT {
-            cg_err_tok = e.data;
-        }
-    }
+    cg_err_tok = cg_expr_tok(e);
     cg_err_msg = "a struct of another type, or no struct, where one is expected ";
     cg_err_hint = "  hint: a struct is copied, passed and returned whole, as a value of the same struct\r\n";
     cg_had_error = 1;
@@ -698,18 +734,52 @@ fn cg_tok_is(t: ptr<Tok>, name: i64) -> i64 {
     return 1;
 }
 
-// the struct S when an expression names a list<S> variable, else -1
+// the token that declares the field a member node reads, 0 for none
+fn cg_member_decl(m: ptr<Ast>) -> i64 {
+    var off: i64 = mem_off;
+    var sid: i64 = mem_sid;
+    var w: i64 = mem_width;
+    var fl: i64 = mem_isfloat;
+    var un: i64 = mem_unsigned;
+    var tag: i64 = mem_vtag;
+    var found: i64 = mem_found;
+    var t: i64 = 0;
+    cg_member_resolve(m);
+    if mem_found != 0 {
+        t = cg_q(&field_toks, mem_field);
+    }
+    mem_off = off;                           // a question, not a read: what
+    mem_sid = sid;                           // the member being emitted left
+    mem_width = w;                           // here stays
+    mem_isfloat = fl;
+    mem_unsigned = un;
+    mem_vtag = tag;
+    mem_found = found;
+    return t;
+}
+
+// the struct S when an expression names a list<S> variable or a field
+// that is a list<S>, else -1
 fn cg_list_struct(e: ptr<Ast>) -> i64 {
     var t: i64 = 0;
     var i: i64 = 0;
     if e == 0 {
         return -1;
     }
-    if e.node_type != AST_IDENTIFIER {
+    if e.node_type == AST_MEMBER {
+        t = cg_member_decl(e);
+        if t == 0 {
+            return -1;
+        }
+        i = -2;
+    } else if e.node_type != AST_IDENTIFIER {
         return -1;
+    } else {
+        i = cg_find_var_idx(e.data);
     }
-    i = cg_find_var_idx(e.data);
-    if i != -1 {
+    if i == -2 {
+        i = 0;
+    } else if i != -1 {
         t = cg_q(&var_toks, i);
     } else {
         i = cg_find_global(e.data);

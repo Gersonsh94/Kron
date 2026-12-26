@@ -213,6 +213,9 @@ var mem_sid: i64;
 var mem_width: i64;
 var mem_isfloat: i64;
 var mem_unsigned: i64;
+var cg_err_line: i64;                    // the line of the statement being emitted
+var cg_err_at: [i64; 3];                 // a token at that line, for an error with none
+var mem_field: i64;                      // the field cg_member_resolve ended in
 var mem_vtag: i64;
 var cg_enum_found: i64;                  // cg_enum_value's value
 var cg_mo_width: i64;                    // cg_member_offset: the field's width
@@ -329,6 +332,7 @@ var sl_dst: [i64; 16384];
 var sl_src: [i64; 16384];
 var sl_full: i64;                         // too many to keep: none is trusted
 var sl_gopen: [u8; 4096];                 // global G took a value from elsewhere
+var gx_kron: [u8; 4096];                  // global G took something else than dll_proc or a number
 var sl_popen: [u8; 524288];               // parameter F * 64 + k likewise
 var fn_ncall: [i64; 8192];                // the direct calls of a function,
 var fn_nrec: [i64; 8192];                 // and those whose arguments were noted

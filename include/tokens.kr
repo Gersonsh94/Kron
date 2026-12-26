@@ -13,11 +13,11 @@ kron_definitions
 // =========================================================================
 
 struct Tok {
-    kind: i64;          // the token type
+    kind: u32;          // the token type
+    line: u32;          // of the whole program, its modules included
     value: i64;         // where its text starts
     length: u32;
-    line: u16;
-    col: u16;
+    col: u32;
 }
 
 // --- what is not a keyword ---

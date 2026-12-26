@@ -1,0 +1,52 @@
+kron_program
+kron_domain test_threadfile;
+kron_imports
+acquire_domain "std_file.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: files opened, written and closed in a thread, in a program that
+// takes the address of functions with as many arguments as the system's.
+// What dll_proc gives is the system's: a call through it reaches no
+// function of the program, and err_count, main's only, is no error.
+// =========================================================================
+
+var err_count: i64;                       // main's only: not shared
+shared var wrote: i64;
+
+fn on_one(a: i64) -> i64 { err_count = err_count + a; return 0; }
+fn on_two(a: i64, b: i64) -> i64 { err_count = err_count + a; return 0; }
+fn on_four(a: i64, b: i64, c: i64, d: i64) -> i64 { err_count = err_count + a; return 0; }
+fn on_five(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 { err_count = err_count + a; return 0; }
+
+fn worker(x: i64) -> i64 {
+    var data: [i64; 2];
+    data[0] = 0x4847464544434241;
+    var f: i64 = file_open("tests/tmp/threadfile.txt", "w");
+    raw { wrote = file_write_at(f, 0, &data, 8); }
+    file_close(f);
+    return 0;
+}
+
+fn main() -> i64 {
+    var p: i64 = 0;
+    var r: i64 = 0;
+    raw {
+        p = &on_one;
+        r = call p(1);
+        p = &on_two;
+        r = call p(1, 2);
+        p = &on_four;
+        r = call p(1, 2, 3, 4);
+        p = &on_five;
+        r = call p(1, 2, 3, 4, 5);
+    }
+    var h: i64 = thread_start(&worker, 1);
+    thread_wait(h);
+    print(wrote);                         // 8
+    print(err_count);                     // 4
+    print(file_length("tests/tmp/threadfile.txt"));
+    say(file_read_all("tests/tmp/threadfile.txt"));
+    file_delete("tests/tmp/threadfile.txt");
+    return 0;
+}

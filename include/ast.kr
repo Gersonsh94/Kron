@@ -12,13 +12,13 @@ kron_definitions
 // =========================================================================
 
 struct Ast {
-    node_type: i64;
+    node_type: u32;
+    line: u32;          // of the whole program, its modules included
     left: i64;
     right: i64;
     data: i64;
     child_count: u32;
-    line: u16;
-    col: u16;
+    col: u32;
     type_info: i64;
     owner_type: i64;
 }
