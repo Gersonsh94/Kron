@@ -220,16 +220,21 @@ var mem_vtag: i64;
 var cg_enum_found: i64;                  // cg_enum_value's value
 var cg_mo_width: i64;                    // cg_member_offset: the field's width
 
+// --- names by hash: globals, the pre-pass's globals, functions (cg_find_name) ---
+var nh_count: [i64; 3];                  // the names each table has taken
+var nh_head: [i64; 24576];               // NH_BUCKETS each: index + 1, 0 none
+var nh_next: [i64; 49152];               // CG_MAX_GLOBALS each
+
 // --- globals of the program ---
 var g_count: i64;
-var g_toks: [i64; 4096];
-var g_isfloat: [i64; 4096];
-var g_unsigned: [i64; 4096];
-var g_arrlen: [i64; 4096];
-var g_aw: [i64; 4096];
-var g_vtag: [i64; 4096];
-var g_structs: [i64; 4096];
-var g_estruct: [i64; 4096];              // a global array of structs: struct id + 1, 0 none
+var g_toks: [i64; 16384];
+var g_isfloat: [i64; 16384];
+var g_unsigned: [i64; 16384];
+var g_arrlen: [i64; 16384];
+var g_aw: [i64; 16384];
+var g_vtag: [i64; 16384];
+var g_structs: [i64; 16384];
+var g_estruct: [i64; 16384];              // a global array of structs: struct id + 1, 0 none
 var pending_estruct: i64;                // the struct an array of structs holds, + 1
 
 // --- loops ---
@@ -287,8 +292,8 @@ var cg_main_idx: i64;
 
 // --- the thread check ---
 var gs_count: i64;
-var gs_toks: [i64; 4096];
-var gs_shared: [i64; 4096];
+var gs_toks: [i64; 16384];
+var gs_shared: [i64; 16384];
 var cg_cur_fn: i64;
 // cg_loop.kr: loops made faster
 var lp_nsafe: i64;                       // loops whose counter cannot pass their bound
@@ -331,8 +336,8 @@ var sl_count: i64;
 var sl_dst: [i64; 16384];
 var sl_src: [i64; 16384];
 var sl_full: i64;                         // too many to keep: none is trusted
-var sl_gopen: [u8; 4096];                 // global G took a value from elsewhere
-var gx_kron: [u8; 4096];                  // global G took something else than dll_proc or a number
+var sl_gopen: [u8; 16384];                 // global G took a value from elsewhere
+var gx_kron: [u8; 16384];                  // global G took something else than dll_proc or a number
 var sl_popen: [u8; 524288];               // parameter F * 64 + k likewise
 var fn_ncall: [i64; 8192];                // the direct calls of a function,
 var fn_nrec: [i64; 8192];                 // and those whose arguments were noted

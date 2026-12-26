@@ -257,6 +257,17 @@ fn ng_ttype(i: i64) -> i64 {
     return t.kind;
 }
 
+fn ng_name_bucket(t: ptr<Tok>) -> i64 {
+    var h: i64 = 5381;
+    var p: i64 = t.value;
+    var e: i64 = p + t.length;
+    while p < e {
+        h = (h * 33 + bget(p)) & 0xFFFFFFFF;
+        p += 1;
+    }
+    return h & (NG_BUCKETS - 1);
+}
+
 fn ng_add_decl(t: i64, mod: i64, kind: i64) -> i64 {
     var i: i64 = ng_nd;
     if i >= NG_MAXDECL {
@@ -372,20 +383,34 @@ fn ng_decls() -> i64 {
         }
         i += 1;
     }
+    // the declarations by name: those of a bucket from the first to the
+    // last, so each is compared with the ones that can be its equal
+    i = 0;
+    while i < NG_BUCKETS {
+        tset(&ng_d_head, i, 0);
+        i += 1;
+    }
+    i = ng_nd - 1;
+    while i >= 0 {
+        j = ng_name_bucket(tget(&ng_d_tok, i));
+        tset(&ng_d_next, i, tget(&ng_d_head, j));
+        tset(&ng_d_head, j, i + 1);
+        i -= 1;
+    }
     // a global declared twice -- in two modules, or twice in one: both
     // would be the same symbol, which the assembler refused with the name
     // cut short and no file. Said here, at the second, with both modules.
     i = 0;
     while i < ng_nd && ng_err_msg == 0 {
         if tget(&ng_d_kind, i) == 5 {
-            j = i + 1;
-            while j < ng_nd && ng_err_msg == 0 {
+            j = tget(&ng_d_next, i) - 1;
+            while j >= 0 && ng_err_msg == 0 {
                 if tget(&ng_d_kind, j) == 5 {
                     if prs_tok_same(tget(&ng_d_tok, i), tget(&ng_d_tok, j)) == 1 {
                         ng_gdup(tget(&ng_d_mod, i), tget(&ng_d_mod, j), tget(&ng_d_tok, j));
                     }
                 }
-                j += 1;
+                j = tget(&ng_d_next, j) - 1;
             }
         }
         i += 1;
@@ -397,8 +422,8 @@ fn ng_decls() -> i64 {
     i = 0;
     while i < ng_nd && ng_err_msg == 0 {
         if tget(&ng_d_kind, i) == 5 {
-            j = 0;
-            while j < ng_nd && ng_err_msg == 0 {
+            j = tget(&ng_d_head, ng_name_bucket(tget(&ng_d_tok, i))) - 1;
+            while j >= 0 && ng_err_msg == 0 {
                 if tget(&ng_d_kind, j) == 1 {
                     if prs_tok_same(tget(&ng_d_tok, i), tget(&ng_d_tok, j)) == 1 {
                         if j > i {
@@ -408,7 +433,7 @@ fn ng_decls() -> i64 {
                         }
                     }
                 }
-                j += 1;
+                j = tget(&ng_d_next, j) - 1;
             }
         }
         i += 1;
@@ -419,14 +444,14 @@ fn ng_decls() -> i64 {
     i = 0;
     while i < ng_nd && ng_err_msg == 0 {
         if tget(&ng_d_kind, i) == 1 {
-            j = i + 1;
-            while j < ng_nd && ng_err_msg == 0 {
+            j = tget(&ng_d_next, i) - 1;
+            while j >= 0 && ng_err_msg == 0 {
                 if tget(&ng_d_kind, j) == 1 && tget(&ng_d_mod, i) == tget(&ng_d_mod, j) {
                     if prs_tok_same(tget(&ng_d_tok, i), tget(&ng_d_tok, j)) == 1 {
                         ng_fdup(tget(&ng_d_mod, j), tget(&ng_d_tok, j));
                     }
                 }
-                j += 1;
+                j = tget(&ng_d_next, j) - 1;
             }
         }
         i += 1;
@@ -435,8 +460,8 @@ fn ng_decls() -> i64 {
     i = 0;
     while i < ng_nd {
         if tget(&ng_d_kind, i) == 1 {
-            j = i + 1;
-            while j < ng_nd {
+            j = tget(&ng_d_next, i) - 1;
+            while j >= 0 {
                 if tget(&ng_d_kind, j) == 1 && tget(&ng_d_mod, i) != tget(&ng_d_mod, j) {
                     if prs_tok_same(tget(&ng_d_tok, i), tget(&ng_d_tok, j)) == 1 {
                         tset(&ng_d_dup, i, 1);
@@ -444,7 +469,7 @@ fn ng_decls() -> i64 {
                         ng_anydup = 1;
                     }
                 }
-                j += 1;
+                j = tget(&ng_d_next, j) - 1;
             }
         }
         i += 1;

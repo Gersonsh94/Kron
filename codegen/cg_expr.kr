@@ -341,7 +341,7 @@ fn cg_global_note(d: ptr<Ast>) -> i64 {
     }
     i = g_count;
     if i >= CG_MAX_GLOBALS {
-        return cg_table_full(d.data, "too many global variables in the program (4096 at most): ", "  hint: put several in one struct or one array\r\n");
+        return cg_table_full(d.data, "too many global variables in the program (16384 at most): ", "  hint: put several in one struct or one array\r\n");
     }
     if d.node_type == AST_VAR_DECL && cg_decl_infer_real(d) != 0 {
         c = d.col;
@@ -692,29 +692,66 @@ fn cg_tok_u64(t: ptr<Tok>) -> i64 {
     return v;
 }
 
-// the index of a global, -1 when the name is none
-fn cg_find_global(t: i64) -> i64 {
+// cg_find_name(which, toks, count, t): the first of the count tokens in
+// toks that reads like t, -1 when none does. The table which (0 globals, 1
+// the pre-pass's globals, 2 functions) is a hash of the names; those added
+// since the last time go in first.
+fn cg_find_name(which: i64, toks: i64, count: i64, t: i64) -> i64 {
+    var heads: i64 = &nh_head + which * NH_BUCKETS * 8;
+    var next: i64 = &nh_next + which * CG_MAX_GLOBALS * 8;
+    var n: i64 = cg_q(&nh_count, which);
+    var b: i64 = 0;
     var i: i64 = 0;
-    while i < g_count {
-        if tok_equal(t, cg_q(&g_toks, i)) == 1 {
+    if count < n {                           // the list began again
+        while i < NH_BUCKETS {
+            cg_qs(heads, i, 0);
+            i += 1;
+        }
+        n = 0;
+    }
+    while n < count {
+        b = cg_name_bucket(cg_q(toks, n));
+        if cg_name_in(heads, next, toks, b, cg_q(toks, n)) == -1 {
+            cg_qs(next, n, cg_q(heads, b));
+            cg_qs(heads, b, n + 1);
+        }
+        n += 1;
+    }
+    cg_qs(&nh_count, which, n);
+    return cg_name_in(heads, next, toks, cg_name_bucket(t), t);
+}
+
+fn cg_name_in(heads: i64, next: i64, toks: i64, b: i64, t: i64) -> i64 {
+    var i: i64 = cg_q(heads, b) - 1;
+    while i >= 0 {
+        if tok_equal(t, cg_q(toks, i)) == 1 {
             return i;
         }
-        i += 1;
+        i = cg_q(next, i) - 1;
     }
     return -1;
+}
+
+fn cg_name_bucket(t: ptr<Tok>) -> i64 {
+    var h: i64 = 5381;
+    var p: i64 = t.value;
+    var e: i64 = p + t.length;
+    while p < e {
+        h = (h * 33 + cg_b(p)) & 0xFFFFFFFF;
+        p += 1;
+    }
+    return h & (NH_BUCKETS - 1);
+}
+
+// the index of a global, -1 when the name is none
+fn cg_find_global(t: i64) -> i64 {
+    return cg_find_name(0, &g_toks, g_count, t);
 }
 
 // the index of a function, -1 when the name is none. The names are the
 // pre-pass's, so a function can be taken by address before it is defined.
 fn cg_find_func(t: i64) -> i64 {
-    var i: i64 = 0;
-    while i < fn_count {
-        if tok_equal(t, cg_q(&fn_toks, i)) == 1 {
-            return i;
-        }
-        i += 1;
-    }
-    return -1;
+    return cg_find_name(2, &fn_toks, fn_count, t);
 }
 
 // the index of a local, from the last declared backwards, -1 when none

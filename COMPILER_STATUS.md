@@ -76,6 +76,7 @@ optimization is in Kron. Parts 1 to 5:
 | For a system (26-12-2026) | Code and data on pages apart, `--bare=user`, `cpu_count`, `isr_reals`, `cpu_start_code` for the other processors (test_cpus), `.krn` with name and permissions, `os_start` and `os_run` without stopping the other threads (test_osthread) |
 | Streams, global structs, function values (26-12-2026) | A `"..."` is a stream wherever one is expected; a global struct or array begins with its value; a call through a variable without a function fails instead of ending the program (test_streamval, test_fnempty) |
 | Lists in fields, long programs, files in threads (26-12-2026) | A field `list<S>` counts, reads and returns whole elements; errors and traces name the right file past 65535 lines; std_file works in a thread whatever callbacks the program has. | `test_fieldlist`, `test_longlines`, `test_threadfile` |
+| Lines inside a text, 16384 globals (26-12-2026) | A text of several lines no longer shifts the lines of what follows; 16384 globals and constants, found by a hash of the name. | `test_textlines`, `test_manyglobals` |
 
 Still in assembly: nothing. The compiler is a Kron program (`kron.kr`),
 compiled by itself (03-11-2026).

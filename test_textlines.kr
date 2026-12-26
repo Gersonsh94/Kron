@@ -1,0 +1,23 @@
+kron_program
+kron_domain test_textlines;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// TEST: the lines inside a text count: a failure below one says its own
+
+fn main() -> i64 {
+    var s: text = "one
+  two
+three
+four";
+    var t: text = "a \
+b \" c
+d";
+    var a: [i64; 2];
+    var i: i64 = 5;
+    say(s);
+    print(text_len(t));
+    a[i] = 1;                             // line 21
+    return 0;
+}

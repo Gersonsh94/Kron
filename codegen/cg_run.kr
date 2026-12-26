@@ -75,7 +75,7 @@ fn cg_run(root: ptr<Ast>) -> i64 {
                     cg_qs(&gs_shared, gs_count, (d.col >> 2) & 1);
                     gs_count += 1;
                 } else {
-                    cg_table_full(d.data, "too many global variables in the program (4096 at most): ", "  hint: put several in one struct or one array\r\n");
+                    cg_table_full(d.data, "too many global variables in the program (16384 at most): ", "  hint: put several in one struct or one array\r\n");
                 }
             } else if k == AST_EXTERN {
                 cg_register_externs(d);
@@ -269,14 +269,11 @@ fn cg_note_global(t: i64) -> i64 {
     if cg_q(&fn_gtok, f) != 0 {
         return 0;
     }
-    while i < gs_count {
-        if tok_equal(t, cg_q(&gs_toks, i)) == 1 {
-            if cg_q(&gs_shared, i) == 0 {
-                cg_qs(&fn_gtok, f, t);
-            }
-            return 0;
+    i = cg_find_name(1, &gs_toks, gs_count, t);
+    if i >= 0 {
+        if cg_q(&gs_shared, i) == 0 {
+            cg_qs(&fn_gtok, f, t);
         }
-        i += 1;
     }
     return 0;
 }
@@ -355,15 +352,10 @@ fn cg_fn_key(f: i64) -> i64 {
 
 // 1 for a global declared shared, 0 for one that is not, -1 for no global
 fn cg_global_shared(t: i64) -> i64 {
-    var i: i64 = 0;
-    while i < gs_count {
-        if tok_equal(t, cg_q(&gs_toks, i)) == 1 {
-            if cg_q(&gs_shared, i) != 0 { return 1; }
-            return 0;
-        }
-        i += 1;
-    }
-    return -1;
+    var i: i64 = cg_find_name(1, &gs_toks, gs_count, t);
+    if i < 0 { return -1; }
+    if cg_q(&gs_shared, i) != 0 { return 1; }
+    return 0;
 }
 
 // the parameter of the current function a name is, from 0; -1 for none

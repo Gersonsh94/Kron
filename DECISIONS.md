@@ -2988,3 +2988,20 @@ Tests: `test_streamval`, `test_fnempty`, `test_structarg_bad`.
 
 Tests: `test_fieldlist`, `test_threadfile`, `test_longlines`,
 `test_retstruct_bad`, `test_fieldkind_bad`, `test_threadptr_bad`.
+
+# Lines inside a text, 16384 globals (26-12-2026)
+
+- **The line ends inside a `"..."` count.** The lexer went over them without
+  adding to the line, so every message and trace below a text of several lines
+  named an earlier line, and with many modules another file. A `\` before the
+  end of the line counts too; a CR takes no column. The token keeps the line it
+  begins on.
+- **16384 globals and constants** (`CG_MAX_GLOBALS`), 4096 before. Its twelve
+  tables grew with it, and so did the parser's list of declarations
+  (`NG_MAXDECL`, 32768): functions, globals, structs and enums share it, and
+  past its end a name declared twice went unseen.
+- **Globals and functions are found by a hash of the name** (`cg_find_name`,
+  and `ng_d_next` for the names declared twice). The first of a name is still
+  the one found.
+
+Tests: `test_textlines`, `test_manyglobals`, `test_globals_many_bad`.

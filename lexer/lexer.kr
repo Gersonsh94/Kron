@@ -537,7 +537,7 @@ fn klx_next(t: i64) -> i64 {
     } else if c == 34 {
         // "...", its quotes included; \x takes two characters. A column a
         // character: the bytes that continue a UTF-8 one count none. A
-        // text stays on one line.
+        // text can go on over several lines, and each of them counts.
         klx_pos += 1;
         klx_col += 1;
         n = klx_at(klx_pos);
@@ -548,6 +548,16 @@ fn klx_next(t: i64) -> i64 {
             if n == 92 {
                 klx_pos += 2;
                 klx_col += 2;
+                if klx_at(klx_pos - 1) == 10 {
+                    klx_line += 1;
+                    klx_col = 1;
+                }
+            } else if n == 10 {
+                klx_pos += 1;
+                klx_line += 1;
+                klx_col = 1;
+            } else if n == 13 {
+                klx_pos += 1;                  // a CR takes no column
             } else {
                 klx_pos += 1;
                 if n < 128 || n >= 192 {

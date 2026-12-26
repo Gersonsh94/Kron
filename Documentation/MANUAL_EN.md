@@ -2084,7 +2084,7 @@ written out. A function outside it is named in
 | Thread stack (Linux, macOS, web) | 1 MB |
 | Modules in a program; imports in a file; nesting | 128; 32; 16 |
 | Functions; structs; enums | 8192; 1024; 1024 |
-| Global variables; struct fields; enum members | 4096; 4096; 4096 |
+| Global variables and constants; struct fields; enum members | 16384; 4096; 4096 |
 | Locals per function | 1024 |
 | Lists, maps and slices: globals; struct fields; locals per function | 1024; 1024; 256 |
 | The source with its imports; the assembly it becomes | 64 MB; 64 MB |

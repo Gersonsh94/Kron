@@ -147,7 +147,8 @@ const PT_SLICEF_SET: i64 = 18;
 // generics and module names (parser_ng.kr)
 // =========================================================================
 
-const NG_MAXDECL: i64 = 16384;
+const NG_MAXDECL: i64 = 32768;       // functions, globals, structs and enums at their most
+const NG_BUCKETS: i64 = 8192;
 const NG_MAXMOD: i64 = 136;
 const NG_MAXT: i64 = 512;
 const NG_MAXI: i64 = 4096;
@@ -170,10 +171,12 @@ var ng_tokmod: [u8; 2796202];       // which module each token is from
 var ng_tokflag: [i64; 2796202];     // template t starts here: t + 1
 
 // --- declarations at the top of a module ---
-var ng_d_tok: [i64; 16384];        // the name token
-var ng_d_mod: [i64; 16384];
-var ng_d_kind: [i64; 16384];       // 1 fn, 2 other, 3 a template, 5 a global var
-var ng_d_dup: [i64; 16384];        // a fn another module defines too
+var ng_d_tok: [i64; 32768];        // the name token
+var ng_d_mod: [i64; 32768];
+var ng_d_kind: [i64; 32768];       // 1 fn, 2 other, 3 a template, 5 a global var
+var ng_d_dup: [i64; 32768];        // a fn another module defines too
+var ng_d_next: [i64; 32768];       // the next of its bucket + 1, 0 none
+var ng_d_head: [i64; 8192];
 var ng_nd: i64;
 var ng_anydup: i64;
 var ng_gdup_msg: [u8; 640];          // a global two modules declare: the message
