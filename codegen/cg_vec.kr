@@ -1,0 +1,295 @@
+kron_program
+kron_domain cg_vec;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// SIXTEEN BYTES AT A TIME: bytes16 (sixteen u8) and words8 (eight i16)
+//
+//   bytes16_load(&a[i])  bytes16_store(&a[i], v)     words8_ too: any address
+//   bytes16_fill(x)                       x in every one
+//   bytes16_add sub add_sat sub_sat avg min max eq     unsigned; avg rounds up
+//   words8_add sub add_sat sub_sat mul avg min max eq gt   signed, avg apart
+//   _and _or _xor
+//   words8_shl(v, n)  words8_shr(v, n)    n written out, 0 to 15
+//   bytes16_low(v)  bytes16_high(v)       eight of the sixteen, as words8
+//   words8_pack(v, w)                     back to sixteen: 0 to 255 kept
+//   bytes16_mask(v)                       the top bit of each, an i64
+//   bytes16_sad(v, w)                     the sum of |a - b|, an i64
+//
+// Written as calls; none of them is a function. eq and gt give all ones
+// where it holds. Like vec4 they live in xmm0 and compose by nesting.
+// =========================================================================
+
+// what of the name follows its family: cv_fam 1 bytes16, 2 words8, 0 none
+var cv_fam: i64;
+
+fn cv_name(t: ptr<Tok>) -> i64 {
+    cv_fam = 0;
+    if t == 0 {
+        return 0;
+    }
+    if t.length > 8 && ra_starts(t.value, t.value + t.length, "bytes16_") == 1 {
+        cv_fam = 1;
+        return t.value + 8;
+    }
+    if t.length > 7 && ra_starts(t.value, t.value + t.length, "words8_") == 1 {
+        cv_fam = 2;
+        return t.value + 7;
+    }
+    return 0;
+}
+
+fn cv_is(t: ptr<Tok>, p: i64, w: i64) -> i64 {
+    var e: i64 = t.value + t.length;
+    while cg_b(w) != 0 {
+        if p >= e || cg_b(p) != cg_b(w) {
+            return 0;
+        }
+        p += 1;
+        w += 1;
+    }
+    if p == e {
+        return 1;
+    }
+    return 0;
+}
+
+// the instruction of a two-vector one, 0 when the name is none
+fn cv_op2(t: ptr<Tok>) -> i64 {
+    var p: i64 = cv_name(t);
+    if p == 0 {
+        return 0;
+    }
+    if cv_is(t, p, "and") == 1 { return "pand"; }
+    if cv_is(t, p, "or") == 1 { return "por"; }
+    if cv_is(t, p, "xor") == 1 { return "pxor"; }
+    if cv_fam == 1 {
+        if cv_is(t, p, "add") == 1 { return "paddb"; }
+        if cv_is(t, p, "sub") == 1 { return "psubb"; }
+        if cv_is(t, p, "add_sat") == 1 { return "paddusb"; }
+        if cv_is(t, p, "sub_sat") == 1 { return "psubusb"; }
+        if cv_is(t, p, "avg") == 1 { return "pavgb"; }
+        if cv_is(t, p, "min") == 1 { return "pminub"; }
+        if cv_is(t, p, "max") == 1 { return "pmaxub"; }
+        if cv_is(t, p, "eq") == 1 { return "pcmpeqb"; }
+        if cv_is(t, p, "sad") == 1 { return "psadbw"; }
+        return 0;
+    }
+    if cv_is(t, p, "add") == 1 { return "paddw"; }
+    if cv_is(t, p, "sub") == 1 { return "psubw"; }
+    if cv_is(t, p, "add_sat") == 1 { return "paddsw"; }
+    if cv_is(t, p, "sub_sat") == 1 { return "psubsw"; }
+    if cv_is(t, p, "mul") == 1 { return "pmullw"; }
+    if cv_is(t, p, "avg") == 1 { return "pavgw"; }
+    if cv_is(t, p, "min") == 1 { return "pminsw"; }
+    if cv_is(t, p, "max") == 1 { return "pmaxsw"; }
+    if cv_is(t, p, "eq") == 1 { return "pcmpeqw"; }
+    if cv_is(t, p, "gt") == 1 { return "pcmpgtw"; }
+    if cv_is(t, p, "pack") == 1 { return "packuswb"; }
+    return 0;
+}
+
+// how the others are written: 1 load, 2 store, 3 fill, 4 a shift, 5 low or
+// high, 6 mask; 0 none of them
+fn cv_other(t: ptr<Tok>) -> i64 {
+    var p: i64 = cv_name(t);
+    if p == 0 {
+        return 0;
+    }
+    if cv_is(t, p, "load") == 1 { return 1; }
+    if cv_is(t, p, "store") == 1 { return 2; }
+    if cv_is(t, p, "fill") == 1 { return 3; }
+    if cv_fam == 2 {
+        if cv_is(t, p, "shl") == 1 || cv_is(t, p, "shr") == 1 { return 4; }
+        return 0;
+    }
+    if cv_is(t, p, "low") == 1 || cv_is(t, p, "high") == 1 { return 5; }
+    if cv_is(t, p, "mask") == 1 { return 6; }
+    return 0;
+}
+
+// 1 for one of their names, unless the program has a function called so
+fn cg_is_vec(t: ptr<Tok>) -> i64 {
+    if cv_name(t) == 0 {
+        return 0;
+    }
+    if cv_op2(t) == 0 && cv_other(t) == 0 {
+        return 0;
+    }
+    if cg_find_func(t) != -1 {
+        return 0;
+    }
+    return 1;
+}
+
+// 1 when the call gives one of these vectors, not a number
+fn cv_gives(e: ptr<Ast>) -> i64 {
+    var t: ptr<Tok> = 0;
+    var p: i64 = 0;
+    if e == 0 {
+        return 0;
+    }
+    if e.node_type != AST_CALL {
+        return 0;
+    }
+    t = e.data;
+    if cg_is_vec(t) == 0 {
+        return 0;
+    }
+    p = cv_name(t);
+    if cv_is(t, p, "store") == 1 || cv_is(t, p, "mask") == 1 || cv_is(t, p, "sad") == 1 {
+        return 0;
+    }
+    return 1;
+}
+
+fn cv_wrong(t: i64, msg: i64, hint: i64) -> i64 {
+    if cg_had_error == 0 {
+        cg_err_tok = t;
+        cg_err_msg = msg;
+        cg_err_hint = hint;
+        cg_had_error = 1;
+    }
+    return 1;
+}
+
+// 1 when working the address out leaves the xmm registers alone
+fn cv_plain(e: ptr<Ast>) -> i64 {
+    if e == 0 {
+        return 0;
+    }
+    if e.node_type == AST_ADDR_OF {
+        if e.right == 0 {
+            return 1;
+        }
+        return cv_plain(e.right);
+    }
+    if cg_expr_is_float(e) != 0 {
+        return 0;
+    }
+    return cg_expr_pure(e);
+}
+
+// a vector argument into xmm0
+fn cv_arg(c: ptr<Ast>, e: ptr<Ast>) -> i64 {
+    if cv_gives(e) == 0 {
+        return cv_wrong(c.data, "this takes a vector, and is given something else: ", "  hint: a vector comes from bytes16_load, words8_fill and the like, one call inside another\r\n");
+    }
+    return cg_emit(e);
+}
+
+// a call of one of them -> 1, emitted
+fn cg_vec(c: ptr<Ast>) -> i64 {
+    var t: ptr<Tok> = c.data;
+    var op: i64 = 0;
+    var k: i64 = 0;
+    var n: i64 = 0;
+    var want: i64 = 1;
+    var a: ptr<Ast> = c.right;
+    var b: ptr<Ast> = 0;
+    var r: ptr<Ast> = 0;
+    var s: i64 = 0;
+    if t == 0 {
+        return 0;
+    }
+    if cg_is_vec(t) == 0 {
+        return 0;
+    }
+    op = cv_op2(t);
+    k = cv_other(t);
+    if op != 0 || k == 2 || k == 4 {
+        want = 2;
+    }
+    if cg_count_list(a) != want {
+        return cv_wrong(t, "another number of arguments than this takes: ", 0);
+    }
+    if op != 0 {
+        b = a.right;
+        cv_arg(c, a.left);
+        r = b.left;
+        if cv_gives(r) == 1 && cv_other(r.data) == 1 && cv_plain(cv_first(r)) == 1 {
+            cg_emit(cv_first(r));            // loaded where it is needed
+            emit_cstr("    movups xmm1, [rax]\n    ");
+            emit_cstr(op);
+            emit_cstr(" xmm0, xmm1\n");
+        } else {
+            emit_cstr("    sub rsp, 16\n    movups [rsp], xmm0\n");
+            cv_arg(c, r);
+            emit_cstr("    movaps xmm1, xmm0\n    movups xmm0, [rsp]\n    add rsp, 16\n    ");
+            emit_cstr(op);
+            emit_cstr(" xmm0, xmm1\n");
+        }
+        if cv_is(t, cv_name(t), "sad") == 1 {
+            // two sums, one per half
+            emit_cstr("    movq rax, xmm0\n    punpckhqdq xmm0, xmm0\n    movq rcx, xmm0\n    add rax, rcx\n");
+        }
+        return 1;
+    }
+    if k == 1 {
+        cg_emit_int(a.left);
+        emit_cstr("    movups xmm0, [rax]\n");
+        return 1;
+    }
+    if k == 2 {
+        b = a.right;
+        cv_arg(c, b.left);
+        if cv_plain(a.left) == 1 {
+            cg_emit(a.left);
+            emit_cstr("    movups [rax], xmm0\n");
+            return 1;
+        }
+        emit_cstr("    sub rsp, 16\n    movups [rsp], xmm0\n");
+        cg_emit_int(a.left);
+        emit_cstr("    movups xmm0, [rsp]\n    add rsp, 16\n    movups [rax], xmm0\n");
+        return 1;
+    }
+    if k == 3 {
+        cg_emit_int(a.left);
+        if cv_name(t) != 0 && cv_fam == 1 {
+            emit_cstr("    movzx eax, al\n    mov rcx, 0x0101010101010101\n");
+        } else {
+            emit_cstr("    movzx eax, ax\n    mov rcx, 0x0001000100010001\n");
+        }
+        emit_cstr("    imul rax, rcx\n    movq xmm0, rax\n    punpcklqdq xmm0, xmm0\n");
+        return 1;
+    }
+    if k == 4 {
+        b = a.right;
+        cv_arg(c, a.left);
+        n = cg_lit_small(b.left);
+        if n < 0 || n > 15 {
+            return cv_wrong(t, "how far to shift is a number written out, 0 to 15: ", 0);
+        }
+        if n == 0 {
+            return 1;
+        }
+        s = "    psraw xmm0, ";
+        if cv_is(t, cv_name(t), "shl") == 1 {
+            s = "    psllw xmm0, ";
+        }
+        cg_e_wrap(s, n, "\n");
+        return 1;
+    }
+    cv_arg(c, a.left);
+    if k == 6 {
+        emit_cstr("    pmovmskb eax, xmm0\n");
+        return 1;
+    }
+    emit_cstr("    pxor xmm1, xmm1\n");
+    if cv_is(t, cv_name(t), "low") == 1 {
+        emit_cstr("    punpcklbw xmm0, xmm1\n");
+    } else {
+        emit_cstr("    punpckhbw xmm0, xmm1\n");
+    }
+    return 1;
+}
+
+// the first argument of a call
+fn cv_first(c: ptr<Ast>) -> ptr<Ast> {
+    var a: ptr<Ast> = c.right;
+    if a == 0 {
+        return 0;
+    }
+    return a.left;
+}

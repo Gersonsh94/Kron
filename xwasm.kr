@@ -1457,6 +1457,9 @@ fn xv_insn() -> i64 {
     if xl_streq(mn, "divpd") != 0 { return xv_packed(243); }
     if xl_streq(mn, "cvtps2pd") != 0 { return xv_cvtv(95); }       // f64x2.promote_low_f32x4
     if xl_streq(mn, "cvtpd2ps") != 0 { return xv_cvtv(94); }       // f32x4.demote_f64x2_zero
+    if xl_g8(mn) == 112 {                    // p...
+        if xv_ipacked(mn) == 1 { return 0; }
+    }
     if xl_streq(mn, "addps") != 0 { return xv_packed(228); }
     if xl_streq(mn, "subps") != 0 { return xv_packed(229); }
     if xl_streq(mn, "mulps") != 0 { return xv_packed(230); }
@@ -2132,6 +2135,12 @@ fn xv_i_movaps() -> i64 {
 
 fn xv_i_movq() -> i64 {
     var a: i64 = xv_op(0);
+    if xv_kind(a) == K_REG && xv_kind(xv_op(1)) == K_XMM {
+        xv_xget(xv_op(1));
+        xv_simd(29);                    // i64x2.extract_lane
+        xv_wb(0);
+        return xv_wreg(xv_reg(a), 8);
+    }
     if xv_kind(a) != K_XMM {
         return xv_badop();
     }
@@ -2204,6 +2213,110 @@ fn xv_packed(op: i64) -> i64 {
     xv_xget(b);
     xv_simd(op);
     return xv_xset(a);
+}
+
+// the whole-register integer instructions -> 1, or 0 when it is none
+fn xv_ipacked(mn: i64) -> i64 {
+    var a: i64 = xv_op(0);
+    var b: i64 = xv_op(1);
+    var op: i64 = 0;
+    if xl_streq(mn, "paddb") != 0 { op = 110; }
+    if xl_streq(mn, "psubb") != 0 { op = 113; }
+    if xl_streq(mn, "paddusb") != 0 { op = 112; }
+    if xl_streq(mn, "psubusb") != 0 { op = 115; }
+    if xl_streq(mn, "pavgb") != 0 { op = 123; }
+    if xl_streq(mn, "pminub") != 0 { op = 119; }
+    if xl_streq(mn, "pmaxub") != 0 { op = 121; }
+    if xl_streq(mn, "pcmpeqb") != 0 { op = 35; }
+    if xl_streq(mn, "pand") != 0 { op = 78; }
+    if xl_streq(mn, "por") != 0 { op = 80; }
+    if xl_streq(mn, "pxor") != 0 { op = 81; }
+    if xl_streq(mn, "paddw") != 0 { op = 142; }
+    if xl_streq(mn, "psubw") != 0 { op = 145; }
+    if xl_streq(mn, "paddsw") != 0 { op = 143; }
+    if xl_streq(mn, "psubsw") != 0 { op = 146; }
+    if xl_streq(mn, "pmullw") != 0 { op = 149; }
+    if xl_streq(mn, "pavgw") != 0 { op = 155; }
+    if xl_streq(mn, "pminsw") != 0 { op = 150; }
+    if xl_streq(mn, "pmaxsw") != 0 { op = 152; }
+    if xl_streq(mn, "pcmpeqw") != 0 { op = 45; }
+    if xl_streq(mn, "pcmpgtw") != 0 { op = 49; }
+    if xl_streq(mn, "packuswb") != 0 { op = 102; }
+    if op != 0 {
+        xv_packed(op);
+        return 1;
+    }
+    if xl_streq(mn, "punpcklbw") != 0 { return xv_weave(a, b, 0, 1); }
+    if xl_streq(mn, "punpckhbw") != 0 { return xv_weave(a, b, 8, 1); }
+    if xl_streq(mn, "punpcklqdq") != 0 { return xv_weave(a, b, 0, 8); }
+    if xl_streq(mn, "punpckhqdq") != 0 { return xv_weave(a, b, 8, 8); }
+    if xl_streq(mn, "psllw") != 0 || xl_streq(mn, "psraw") != 0 {
+        op = 139;                            // i16x8.shl
+        if xl_streq(mn, "psraw") != 0 {
+            op = 140;                        // i16x8.shr_s
+        }
+        xv_xget(a);
+        xv_i32const(xv_g64(b + OP_VAL));
+        xv_simd(op);
+        xv_xset(a);
+        return 1;
+    }
+    if xl_streq(mn, "pmovmskb") != 0 {
+        xv_xget(b);
+        xv_simd(100);                        // i8x16.bitmask
+        xv_wb(173);                          // i64.extend_i32_u
+        xv_wreg(xv_reg(a), 4);
+        return 1;
+    }
+    if xl_streq(mn, "psadbw") != 0 {
+        // |a - b|, then added up by pairs into halves
+        xv_xget(a);
+        xv_xget(b);
+        xv_simd(115);
+        xv_xget(b);
+        xv_xget(a);
+        xv_simd(115);
+        xv_simd(80);
+        xv_simd(125);                        // i16x8.extadd_pairwise_i8x16_u
+        xv_simd(127);                        // i32x4.extadd_pairwise_i16x8_u
+        xv_xset(a);
+        xv_xget(a);
+        xv_i32const(32);
+        xv_simd(205);                        // i64x2.shr_u
+        xv_xget(a);
+        xv_simd(206);                        // i64x2.add
+        xv_i32const(32);
+        xv_simd(203);                        // i64x2.shl
+        xv_i32const(32);
+        xv_simd(205);
+        xv_xset(a);
+        return 1;
+    }
+    return 0;
+}
+
+// n bytes of a, n of b, and so on, from byte `from` of both
+fn xv_weave(a: i64, b: i64, from: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    var j: i64 = 0;
+    xv_xget(a);
+    xv_xget(b);
+    xv_simd(13);                             // i8x16.shuffle
+    while i < 8 {
+        j = 0;
+        while j < n {
+            xv_wb(from + i + j);
+            j += 1;
+        }
+        j = 0;
+        while j < n {
+            xv_wb(16 + from + i + j);
+            j += 1;
+        }
+        i += n;
+    }
+    xv_xset(a);
+    return 1;
 }
 
 fn xv_i_ucomisd() -> i64 {

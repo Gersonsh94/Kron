@@ -222,12 +222,44 @@ fn lp_safe_pop() -> i64 {
     return 0;
 }
 
+// the most an index can be by the way it is written, never negative: x & 255,
+// an element of a u8 or u16 array, peek8; a huge number for anything else
+fn lp_below(r: ptr<Ast>) -> i64 {
+    var a: i64 = 0;
+    var b: i64 = 0;
+    var k: i64 = r.node_type;
+    if k == AST_BINOP && r.data == TOK_AMPERSAND {
+        a = lp_most(r.left);
+        b = lp_most(r.right);
+        if a < b { return a; }
+        return b;
+    }
+    if k == AST_INDEX && cg_arr_unsigned(r.data) != 0 && cg_expr_is_float(r) == 0 {
+        a = cg_arr_aw(r.data);
+        if a == 1 { return 255; }
+        if a == 2 { return 65535; }
+    }
+    if k == AST_PEEK8 { return 255; }
+    if k == AST_PEEK16 { return 65535; }
+    return 0x7FFFFFFFFFFFFFFF;
+}
+
+fn lp_most(e: ptr<Ast>) -> i64 {
+    var v: i64 = 0;
+    if e == 0 { return 0x7FFFFFFFFFFFFFFF; }
+    v = lp_lit(e);
+    if v >= 0 { return v; }
+    return lp_below(e);
+}
+
 // 1 when a[i] (index node n, the array of len elements) is inside: i is
 // the counter of a loop around it that cannot pass len
 fn cg_lp_index_safe(n: ptr<Ast>, len: i64) -> i64 {
-    if lp_nsafe == 0 || n.left != 0 { return 0; }
+    if n.left != 0 { return 0; }
     var r: ptr<Ast> = n.right;
     if r == 0 { return 0; }
+    if lp_below(r) < len { return 1; }
+    if lp_nsafe == 0 { return 0; }
     if r.node_type != AST_IDENTIFIER { return 0; }
     var k: i64 = 0;
     while k < lp_nsafe && k < 8 {

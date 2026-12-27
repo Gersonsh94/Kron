@@ -1486,6 +1486,9 @@ fn xl_insn() -> i64 {
     if xl_streq(mn, "divpd") != 0 { return xl_fpacked("fdiv", "    %s %V.2d, %V.2d, %V.2d\n"); }
     if xl_streq(mn, "cvtps2pd") != 0 { return xl_fcvtv("    fcvtl %V.2d, %V.2s\n"); }
     if xl_streq(mn, "cvtpd2ps") != 0 { return xl_fcvtv("    fcvtn %V.2s, %V.2d\n"); }
+    if xl_g8(mn) == 112 {                    // p...
+        if xl_ipacked(mn) == 1 { return 0; }
+    }
     if xl_streq(mn, "addps") != 0 { return xl_fpacked("fadd", "    %s %V.4s, %V.4s, %V.4s\n"); }
     if xl_streq(mn, "subps") != 0 { return xl_fpacked("fsub", "    %s %V.4s, %V.4s, %V.4s\n"); }
     if xl_streq(mn, "mulps") != 0 { return xl_fpacked("fmul", "    %s %V.4s, %V.4s, %V.4s\n"); }
@@ -2173,6 +2176,84 @@ fn xl_i_movups() -> i64 {
         return xl_bad();
     }
     return xl_mem(a, 1, 16, xl_regname(113, xl_xmm(b)));
+}
+
+// one word of NEON: base, with the registers in their places
+fn xl_neon(base: i64, d: i64, n: i64, m: i64) -> i64 {
+    return xl_f1("    .inst %d\n", base | (m << 16) | (n << 5) | d);
+}
+
+// the whole-register integer instructions, sixteen bytes or eight words
+// -> 1, or 0 when it is none of them
+fn xl_ipacked(mn: i64) -> i64 {
+    var a: i64 = xl_o1;
+    var b: i64 = xl_o2;
+    var w: i64 = 0;
+    var d: i64 = xl_xmm(a);
+    var s: i64 = xl_xmm(b);
+    if xl_streq(mn, "paddb") != 0 { w = 0x4E208400; }
+    if xl_streq(mn, "psubb") != 0 { w = 0x6E208400; }
+    if xl_streq(mn, "paddusb") != 0 { w = 0x6E200C00; }
+    if xl_streq(mn, "psubusb") != 0 { w = 0x6E202C00; }
+    if xl_streq(mn, "pavgb") != 0 { w = 0x6E201400; }
+    if xl_streq(mn, "pminub") != 0 { w = 0x6E206C00; }
+    if xl_streq(mn, "pmaxub") != 0 { w = 0x6E206400; }
+    if xl_streq(mn, "pcmpeqb") != 0 { w = 0x6E208C00; }
+    if xl_streq(mn, "pand") != 0 { w = 0x4E201C00; }
+    if xl_streq(mn, "por") != 0 { w = 0x4EA01C00; }
+    if xl_streq(mn, "pxor") != 0 { w = 0x6E201C00; }
+    if xl_streq(mn, "paddw") != 0 { w = 0x4E608400; }
+    if xl_streq(mn, "psubw") != 0 { w = 0x6E608400; }
+    if xl_streq(mn, "paddsw") != 0 { w = 0x4E600C00; }
+    if xl_streq(mn, "psubsw") != 0 { w = 0x4E602C00; }
+    if xl_streq(mn, "pmullw") != 0 { w = 0x4E609C00; }
+    if xl_streq(mn, "pavgw") != 0 { w = 0x6E601400; }
+    if xl_streq(mn, "pminsw") != 0 { w = 0x4E606C00; }
+    if xl_streq(mn, "pmaxsw") != 0 { w = 0x4E606400; }
+    if xl_streq(mn, "pcmpeqw") != 0 { w = 0x6E608C00; }
+    if xl_streq(mn, "pcmpgtw") != 0 { w = 0x4E603400; }
+    if xl_streq(mn, "punpcklbw") != 0 { w = 0x4E003800; }
+    if xl_streq(mn, "punpckhbw") != 0 { w = 0x4E007800; }
+    if xl_streq(mn, "punpcklqdq") != 0 { w = 0x4EC03800; }
+    if xl_streq(mn, "punpckhqdq") != 0 { w = 0x4EC07800; }
+    if w != 0 {
+        xl_neon(w, d, d, s);
+        return 1;
+    }
+    if xl_streq(mn, "packuswb") != 0 {
+        xl_neon(0x2E212800, 16, d, 0);       // sqxtun, sqxtun2
+        xl_neon(0x6E212800, 16, s, 0);
+        xl_neon(0x4EA01C00, d, 16, 16);
+        return 1;
+    }
+    if xl_streq(mn, "psadbw") != 0 {
+        xl_neon(0x6E207400, d, d, s);        // uabd, then uaddlp to h, s, d
+        xl_neon(0x6E202800, d, d, 0);
+        xl_neon(0x6E602800, d, d, 0);
+        xl_neon(0x6EA02800, d, d, 0);
+        return 1;
+    }
+    if xl_streq(mn, "psllw") != 0 {
+        xl_neon(0x4F005400, d, d, 16 + xl_val(b));
+        return 1;
+    }
+    if xl_streq(mn, "psraw") != 0 {
+        xl_neon(0x4F000400, d, d, 32 - xl_val(b));
+        return 1;
+    }
+    if xl_streq(mn, "pmovmskb") != 0 {
+        // the top bits gathered, twice as many a lane each time
+        d = xl_opr(a);
+        xl_neon(0x6F000400, 16, s, 9);       // ushr .16b, 7
+        xl_neon(0x6F001400, 16, 16, 25);     // usra .8h, 7
+        xl_neon(0x6F001400, 16, 16, 50);     // usra .4s, 14
+        xl_neon(0x6F001400, 16, 16, 100);    // usra .2d, 28
+        xl_neon(0x0E003C00, 16, 16, 17);     // umov w16, b[8]
+        xl_neon(0x0E003C00, d, 16, 1);       // umov wD, b[0]
+        xl_neon(0x2A002000, d, d, 16);       // orr wD, wD, w16, lsl 8
+        return 1;
+    }
+    return 0;
 }
 
 // the number of the d register holding the second operand (d16 loaded

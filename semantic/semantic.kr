@@ -240,13 +240,16 @@ fn sem_insert(name: i64, len: i64, kind: i64, flags: i64, value: i64) -> i64 {
     return e;
 }
 
-// the last symbol declared with this name, 0 for none
+// the last symbol declared with this name that can be seen from here: a
+// global, or a local of this function -- not of one before it. 0 for none
 fn sem_lookup(name: i64, len: i64) -> ptr<Sym> {
     var e: ptr<Sym> = sem_tget(&sem_table, sem_bucket(name, len));
     while e != 0 {
         if e.s_len == len {
-            if sem_memeq(e.s_name, name, len) == 1 {
-                return e;
+            if (e.s_flags & SEM_F_GONE) == 0 && ((e.s_flags & SEM_F_GLOBAL) != 0 || (sem_fn_first != 0 && e >= sem_fn_first)) {
+                if sem_memeq(e.s_name, name, len) == 1 {
+                    return e;
+                }
             }
         }
         e = e.s_next;
@@ -1162,7 +1165,7 @@ fn sem_node(n: ptr<Ast>) -> i64 {
     if k == AST_INDEX {
         // a[i]: an array that was never declared is a mistake of its own
         if n.data != 0 {
-            if sem_lookup_tok(n.data) == 0 {
+            if sem_lookup_tok(n.data) == 0 && sem_had_error == 0 {
                 t = n.data;
                 sem_error_tok = t;
                 sem_error_line = t.line;
@@ -1185,7 +1188,7 @@ fn sem_node(n: ptr<Ast>) -> i64 {
         // a name never declared. The kind stays what it was: 0, unless an
         // error before this one set another.
         if n.data != 0 {
-            if sem_lookup_tok(n.data) == 0 {
+            if sem_lookup_tok(n.data) == 0 && sem_had_error == 0 {
                 t = n.data;
                 sem_error_tok = t;
                 sem_error_line = t.line;

@@ -206,6 +206,7 @@ fn cg_index_len(t: i64) -> i64 {
 // is left unchecked.
 fn cg_emit_bounds(count: i64) -> i64 {
     var ok: i64 = 0;
+    var cold: i64 = 0;
     count = cg_i32(count);
     if count < 0 {
         return 0;
@@ -215,11 +216,12 @@ fn cg_emit_bounds(count: i64) -> i64 {
     emit_cstr("\n");
     ok = new_label();
     ir_jcc(ok, CC_B);
+    cold = kt_cold();                        // out of the way: it hardly ever runs
     emit_cstr("    lea rcx, [rel __bounds_msg]\n    lea rdx, [rel __bounds_hint]\n    sub rsp, 32\n");
     kt_failcall();
-    emit_cstr("    add rsp, 32\n    xor rax, rax\n");
-    if cur_ret_float != 0 { emit_cstr("    xorps xmm0, xmm0\n"); }
-    ir_ctl(IR_JMPRET, cur_ret_id);
+    emit_cstr("    add rsp, 32\n");
+    cg_ret_zero();
+    kt_cold_end(cold);
     ir_ctl(IR_LABEL, ok);
     return 0;
 }
@@ -240,9 +242,10 @@ fn cg_emit_index_value(n: ptr<Ast>) -> i64 {
                 emit_cstr("    imul rax, rax, ");
                 emit_u32(stride);
                 emit_cstr("\n");
-                emit_cstr("    push rax\n");
+                i = ir_keep();
                 cg_emit(n.left);
-                emit_cstr("    pop rcx\n    add rax, rcx\n");
+                ir_ctl(IR_POPTC, i);
+                ir_ctl(IR_ALU, ALU_ADD);
             }
         }
     }
@@ -430,10 +433,9 @@ fn cg_emit_idx_base(t: i64) -> i64 {
         return emit_cstr("]\n");
     }
     if cg_q(&var_isref, i) != 0 {
-        emit_cstr("    mov rdx, [rbp-");
-    } else {
-        emit_cstr("    lea rdx, [rbp-");
+        return ir_ctl(IR_LDRDX, cg_u32(cg_find_var(t)));
     }
+    emit_cstr("    lea rdx, [rbp-");
     emit_u32(cg_find_var(t));
     return emit_cstr("]\n");
 }

@@ -12,6 +12,7 @@ acquire_domain "codegen/cg_types.kr";
 acquire_domain "codegen/cg_fnval.kr";
 acquire_domain "codegen/cg_ext.kr";
 acquire_domain "codegen/cg_kt.kr";
+acquire_domain "codegen/cg_vec.kr";
 acquire_domain "codegen/cg_expr.kr";
 acquire_domain "codegen/cg_struct.kr";
 acquire_domain "codegen/cg_emit.kr";

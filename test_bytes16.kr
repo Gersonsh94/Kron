@@ -1,0 +1,157 @@
+kron_program
+kron_domain test_bytes16;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: bytes16_ and words8_: every operation on sixteen bytes or eight
+// words at once gives what the same does one by one, over values with all
+// the edges (0, 127, 128, 255; the least and the greatest word)
+// =========================================================================
+
+var a: [u8; 256];
+var b: [u8; 256];
+var r: [u8; 16];
+var p: [i16; 128];
+var q: [i16; 128];
+var w: [i16; 8];
+var bad: i64;
+
+fn least(x: i64, y: i64) -> i64 { if x < y { return x; } return y; }
+fn most(x: i64, y: i64) -> i64 { if x > y { return x; } return y; }
+fn hold(x: i64, lo: i64, hi: i64) -> i64 { return least(most(x, lo), hi); }
+fn word(x: i64) -> i64 { return ((x & 65535) ^ 32768) - 32768; }
+
+fn same(name: text, got: i64, want: i64) -> i64 {
+    if got != want {
+        bad += 1;
+        say(name + ": " + text_from_int(got) + ", not " + text_from_int(want));
+    }
+    return 0;
+}
+
+fn bytes(at: i64) -> i64 {
+    var i: i64 = 0;
+    var x: i64 = 0;
+    var y: i64 = 0;
+    var s: i64 = 0;
+    var m: i64 = 0;
+    bytes16_store(&r[0], bytes16_add(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("add", r[i], (a[at + i] + b[at + i]) & 255); i += 1; }
+    bytes16_store(&r[0], bytes16_sub(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("sub", r[i], (a[at + i] - b[at + i]) & 255); i += 1; }
+    bytes16_store(&r[0], bytes16_add_sat(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("add_sat", r[i], hold(a[at + i] + b[at + i], 0, 255)); i += 1; }
+    bytes16_store(&r[0], bytes16_sub_sat(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("sub_sat", r[i], hold(a[at + i] - b[at + i], 0, 255)); i += 1; }
+    bytes16_store(&r[0], bytes16_avg(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("avg", r[i], (a[at + i] + b[at + i] + 1) >> 1); i += 1; }
+    bytes16_store(&r[0], bytes16_min(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("min", r[i], least(a[at + i], b[at + i])); i += 1; }
+    bytes16_store(&r[0], bytes16_max(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { same("max", r[i], most(a[at + i], b[at + i])); i += 1; }
+    bytes16_store(&r[0], bytes16_eq(bytes16_load(&a[at]), bytes16_load(&b[at])));
+    i = 0; while i < 16 { x = 0; if a[at + i] == b[at + i] { x = 255; } same("eq", r[i], x); i += 1; }
+    bytes16_store(&r[0], bytes16_xor(bytes16_or(bytes16_load(&a[at]), bytes16_load(&b[at])), bytes16_and(bytes16_load(&a[at]), bytes16_fill(at + 3))));
+    i = 0; while i < 16 { same("logic", r[i], (a[at + i] | b[at + i]) ^ (a[at + i] & ((at + 3) & 255))); i += 1; }
+    i = 0;
+    while i < 16 {
+        x = a[at + i];
+        y = b[at + i];
+        s += most(x, y) - least(x, y);
+        m = m | ((x >> 7) << i);
+        i += 1;
+    }
+    same("sad", bytes16_sad(bytes16_load(&a[at]), bytes16_load(&b[at])), s);
+    same("mask", bytes16_mask(bytes16_load(&a[at])), m);
+    words8_store(&w[0], bytes16_low(bytes16_load(&a[at])));
+    i = 0; while i < 8 { same("low", w[i], a[at + i]); i += 1; }
+    words8_store(&w[0], bytes16_high(bytes16_load(&a[at])));
+    i = 0; while i < 8 { same("high", w[i], a[at + 8 + i]); i += 1; }
+    return 0;
+}
+
+fn words(at: i64) -> i64 {
+    var i: i64 = 0;
+    var x: i64 = 0;
+    words8_store(&w[0], words8_add(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wadd", w[i], word(p[at + i] + q[at + i])); i += 1; }
+    words8_store(&w[0], words8_sub(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wsub", w[i], word(p[at + i] - q[at + i])); i += 1; }
+    words8_store(&w[0], words8_add_sat(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wadd_sat", w[i], hold(p[at + i] + q[at + i], -32768, 32767)); i += 1; }
+    words8_store(&w[0], words8_sub_sat(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wsub_sat", w[i], hold(p[at + i] - q[at + i], -32768, 32767)); i += 1; }
+    words8_store(&w[0], words8_mul(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wmul", w[i], word(p[at + i] * q[at + i])); i += 1; }
+    words8_store(&w[0], words8_avg(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wavg", w[i], word(((p[at + i] & 65535) + (q[at + i] & 65535) + 1) >> 1)); i += 1; }
+    words8_store(&w[0], words8_min(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wmin", w[i], least(p[at + i], q[at + i])); i += 1; }
+    words8_store(&w[0], words8_max(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { same("wmax", w[i], most(p[at + i], q[at + i])); i += 1; }
+    words8_store(&w[0], words8_eq(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { x = 0; if p[at + i] == q[at + i] { x = -1; } same("weq", w[i], x); i += 1; }
+    words8_store(&w[0], words8_gt(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0; while i < 8 { x = 0; if p[at + i] > q[at + i] { x = -1; } same("wgt", w[i], x); i += 1; }
+    words8_store(&w[0], words8_shl(words8_load(&p[at]), 3));
+    i = 0; while i < 8 { same("wshl", w[i], word(p[at + i] << 3)); i += 1; }
+    words8_store(&w[0], words8_shr(words8_load(&p[at]), 5));
+    i = 0; while i < 8 { same("wshr", w[i], p[at + i] >> 5); i += 1; }
+    bytes16_store(&r[0], words8_pack(words8_load(&p[at]), words8_load(&q[at])));
+    i = 0;
+    while i < 8 {
+        same("pack", r[i], hold(p[at + i], 0, 255));
+        same("pack", r[i + 8], hold(q[at + i], 0, 255));
+        i += 1;
+    }
+    return 0;
+}
+
+// (3a + b + 2) / 4 of sixteen bytes, as a filter of a picture does
+fn blend(at: i64) -> i64 {
+    var i: i64 = 0;
+    bytes16_store(&r[0], words8_pack(
+        words8_shr(words8_add(words8_add(words8_mul(bytes16_low(bytes16_load(&a[at])), words8_fill(3)), bytes16_low(bytes16_load(&b[at]))), words8_fill(2)), 2),
+        words8_shr(words8_add(words8_add(words8_mul(bytes16_high(bytes16_load(&a[at])), words8_fill(3)), bytes16_high(bytes16_load(&b[at]))), words8_fill(2)), 2)));
+    while i < 16 {
+        same("blend", r[i], (3 * a[at + i] + b[at + i] + 2) >> 2);
+        i += 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var i: i64 = 0;
+    var s: i64 = 12345;
+    while i < 256 {
+        s = (s * 1103515245 + 12345) & 0x7FFFFFFF;
+        a[i] = s >> 16;
+        b[i] = s >> 8;
+        if (i & 7) == 1 { a[i] = 255; }
+        if (i & 7) == 2 { a[i] = 0; }
+        if (i & 7) == 3 { b[i] = 255; }
+        if (i & 7) == 4 { b[i] = 0; }
+        if (i & 7) == 5 { b[i] = a[i]; }
+        if (i & 15) == 6 { a[i] = 128; b[i] = 127; }
+        i += 1;
+    }
+    i = 0;
+    while i < 128 {
+        s = (s * 1103515245 + 12345) & 0x7FFFFFFF;
+        p[i] = s >> 12;
+        q[i] = s >> 5;
+        if (i & 7) == 1 { p[i] = 32767; }
+        if (i & 7) == 2 { p[i] = -32768; q[i] = -1; }
+        if (i & 7) == 3 { q[i] = 32767; p[i] = 100; }
+        if (i & 7) == 4 { q[i] = p[i]; }
+        i += 1;
+    }
+    i = 0;
+    while i < 240 { bytes(i); blend(i); i += 7; }
+    i = 0;
+    while i < 120 { words(i); i += 3; }
+    print(bad);                           // 0
+    return 0;
+}

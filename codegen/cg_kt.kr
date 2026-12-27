@@ -58,6 +58,9 @@ fn cg_intrinsic(c: ptr<Ast>) -> i64 {
     if c.data == 0 {
         return 0;
     }
+    if cg_vec(c) != 0 {
+        return 1;                            // bytes16_ and words8_: cg_vec.kr
+    }
     i = cg_intrinsic_index(c.data);
     if i == -1 {
         return 0;
@@ -109,7 +112,7 @@ fn cg_intrinsic(c: ptr<Ast>) -> i64 {
 
 // 1 for one of their names
 fn cg_is_intrinsic(t: i64) -> i64 {
-    if cg_intrinsic_index(t) != -1 {
+    if cg_intrinsic_index(t) != -1 || cg_is_vec(t) != 0 {
         return 1;
     }
     return 0;
@@ -139,6 +142,9 @@ fn kt_fn_begin(n: i64) -> i64 {
     kt_pend = 0;
     kt_file = 0;
     kt_first = kt_n;
+    kt_ncold = 0;
+    kt_incold = 0;
+    kt_cfirst = kt_cn;
     return 0;
 }
 
@@ -168,7 +174,7 @@ fn kt_flush() -> i64 {
     }
     kt_last = ln;
     file = cg_lmap(ln);
-    if kt_cnt == 0 {
+    if kt_cnt == 0 && kt_ncold == 0 {
         kt_file = file;
     }
     cg_qs(&kt_lines, kt_cnt, cg_u32(cg_lmap_line));
@@ -180,13 +186,45 @@ fn kt_flush() -> i64 {
     return 0;
 }
 
+// A failure the function hardly ever has: what is written until kt_cold_end
+// goes after the function's last line, with a label of its own, .kcN, for
+// its line. Those come after every .klN, in the order they are written, as
+// the search in the record needs. -> 0 when it has to stay where it is.
+fn kt_cold() -> i64 {
+    if ir_on == 0 || ir_ncold >= IR_MAXCOLD {
+        return 0;
+    }
+    if kt_on != 0 {
+        if kt_cnt == 0 && kt_ncold == 0 {
+            kt_file = cg_lmap(kt_pend);
+        }
+        cg_lmap(kt_pend);
+        cg_qs(&kt_clines, kt_ncold, cg_u32(cg_lmap_line));
+    }
+    ir_ctl(IR_COLD, ir_ncold);
+    kt_ncold += 1;
+    ir_ncold += 1;
+    kt_incold = 1;
+    return 1;
+}
+
+fn kt_cold_end(on: i64) -> i64 {
+    if on != 0 {
+        ir_ctl(IR_COLDEND, 0);
+    }
+    kt_incold = 0;
+    return 0;
+}
+
 // the call to __fail_raise, with r8 = the address just after it, so the
 // trace knows the line that failed
 fn kt_failcall() -> i64 {
     if cg_bare != 0 && cg_as_module == 0 {
         return cg_bare_failcall();
     }
-    kt_flush();
+    if kt_incold == 0 {
+        kt_flush();
+    }
     emit_cstr("    lea r8, [rel .kx");
     emit_u32(kt_x);
     emit_cstr("]\n    call __fail_raise\n.kx");
@@ -233,7 +271,8 @@ fn kt_fn_end(f: ptr<Ast>) -> i64 {
         return 0;
     }
     kt_on = 0;
-    if kt_cnt == 0 || ra_asm != 0 {
+    kt_cn += kt_ncold;
+    if kt_cnt + kt_ncold == 0 || ra_asm != 0 {
         return 0;
     }
     emit_cstr(".kfe:\nsection .data\n.kft: dq ");
@@ -246,13 +285,22 @@ fn kt_fn_end(f: ptr<Ast>) -> i64 {
     emit_cstr(", .kfe, .kfn, __kron_file_");
     emit_u32(kt_file_index(kt_file));
     emit_cstr(",");
-    emit_u32(kt_cnt);
+    emit_u32(kt_cnt + kt_ncold);
     emit_cstr("\n");
     while i < kt_cnt {
         emit_cstr("    dq .kl");
         emit_u32(kt_first + i);
         emit_cstr(",");
         emit_u32(cg_q(&kt_lines, i));
+        emit_cstr("\n");
+        i += 1;
+    }
+    i = 0;
+    while i < kt_ncold {
+        emit_cstr("    dq .kc");
+        emit_u32(kt_cfirst + i);
+        emit_cstr(",");
+        emit_u32(cg_q(&kt_clines, i));
         emit_cstr("\n");
         i += 1;
     }

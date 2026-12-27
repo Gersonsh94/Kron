@@ -80,6 +80,7 @@ extern "kronc" {
     // the writers
     fn pe_write(buf: i64) -> i64;
     fn pw_set_uefi() -> i64;
+    fn pw_set_title(name: i64) -> i64;
     fn el_write(out: i64) -> i64;
     fn el_write_so(out: i64, arm: i64) -> i64;
     fn el_write_arm(out: i64) -> i64;
@@ -660,6 +661,7 @@ fn mx_direct_exe(t: i64) -> i64 {
         file = mx_basename(mn_addr(A_OUT_BIN_NAME));
     }
     pw_set_flags(mx_flag(A_FLAG_WINDOW), lib, file);
+    pw_set_title(mx_basename(mn_addr(A_INPUT)));
     var pe: i64 = pe_write(code);
     if lib != 0 {
         mx_ext(".dll");
@@ -795,6 +797,7 @@ fn mx_assemble() -> i64 {
         }
         if mc_scan_flag(2) != 0 {
             // --pe: the assembled bytes in a PE32+ executable
+            pw_set_title(mx_basename(mn_addr(A_INPUT)));
             len = pe_write(code);
             mx_ext(".exe");
         } else if krn != 0 {

@@ -1,0 +1,13 @@
+kron_program
+kron_domain test_vec_bad;
+kron_imports
+kron_definitions
+
+// NEGATIVE: a number where bytes16_add takes a vector
+
+var a: [u8; 16];
+
+fn main() -> i64 {
+    bytes16_store(&a[0], bytes16_add(bytes16_load(&a[0]), 1));
+    return 0;
+}

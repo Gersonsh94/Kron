@@ -1,0 +1,13 @@
+781154
+-6747630544916686298
+12
+4319729
+-3502550
+5785975285455449280
+0
+fail: index out of range
+hint: the index has to go from 0 to the array size minus one
+  at inside (test_registers.kr:60)
+  called from main (test_registers.kr:82)
+0
+1

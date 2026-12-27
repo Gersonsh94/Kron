@@ -78,6 +78,7 @@ optimization is in Kron. Parts 1 to 5:
 | Lists in fields, long programs, files in threads (26-12-2026) | A field `list<S>` counts, reads and returns whole elements; errors and traces name the right file past 65535 lines; std_file works in a thread whatever callbacks the program has. | `test_fieldlist`, `test_longlines`, `test_threadfile` |
 | Lines inside a text, 16384 globals (26-12-2026) | A text of several lines no longer shifts the lines of what follows; 16384 globals and constants, found by a hash of the name. | `test_textlines`, `test_manyglobals` |
 | Reals and pointers (26-12-2026) | NaN is unequal to everything; -0.0 keeps its sign; a real written out or read is the nearest double; `*p` and `*p = v` at the type of `p`. | `test_nan`, `test_realbits`, `test_deref` |
+| Eleven registers, bytes16 and words8, ASLR (27-12-2026) | rsi, rdi and r8-r11 for locals where there are no calls; sixteen bytes per instruction; Windows programs with ASLR, DEP, a checksum and a version. | `test_registers`, `test_bytes16` |
 
 Still in assembly: nothing. The compiler is a Kron program (`kron.kr`),
 compiled by itself (03-11-2026).

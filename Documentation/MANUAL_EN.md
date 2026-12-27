@@ -810,6 +810,13 @@ copied, std_web has the same thirteen.
 | `vec2_load/add/sub/mul/div/store` | two `f64` per instruction |
 | `vec4_load(&a[i])` `vec4_store(&a[i], v)` | four `f32` of an `[f32; N]` at once |
 | `vec4_add/sub/mul/div` `vec4_fill(x)` `vec4_sum(v)` | four `f32` per instruction; one real into four; four into one |
+| `bytes16_load(p)` `bytes16_store(p, v)` `words8_load(p)` `words8_store(p, v)` | sixteen `u8` or eight `i16` at an address, `&a[i]`: that all of them are inside the array is yours to see to |
+| `bytes16_add` `sub` `add_sat` `sub_sat` `avg` `min` `max` `eq` `and` `or` `xor` | sixteen unsigned bytes per instruction; `_sat` stops at 0 and 255, `avg` rounds up, `eq` gives 255 or 0 |
+| `words8_add` `sub` `add_sat` `sub_sat` `mul` `avg` `min` `max` `eq` `gt` `and` `or` `xor` | eight signed words; `mul` keeps the low half, `avg` takes them unsigned |
+| `words8_shl(v, n)` `words8_shr(v, n)` | `n` written out, 0 to 15; to the right the sign is kept |
+| `bytes16_fill(x)` `words8_fill(x)` | `x` in every one |
+| `bytes16_low(v)` `bytes16_high(v)` `words8_pack(v, w)` | eight of the bytes as words, and back: under 0 is 0, over 255 is 255 |
+| `bytes16_mask(v)` `bytes16_sad(v, w)` | an `i64`: the top bit of each byte; the sum of the sixteen differences, each without its sign |
 
 The vector values live in registers and compose by nesting:
 `vec4_sum(vec4_mul(vec4_load(&a[0]), vec4_load(&b[0])))` is a dot product of

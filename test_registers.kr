@@ -1,0 +1,88 @@
+kron_program
+kron_domain test_registers;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: locals in rsi, rdi and r8-r11. More alive at once than there are
+// registers, over calls and in stretches with none; arguments that go to
+// r8 and r9 from locals that are there; several results; a loop that ends
+// at once; an index out of range in the middle of it all, and the trace
+// =========================================================================
+
+var tab: [i64; 64];
+var small: [u8; 64];
+
+fn six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000;
+}
+
+fn turned(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    var x: i64 = a - 1;
+    var y: i64 = b - 1;
+    return six(d, c, b, a, y, x) + six(c + 1, d + 1, a + 1, b + 1, x, y);
+}
+
+fn many(n: i64) -> i64 {
+    var a: i64 = 1; var b: i64 = 2; var c: i64 = 3; var d: i64 = 4;
+    var e: i64 = 5; var f: i64 = 6; var g: i64 = 7; var h: i64 = 8;
+    var j: i64 = 9; var k: i64 = 10; var l: i64 = 11; var m: i64 = 12;
+    var i: i64 = 0;
+    while i < n {
+        a += b; b ^= c; c += d; d ^= e; e += f; f ^= g; g += h;
+        h ^= j; j += k; k ^= l; l += m; m ^= a;
+        i += 1;
+    }
+    return a ^ b ^ c ^ d ^ e ^ f ^ g ^ h ^ j ^ k ^ l ^ m;
+}
+
+fn over(n: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    var t: i64 = n * 3;
+    while i < n {
+        s += six(i, s & 7, t & 7, 1, 2, 3) - (s >> 3);
+        t ^= s;
+        i += 1;
+    }
+    return s + t;
+}
+
+fn parts(x: i64) -> (i64, i64, i64, i64, i64, i64) {
+    return x, x + 1, x * 2, x - 1, x ^ 5, 0 - x;
+}
+
+fn inside(at: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < 64 {
+        s = s * 3 + tab[small[i] & 63] + tab[i + at];
+        i += 1;
+    }
+    return s;
+}
+
+fn torn(at: i64) -> (i64, i64, i64) {
+    return tab[at], at, 7;
+}
+
+fn main() -> i64 {
+    var i: i64 = 0;
+    while i < 64 { tab[i] = i * i; small[i] = i * 7; i += 1; }
+    print(turned(4, 5, 6, 7));
+    print(many(1000));
+    print(many(0));
+    print(over(20));
+    var a: i64 = 0; var b: i64 = 0; var c: i64 = 0;
+    var d: i64 = 0; var e: i64 = 0; var f: i64 = 0;
+    a, b, c, d, e, f = parts(40);
+    print(six(a, b, c, d, e, f));
+    print(inside(0));
+    print(inside(1));
+    print_fail();
+    a, b, c = torn(64);                   // a failure gives 0 in every one
+    print(a + b + c);
+    print(failed());
+    return 0;
+}

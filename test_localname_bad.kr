@@ -1,0 +1,17 @@
+kron_program
+kron_domain test_localname_bad;
+kron_imports
+kron_definitions
+
+// NEGATIVE: a local of the function before is not a name of this one
+
+fn before(n: i64) -> i64 {
+    var k: i64 = n;
+    return k;
+}
+
+fn main() -> i64 {
+    print(before(3));
+    print(k);
+    return 0;
+}

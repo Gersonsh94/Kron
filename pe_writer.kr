@@ -9,8 +9,9 @@ kron_definitions
 // Writes a PE32+ executable with a 3-section layout, the same layout GoLink
 // produces: .text (code, then the import thunks), .data (data, then bss) and
 // .idata (the import table; for a DLL also the exports and the base
-// relocations). It was pe_writer.asm, and it is here now, byte for byte the
-// same: every offset and every order of writing is the one the assembly had.
+// relocations). After them .rsrc, with the name and the version Windows
+// shows, and for a program .reloc: like any other it is loaded where the
+// system chooses (ASLR). What is written depends on the source alone.
 //
 // The assembled program comes from kasm (ksk_code, ksk_fixup_*,
 // ks_find_label and the rest), the exports from the code generator, and
@@ -50,6 +51,7 @@ extern "kronc" {
 var pw_gui: i64;                      // 1: the GUI subsystem (--window)
 var pw_uefi: i64;                     // 1: for the firmware (--target=uefi)
 var pw_dll: i64;                      // 1: a DLL (--lib)
+var pw_title: i64;                    // the program's name: the source file's, up to its dot
 var pw_dll_file: i64;                 // the DLL's own name, without its folder
 
 // main_out.kr, before pe_write
@@ -57,6 +59,11 @@ fn pw_set_flags(gui: i64, dll: i64, file: i64) -> i64 {
     pw_gui = gui;
     pw_dll = dll;
     pw_dll_file = file;
+    return 0;
+}
+
+fn pw_set_title(name: i64) -> i64 {
+    pw_title = name;
     return 0;
 }
 
@@ -110,10 +117,12 @@ var pw_iat_rva: i64;
 var pw_names_intra: i64;
 var pw_entry_rva: i64;
 var pw_total: i64;
+var pw_next_rva: i64;
 var pw_base: i64;
 var pw_exp_n: i64;
 var pw_exp_dir: i64;
 var pw_exp_size: i64;
+var pw_rel_foff: i64;
 var pw_rel_dir: i64;
 var pw_rel_size: i64;
 var pw_rel_page: i64;
@@ -299,17 +308,17 @@ fn pw_name_cmp(a: i64, b: i64) -> i64 {
 }
 
 // pw_rel_close(r14): the block being written gets its size, padded to four
-// bytes. Returns the next free offset in .idata.
+// bytes. Returns the next free offset in the section.
 fn pw_rel_close(r14: i64) -> i64 {
     var rc: i64 = r14;
     if pw_rel_block == -1 {
         return rc;
     }
     if (rc & 2) != 0 {
-        pw_put16(pw_idata_foff + rc, 0);
+        pw_put16(pw_rel_foff + rc, 0);
         rc += 2;
     }
-    pw_put32(pw_idata_foff + pw_rel_block + 4, rc - pw_rel_block);
+    pw_put32(pw_rel_foff + pw_rel_block + 4, rc - pw_rel_block);
     return rc;
 }
 
@@ -338,8 +347,9 @@ fn pw_dll_tables() -> i64 {
     var rel_size: i64 = 0;
     if pw_uefi != 0 {
         // no exports, only the relocations
-        pw_zero(pw_buf + pw_idata_foff + pw_idata_size, 65536);
-        return pw_relocs((pw_idata_size + 3) & (0 - 4));
+        pw_zero(pw_buf + pw_idata_foff + pw_idata_size, 65536 + pw_reloc_room());
+        pw_idata_size = pw_relocs(pw_idata_foff, pw_idata_rva, (pw_idata_size + 3) & (0 - 4));
+        return 0;
     }
     n = cgk_export_count();
     pw_exp_n = n;
@@ -365,7 +375,7 @@ fn pw_dll_tables() -> i64 {
     }
     // where it goes: after the imports, on 8 bytes; what follows cleared
     pw_exp_dir = (pw_idata_size + 7) & (0 - 8);
-    pw_zero(pw_buf + pw_idata_foff + pw_exp_dir, 65536);
+    pw_zero(pw_buf + pw_idata_foff + pw_exp_dir, 65536 + pw_reloc_room());
     // the tables: the functions, the names' addresses, the numbers
     r14 = pw_exp_dir + 40;
     funcs = r14;
@@ -435,11 +445,18 @@ fn pw_dll_tables() -> i64 {
     // DataDirectory[0], the exports
     pw_put32(320, pw_exp_dir + pw_idata_rva);
     pw_put32(324, pw_exp_size);
-    return pw_relocs((r14 + 3) & (0 - 4));
+    pw_idata_size = pw_relocs(pw_idata_foff, pw_idata_rva, (r14 + 3) & (0 - 4));
+    return 0;
 }
 
-// the base relocations of every 'dq label', from there on in .idata
-fn pw_relocs(at: i64) -> i64 {
+// the most the relocations can take
+fn pw_reloc_room() -> i64 {
+    return ksk_fixup_count() * 12 + 64;
+}
+
+// the base relocations of every 'dq label', from `at` on in the section at
+// foff of the file and rva of memory. -> the section's size after them
+fn pw_relocs(foff: i64, srva: i64, at: i64) -> i64 {
     var r14: i64 = at;
     var i: i64 = 0;
     var fixn: i64 = 0;
@@ -448,6 +465,7 @@ fn pw_relocs(at: i64) -> i64 {
     var page: i64 = 0;
     var rel_dir: i64 = 0;
     var rel_size: i64 = 0;
+    pw_rel_foff = foff;
     pw_rel_dir = r14;
     rel_dir = r14;
     pw_rel_page = -1;
@@ -464,10 +482,10 @@ fn pw_relocs(at: i64) -> i64 {
                     r14 = pw_rel_close(r14);
                     pw_rel_page = page;
                     pw_rel_block = r14;
-                    pw_put32(pw_idata_foff + r14, page);
+                    pw_put32(foff + r14, page);
                     r14 += 8;
                 }
-                pw_put16(pw_idata_foff + r14, (rva & 4095) | 40960);   // 0xA000: DIR64
+                pw_put16(foff + r14, (rva & 4095) | 40960);   // 0xA000: DIR64
                 r14 += 2;
             }
         }
@@ -477,10 +495,9 @@ fn pw_relocs(at: i64) -> i64 {
     rel_size = r14 - rel_dir;
     pw_rel_size = rel_size;
     // DataDirectory[5], the base relocations
-    pw_put32(360, rel_dir + pw_idata_rva);
+    pw_put32(360, rel_dir + srva);
     pw_put32(364, rel_size);
-    pw_idata_size = r14;
-    return 0;
+    return r14;
 }
 
 // -------------------------------------------------------------------------
@@ -571,7 +588,7 @@ fn pe_write(buf: i64) -> i64 {
     pw_put16(190, 3);                     // three sections
     pw_put16(204, 240);
     if dllflag == 0 {
-        pw_put16(206, 35);                // EXEC | LARGE_ADDR | RELOCS_STRIPPED
+        pw_put16(206, 34);                // EXEC | LARGE_ADDR
     } else {
         pw_put16(206, 8226);              // EXEC | LARGE_ADDR | DLL
     }
@@ -592,10 +609,12 @@ fn pe_write(buf: i64) -> i64 {
     } else {
         pw_put16(276, 3);                 // console
     }
+    // loaded at any 64-bit address, no code in the data; a program also
+    // knows about terminal services
     if dllflag == 0 {
-        pw_put16(278, 0);                 // no ASLR
+        pw_put16(278, 33120);             // 0x8160
     } else {
-        pw_put16(278, 96);                // 0x0060: relocated
+        pw_put16(278, 352);               // 0x0160
     }
     pw_put64(280, 8388608);               // stack reserve: 8 MB
     pw_put64(288, 65536);                 // stack commit
@@ -770,9 +789,173 @@ fn pe_write(buf: i64) -> i64 {
     // .idata sizes
     pw_put32(536, pw_idata_size);
     pw_put32(544, pw_align(pw_idata_size, PW_FILE_ALIGN));
-    // SizeOfImage = align(IDATA_RVA + idata_size, SECT_ALIGN) + one page of margin
-    pw_put32(264, pw_align(pw_idata_rva + pw_idata_size, PW_SECT_ALIGN) + PW_SECT_ALIGN);
-    // total file = idata_foff + align(idata_size, FILE_ALIGN)
+    // the end so far, in memory and in the file
+    pw_next_rva = pw_align(pw_idata_rva + pw_idata_size, PW_SECT_ALIGN);
     pw_total = pw_idata_foff + pw_align(pw_idata_size, PW_FILE_ALIGN);
+    pw_put32(216, pw_data_raw + pw_align(pw_idata_size, PW_FILE_ALIGN));    // SizeOfInitializedData
+    if pw_uefi == 0 {
+        pw_resources();
+        if dllflag == 0 {
+            pw_reloc_section();
+        }
+    }
+    // SizeOfImage: one page of margin
+    pw_put32(264, pw_next_rva + PW_SECT_ALIGN);
+    if pw_uefi == 0 {
+        pw_checksum();
+    }
     return pw_total;
+}
+
+// -------------------------------------------------------------------------
+// the sections after .idata
+// -------------------------------------------------------------------------
+
+// The header of one more section, size bytes written at the end of the
+// file, and the end moved past it.
+fn pw_section(name: i64, size: i64, flags: i64) -> i64 {
+    var n: i64 = pw_b(pw_buf + 190);
+    var h: i64 = 448 + n * 40;
+    var file: i64 = pw_align(size, PW_FILE_ALIGN);
+    pw_put64(h, name);
+    pw_put32(h + 8, size);
+    pw_put32(h + 12, pw_next_rva);
+    pw_put32(h + 16, file);
+    pw_put32(h + 20, pw_total);
+    pw_put32(h + 36, flags);
+    pw_put16(190, n + 1);
+    pw_next_rva = pw_align(pw_next_rva + size, PW_SECT_ALIGN);
+    pw_total += file;
+    return 0;
+}
+
+// a program's base relocations, in a section of their own
+fn pw_reloc_section() -> i64 {
+    var size: i64 = 0;
+    pw_zero(pw_buf + pw_total, pw_reloc_room() + PW_FILE_ALIGN);
+    size = pw_relocs(pw_total, pw_next_rva, 0);
+    if size == 0 {
+        // nothing to correct: an empty block says it can go anywhere
+        pw_put32(pw_total + 4, 8);
+        size = 8;
+        pw_put32(364, 8);
+    }
+    return pw_section(109330211107374, size, 1107296320);   // ".reloc", R+INIT_DATA+DISCARDABLE
+}
+
+// text as the resources have it, two bytes a character, with its 0. ->
+// where the next begins, on four bytes
+fn pw_wide(at: i64, p: i64, n: i64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        pw_put16(at + i * 2, pw_b(p + i));
+        i += 1;
+    }
+    return (at + n * 2 + 2 + 3) & (0 - 4);
+}
+
+// one name and its value in the version's table
+fn pw_version_line(at: i64, name: i64, value: i64, n: i64) -> i64 {
+    var v: i64 = pw_wide(at + 6, name, pw_cstrlen(name));
+    var e: i64 = pw_wide(v, value, n);
+    pw_put16(at, v + n * 2 + 2 - at);
+    pw_put16(at + 2, n + 1);
+    pw_put16(at + 4, 1);
+    return e;
+}
+
+// .rsrc: the version, which is what the file's properties and the system's
+// messages show -- the program's name, 1.0, and that Kron built it
+fn pw_resources() -> i64 {
+    var base: i64 = pw_total;                // always on 512 bytes
+    var at: i64 = 0;
+    var v: i64 = 0;
+    var info: i64 = 0;
+    var table: i64 = 0;
+    var i: i64 = 0;
+    var n: i64 = 0;
+    var t: i64 = pw_title;
+    if t == 0 {
+        t = "program";
+    }
+    while n < 63 && pw_b(t + n) != 0 && pw_b(t + n) != 46 && pw_b(t + n) < 128 {
+        n += 1;
+    }
+    pw_zero(pw_buf + base, 4096);
+    // three levels: the kind (16, a version), its number (1), its language
+    i = 0;
+    while i < 3 {
+        at = base + i * 24;
+        pw_put16(at + 14, 1);
+        pw_put32(at + 16, 1);
+        pw_put32(at + 20, 0x80000000 + (i + 1) * 24);
+        i += 1;
+    }
+    pw_put32(base + 16, 16);
+    pw_put32(base + 48 + 16, 1033);
+    pw_put32(base + 48 + 20, 72);
+    v = base + 88;
+    // the fixed part: a signature, the version twice, a program for Windows
+    at = pw_wide(v + 6, "VS_VERSION_INFO", 15);
+    pw_put16(v + 2, 52);
+    pw_put32(at, 0xFEEF04BD);
+    pw_put32(at + 4, 65536);
+    pw_put32(at + 8, 65536);
+    pw_put32(at + 16, 65536);
+    pw_put32(at + 24, 63);
+    pw_put32(at + 32, 0x40004);
+    pw_put32(at + 36, 1);
+    if pw_dll != 0 {
+        pw_put32(at + 36, 2);
+    }
+    at += 52;
+    // the names, in US English and Unicode
+    info = at;
+    pw_put16(info + 4, 1);
+    at = pw_wide(info + 6, "StringFileInfo", 14);
+    table = at;
+    pw_put16(table + 4, 1);
+    at = pw_wide(table + 6, "040904B0", 8);
+    at = pw_version_line(at, "FileDescription", t, n);
+    at = pw_version_line(at, "FileVersion", "1.0.0.0", 7);
+    at = pw_version_line(at, "InternalName", t, n);
+    at = pw_version_line(at, "ProductName", t, n);
+    at = pw_version_line(at, "ProductVersion", "1.0.0.0", 7);
+    at = pw_version_line(at, "Comments", "Built with Kron", 15);
+    pw_put16(table, at - table);
+    pw_put16(info, at - info);
+    // and which language that was
+    info = at;
+    pw_put16(info + 4, 1);
+    at = pw_wide(info + 6, "VarFileInfo", 11);
+    table = at;
+    pw_put16(table + 2, 4);
+    at = pw_wide(table + 6, "Translation", 11);
+    pw_put32(at, 0x4B00409);
+    at += 4;
+    pw_put16(table, at - table);
+    pw_put16(info, at - info);
+    pw_put16(v, at - v);
+    // where it is
+    pw_put32(base + 72, pw_next_rva + 88);
+    pw_put32(base + 76, at - v);
+    // DataDirectory[2], the resources
+    pw_put32(336, pw_next_rva);
+    pw_put32(340, at - base);
+    return pw_section(427121930798, at - base, 1073741888);   // ".rsrc", R+INIT_DATA
+}
+
+// the sum Windows checks in what it loads early, over the whole file
+fn pw_checksum() -> i64 {
+    var i: i64 = 0;
+    var s: i64 = 0;
+    pw_put32(272, 0);
+    while i < pw_total {
+        s += pw_b(pw_buf + i) | (pw_b(pw_buf + i + 1) << 8);
+        s = (s & 65535) + (s >>> 16);
+        i += 2;
+    }
+    s = (s & 65535) + (s >>> 16);
+    pw_put32(272, s + pw_total);
+    return 0;
 }

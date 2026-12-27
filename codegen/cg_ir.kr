@@ -10,8 +10,8 @@ kron_definitions
 // generated, into its records: raw text as it is, and the loads, stores,
 // labels and jumps the register allocator has to see as records of their
 // own. When the function ends (ir_end) the allocator works out which
-// locals can live in rbx, r12-r15 or xmm6-xmm15, and the records are
-// written out with that applied.
+// locals can live in rbx, r12-r15, rsi, rdi, r8-r11 or xmm6-xmm15, and
+// the records are written out with that applied.
 // =========================================================================
 
 // -------------------------------------------------------------------------
@@ -233,6 +233,15 @@ fn ir_ldrcx(off: i64) -> i64 { return ir_ctl(IR_LDRCX, off); }
 fn ir_jcc(label: i64, cc: i64) -> i64 { return ir_withlen(IR_JCC, label, cc); }
 fn ir_stparam(off: i64, reg: i64) -> i64 { return ir_withlen(IR_STPARAM, off, reg); }
 
+// rax kept while something else is worked out: a register when the
+// allocator has one, or the stack. -> its number, for IR_POPT
+fn ir_keep() -> i64 {
+    var t: i64 = RA_TMP + ra_ntmp * 8;
+    ra_ntmp += 1;
+    ir_ctl(IR_PUSHT, t);
+    return t;
+}
+
 // the text of one record: the one place that knows what each kind looks
 // like as assembly, for the flush and for text written straight out
 fn ir_emit_kind(kind: i64, op: i64, len: i64) -> i64 {
@@ -271,6 +280,67 @@ fn ir_emit_kind(kind: i64, op: i64, len: i64) -> i64 {
         emit_cstr("    mov [rbp-");
         emit_uint(op);
         return emit_cstr("], rax\n");
+    }
+    if kind == IR_POPA {
+        r = ra_reg_of(op);
+        if r == -1 {
+            emit_cstr("    pop ");
+            ra_emit_argreg(len);
+            return emit_cstr("\n");
+        }
+        if r == len + 5 && len >= 2 && len <= 4 {
+            return 0;                        // it is there already
+        }
+        emit_cstr("    mov ");
+        ra_emit_argreg(len);
+        emit_cstr(", ");
+        ra_emit_reg(r);
+        return emit_cstr("\n");
+    }
+    if kind == IR_COLD || kind == IR_COLDEND {
+        return 0;
+    }
+    if kind == IR_POPTC || kind == IR_POPTD || kind == IR_LDRDX {
+        r = ra_reg_of(op);
+        if r == -1 && kind != IR_LDRDX {
+            emit_cstr("    pop ");
+        } else {
+            emit_cstr("    mov ");
+        }
+        if kind == IR_POPTC {
+            emit_cstr("rcx");
+        } else {
+            emit_cstr("rdx");
+        }
+        if r != -1 {
+            emit_cstr(", ");
+            ra_emit_reg(r);
+        } else if kind == IR_LDRDX {
+            emit_cstr(", [rbp-");
+            emit_uint(op);
+            emit_cstr("]");
+        }
+        return emit_cstr("\n");
+    }
+    if kind == IR_PUSHT || kind == IR_POPT {
+        r = ra_reg_of(op);
+        if r == -1 {
+            if kind == IR_PUSHT {
+                return emit_cstr("    push rax\n");
+            }
+            return emit_cstr("    pop rax\n");
+        }
+        emit_cstr("    mov ");
+        if kind == IR_PUSHT {
+            ra_emit_reg(r);
+            return emit_cstr(", rax\n");
+        }
+        emit_cstr("rax, ");
+        ra_emit_reg(r);
+        return emit_cstr("\n");
+    }
+    if kind == IR_RCXRAX {
+        return emit_cstr("    mov rcx, rax\n");
     }
     if kind == IR_LABEL {
         emit_cstr(".L");
@@ -366,6 +436,9 @@ fn ir_emit_kind(kind: i64, op: i64, len: i64) -> i64 {
     if kind == IR_STPARAM {
         r = ra_reg_of(op);
         if r != -1 {
+            if r == len + 5 && len >= 2 && len <= 4 {
+                return 0;                    // it stays where it came
+            }
             emit_cstr("    mov ");
             ra_emit_reg(r);
             emit_cstr(", ");
@@ -477,13 +550,599 @@ fn cg_ugt(a: i64, b: i64) -> i64 {
 // kin), never named in raw text as [rbp-N]. The basic blocks are split at
 // labels and after every jump; liveness is iterated to a fixed point; then
 // the conflict graph is coloured (Chaitin) with rbx, r12-r15 for integers
-// and xmm6-xmm15 for reals. A function with inline asm, too many blocks or
+// and xmm6-xmm15 for reals. rsi, rdi and r8-r11 go to the integers that no
+// call finds alive, and where the text of the function is not using them
+// itself (ra_events). A function with inline asm, too many blocks or
 // labels, a jump to a label it does not define, or not exactly one frame and
 // one way out, keeps every local in memory.
 // =========================================================================
 
 fn ra_bit(i: i64) -> i64 {
     return 1 << i;
+}
+
+// Every slot named by a record gets a weight: the times it is touched, each
+// loop around counting eight times. The 64 heaviest that can be candidates
+// are; one read as an integer somewhere and as a real elsewhere, or named in
+// raw text as rbp-N, stays in memory.
+fn ra_scan() -> i64 {
+    var b: i64 = 0;
+    var k: i64 = 0;
+    var i: i64 = 0;
+    var d: i64 = 0;
+    var c: i64 = 0;
+    var p: i64 = 0;
+    var w: i64 = 0;
+    var best: i64 = 0;
+    var at: i64 = 0;
+    var t: i64 = &ir_text;
+    var n: i64 = ir_text_len;
+    ra_nslot = 0;
+    // where each label is, then a loop for every jump back
+    while b < ir_count {
+        cg_qs(&ra_depth, b, 0);
+        k = cg_q(&ir_kind, b);
+        if k == IR_FRAME {
+            ra_nframe += 1;
+            ra_frame = cg_q(&ir_op, b);
+        } else if k == IR_RETLBL {
+            ra_nret += 1;
+        } else if k == IR_LABEL {
+            d = cg_q(&ir_op, b);
+            if d >= 0 && d < RA_MAXLBL {
+                cg_qs(&ra_lblblk, d, b);
+                cg_qs(&ra_lblgen, d, ra_gen);
+            }
+        } else if k == IR_JMP || k == IR_JZ || k == IR_JNZ || k == IR_JCC {
+            d = cg_q(&ir_op, b);
+            if d >= 0 && d < RA_MAXLBL && cg_q(&ra_lblgen, d) == ra_gen {
+                at = cg_q(&ra_lblblk, d);
+                cg_qs(&ra_depth, at, cg_q(&ra_depth, at) + 1);
+                cg_qs(&ra_depth, b, cg_q(&ra_depth, b) - 1);
+            }
+        }
+        b += 1;
+    }
+    d = 0;
+    b = 0;
+    while b < ir_count {
+        d += cg_q(&ra_depth, b);
+        k = cg_q(&ir_kind, b);
+        if ra_is_slot(k) == 1 {
+            i = ra_slot_no(cg_q(&ir_op, b));
+            if i != -1 {
+                if cg_q(&ra_sgen, i) != ra_gen {
+                    cg_qs(&ra_sgen, i, ra_gen);
+                    cg_qs(&ra_swt, i, 0);
+                    cg_qs(&ra_six, i, 0);
+                    cg_qs(&ra_slots, ra_nslot, i);
+                    ra_nslot += 1;
+                }
+                w = d;
+                if w > 6 {
+                    w = 6;
+                }
+                cg_qs(&ra_swt, i, cg_q(&ra_swt, i) + (1 << (w * 3)));
+                // bit 0: an integer, bit 1: a real, bit 2: in raw text
+                cg_qs(&ra_six, i, cg_q(&ra_six, i) | (1 + ra_is_float(k)));
+            }
+        }
+        b += 1;
+    }
+    p = 0;
+    while n - p >= 5 {
+        if cg_b(t + p) == 114 && cg_b(t + p + 1) == 98 && cg_b(t + p + 2) == 112 && cg_b(t + p + 3) == 45 {
+            d = 0;
+            i = p + 4;
+            while i < n {
+                c = cg_b(t + i);
+                if c < 48 || c > 57 {
+                    break;
+                }
+                d = d * 10 + (c - 48);
+                i += 1;
+            }
+            i = ra_slot_no(d);
+            if i != -1 && cg_q(&ra_sgen, i) == ra_gen {
+                cg_qs(&ra_six, i, cg_q(&ra_six, i) | 4);
+            }
+        }
+        p += 1;
+    }
+    // the ones that can be, and then the heaviest of them
+    k = 0;
+    b = 0;
+    while b < ra_nslot {
+        i = cg_q(&ra_slots, b);
+        d = cg_q(&ra_six, i);
+        cg_qs(&ra_six, i, -1);
+        if d == 1 || d == 2 {
+            cg_qs(&ra_slots, k, i | (d << 32));
+            k += 1;
+        }
+        b += 1;
+    }
+    while ra_ncand < RA_MAXCAND && k > 0 {
+        at = 0;
+        if k > RA_MAXCAND - ra_ncand {
+            best = -1;
+            b = 0;
+            while b < k {
+                w = cg_q(&ra_swt, cg_q(&ra_slots, b) & 0xFFFFFFFF);
+                if w > best {
+                    best = w;
+                    at = b;
+                }
+                b += 1;
+            }
+        }
+        d = cg_q(&ra_slots, at);
+        k -= 1;
+        cg_qs(&ra_slots, at, cg_q(&ra_slots, k));
+        i = d & 0xFFFFFFFF;
+        cg_qs(&ra_cand, ra_ncand, i);
+        cg_qs(&ra_six, i, ra_ncand);
+        if (d >>> 32) == 2 {
+            ra_fmask = ra_fmask | ra_bit(ra_ncand);
+        } else {
+            ra_imask = ra_imask | ra_bit(ra_ncand);
+        }
+        ra_ncand += 1;
+    }
+    return 0;
+}
+
+// a slot's number, -1 for an offset that is none: the lower half for the
+// frame's, the upper one for the temporaries
+fn ra_slot_no(off: i64) -> i64 {
+    var top: i64 = 0;
+    if off >= RA_TMP {
+        off -= RA_TMP;
+        top = RA_MAXSLOT / 2;
+    } else if off <= 0 {
+        return -1;
+    }
+    if (off & 7) != 0 || off >= RA_MAXSLOT * 4 {
+        return -1;
+    }
+    return top + (off >> 3);
+}
+
+// -------------------------------------------------------------------------
+// rsi, rdi, r8-r11 in the text
+//
+// Two livenesses of each. One by name: a line that reads r8 needs what was
+// last put there. The other for a call and a syscall, which may read any of
+// them and do not say so: only what the text did put there counts
+// (ra_evout), or every loop before a call would be one where r8 is taken.
+// A call loses all six.
+// -------------------------------------------------------------------------
+
+fn ra_events() -> i64 {
+    var b: i64 = 0;
+    var k: i64 = 0;
+    var n: i64 = 0;
+    var a: i64 = 0;
+    ra_nev = 0;
+    ra_novol = 0;
+    while b < ir_count && ra_novol == 0 {
+        k = cg_q(&ir_kind, b);
+        n = cg_q(&ir_len, b);
+        if k == IR_RAW {
+            ra_events_text(b, &ir_text + cg_q(&ir_op, b), n);
+        } else if (k == IR_STPARAM || k == IR_LDARG || k == IR_IMMARG || k == IR_POPA) && n >= 2 && n <= 4 {
+            a = ra_bit(n);                   // r8 r9 r10: bits 2 3 4
+            if k == IR_STPARAM {
+                ra_event(b, a, 0, 0, 0);
+            } else {
+                ra_event(b, 0, a, a, 0);
+            }
+        }
+        b += 1;
+    }
+    return 0;
+}
+
+fn ra_event(rec: i64, use: i64, def: i64, wr: i64, imp: i64) -> i64 {
+    if ra_nev >= RA_MAXEV {
+        ra_novol = 1;
+        return 0;
+    }
+    cg_qs(&ra_evrec, ra_nev, rec);
+    cg_qs(&ra_evuse, ra_nev, use);
+    cg_qs(&ra_evdef, ra_nev, def);
+    cg_qs(&ra_evwr, ra_nev, wr);
+    cg_qs(&ra_evimp, ra_nev, imp);
+    ra_nev += 1;
+    return 0;
+}
+
+// the lines of one record
+fn ra_events_text(rec: i64, p: i64, n: i64) -> i64 {
+    var e: i64 = p + n;
+    var s: i64 = p;
+    var q: i64 = 0;
+    var jumps: i64 = 0;
+    var data: i64 = 0;
+    // a jump inside the text: what is written after it may not be
+    while s < e {
+        q = s;
+        while q < e && cg_b(q) != 10 {
+            q += 1;
+        }
+        while s < q && cg_b(s) == 32 {
+            s += 1;
+        }
+        if s < q && cg_b(s) == 106 {         // j
+            jumps = 1;
+            if ra_jumps_in(s, q, p, e) == 0 {
+                ra_novol = 1;
+                return 0;
+            }
+        }
+        s = q + 1;
+    }
+    s = p;
+    while s < e {
+        q = s;
+        while q < e && cg_b(q) != 10 {
+            q += 1;
+        }
+        while s < q && cg_b(s) == 32 {
+            s += 1;
+        }
+        if ra_starts(s, q, "section ") == 1 {
+            data = 1 - ra_starts(s, q, "section .text");
+        } else if s < q && data == 0 {
+            ra_events_line(rec, s, q, jumps);
+        }
+        s = q + 1;
+    }
+    return 0;
+}
+
+// whether the jump at s..q goes to a label of the text p..e
+fn ra_jumps_in(s: i64, q: i64, p: i64, e: i64) -> i64 {
+    var i: i64 = 0;
+    var n: i64 = 0;
+    while s < q && cg_b(s) != 32 {
+        s += 1;
+    }
+    while s < q && cg_b(s) == 32 {
+        s += 1;
+    }
+    n = q - s;
+    while p + n < e {
+        if cg_b(p + n) == 58 {               // name:
+            i = 0;
+            while i < n && cg_b(p + i) == cg_b(s + i) {
+                i += 1;
+            }
+            if i == n {
+                return 1;
+            }
+        }
+        while p < e && cg_b(p) != 10 {
+            p += 1;
+        }
+        p += 1;
+    }
+    return 0;
+}
+
+// one line, s..e with no blanks before it
+fn ra_events_line(rec: i64, s: i64, e: i64, jumps: i64) -> i64 {
+    var c: i64 = cg_b(s);
+    var i: i64 = s;
+    var m: i64 = 0;                          // the mnemonic's first bytes
+    var len: i64 = 0;
+    var first: i64 = 0;                      // the register written whole
+    var all: i64 = 0;                        // every one the line names
+    var rest: i64 = 0;                       // the ones past the first operand
+    var k: i64 = 0;
+    if c == 59 || c == 46 || cg_b(e - 1) == 58 {
+        return 0;                            // a comment, a label
+    }
+    while i < e && cg_b(i) != 32 {
+        if len < 7 {
+            m = (m << 8) | cg_b(i);
+        }
+        len += 1;
+        i += 1;
+    }
+    // call, syscall, ret; int, sysenter and the like are not of the text of
+    // a function: what is not known here turns the six off
+    if m == 0x63616C6C {
+        ra_event(rec, ra_names(i, e), RA_LOST * (1 - jumps), RA_LOST, RA_LOST);
+        return 0;
+    }
+    if m == 0x73797363616C6C {
+        ra_event(rec, 0, RA_LOST * (1 - jumps), RA_LOST, RA_LOST);
+        return 0;
+    }
+    if m == 0x726574 {
+        // several results: the third on are in r8, r9, r10, r11
+        k = cur_fn_multi & 7;
+        if k > 2 {
+            all = (ra_bit(k) - 1) & ~3;
+        }
+        ra_event(rec, all, 0, 0, RA_LOST);
+        return 0;
+    }
+    if m == 0x6462 || m == 0x6477 || m == 0x6464 || m == 0x6471 || m == 0x696E74 {
+        ra_novol = 1;                        // db dw dd dq int
+        return 0;
+    }
+    // rep movsb, stosq, cmpsb, scasb, lodsb: rsi and rdi with no name
+    if m == 0x726570 || m == 0x7265706E65 || m == 0x72657065 || (len == 5 && i == e) {
+        k = m >>> 8;
+        if i < e || k == 0x6D6F7673 || k == 0x73746F73 || k == 0x636D7073 || k == 0x73636173 || k == 0x6C6F6473 {
+            ra_event(rec, 3, 0, 3, 0);
+            return 0;
+        }
+    }
+    all = ra_names(i, e);
+    if all == 0 {
+        return 0;
+    }
+    if m == 0x70757368 {                     // push
+        ra_event(rec, all, 0, 0, 0);
+        return 0;
+    }
+    // mov lea movzx movsx movsxd pop, and xor r, r: the first operand, a
+    // register and all of it
+    while i < e && cg_b(i) == 32 {
+        i += 1;
+    }
+    k = i;
+    while k < e && cg_b(k) != 44 {
+        k += 1;
+    }
+    rest = ra_names(k, e);
+    if m == 0x6D6F76 || m == 0x6C6561 || m == 0x6D6F767A78 || m == 0x6D6F767378 || m == 0x6D6F76737864 || m == 0x706F70 {
+        first = ra_whole(i, k);
+        if first != 0 && jumps == 0 {
+            ra_event(rec, rest, first, first, 0);
+            return 0;
+        }
+    }
+    if m == 0x786F72 && jumps == 0 && k < e {
+        first = ra_whole(i, k);
+        if first != 0 && first == rest && ra_same(i, k, e) == 1 {
+            ra_event(rec, 0, first, first, 0);
+            return 0;
+        }
+    }
+    return ra_event(rec, all, 0, all, 0);
+}
+
+// i..k and what follows the comma at k are the same text
+fn ra_same(i: i64, k: i64, e: i64) -> i64 {
+    var j: i64 = k + 1;
+    while j < e && cg_b(j) == 32 {
+        j += 1;
+    }
+    if e - j != k - i {
+        return 0;
+    }
+    while j < e {
+        if cg_b(i) != cg_b(j) {
+            return 0;
+        }
+        i += 1;
+        j += 1;
+    }
+    return 1;
+}
+
+// the bits of the six named in s..e, by any of their widths
+fn ra_names(s: i64, e: i64) -> i64 {
+    var r: i64 = 0;
+    var a: i64 = 0;
+    var c: i64 = 0;
+    while s < e {
+        c = cg_b(s);
+        if ra_is_name(c) == 1 {
+            a = s;
+            while s < e && ra_is_name(cg_b(s)) == 1 {
+                s += 1;
+            }
+            r = r | ra_name_bit(a, s);
+        } else {
+            s += 1;
+        }
+    }
+    return r;
+}
+
+fn ra_is_name(c: i64) -> i64 {
+    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 46 || (c >= 65 && c <= 90) {
+        return 1;
+    }
+    return 0;
+}
+
+fn ra_name_bit(s: i64, e: i64) -> i64 {
+    var n: i64 = e - s;
+    var c: i64 = cg_b(s);
+    var d: i64 = 0;
+    if n < 2 || n > 4 {
+        return 0;
+    }
+    if c == 114 {                            // r8 .. r11 and r8d, r10b, r11w
+        d = cg_b(s + 1);
+        if d == 56 || d == 57 {
+            if n == 2 || (n == 3 && ra_is_width(cg_b(s + 2)) == 1) {
+                return ra_bit(d - 54);
+            }
+            return 0;
+        }
+        if d == 49 && n >= 3 && (cg_b(s + 2) == 48 || cg_b(s + 2) == 49) {
+            if n == 3 || ra_is_width(cg_b(s + 3)) == 1 {
+                return ra_bit(cg_b(s + 2) - 44);
+            }
+            return 0;
+        }
+        if n != 3 {
+            return 0;
+        }
+        s += 1;                              // rsi rdi
+        n = 2;
+    } else if c == 101 && n == 3 {
+        s += 1;                              // esi edi
+        n = 2;
+    } else if n == 3 && cg_b(s + 2) == 108 {
+        n = 2;                               // sil dil
+    }
+    if n == 2 && cg_b(s + 1) == 105 {
+        if cg_b(s) == 115 { return 1; }
+        if cg_b(s) == 100 { return 2; }
+    }
+    return 0;
+}
+
+fn ra_is_width(c: i64) -> i64 {
+    if c == 100 || c == 119 || c == 98 {
+        return 1;
+    }
+    return 0;
+}
+
+// the bit of the register that s..e is, 64 or 32 bits of it (32 clear the
+// rest); 0 when it is anything else
+fn ra_whole(s: i64, e: i64) -> i64 {
+    var c: i64 = 0;
+    if e - s < 2 || e - s > 4 {
+        return 0;
+    }
+    c = cg_b(e - 1);
+    if c == 119 || c == 98 || c == 108 || c == 93 {
+        return 0;                            // r8w r8b sil, [r8]
+    }
+    if cg_b(s) != 114 && cg_b(s) != 101 {
+        return 0;                            // si di
+    }
+    return ra_name_bit(s, e);
+}
+
+// both livenesses, and what the text put in them, block by block
+fn ra_vol_flow() -> i64 {
+    var blk: i64 = 0;
+    var i: i64 = 0;
+    var e: i64 = 0;
+    var u: i64 = 0;
+    var d: i64 = 0;
+    var w: i64 = 0;
+    var x: i64 = 0;
+    var changed: i64 = 1;
+    var s: i64 = 0;
+    while blk < ra_nblk {
+        cg_qs(&ra_bev, blk, e);
+        u = 0;
+        d = 0;
+        w = 0;
+        x = 0;
+        while e < ra_nev && cg_q(&ra_evrec, e) < cg_q(&ra_bend, blk) {
+            u = u | (cg_q(&ra_evuse, e) & ~d);
+            w = w | ((cg_q(&ra_evuse, e) | cg_q(&ra_evimp, e)) & ~d);
+            d = d | cg_q(&ra_evdef, e);
+            e += 1;
+        }
+        cg_qs(&ra_vuse, blk, u);
+        cg_qs(&ra_vdef, blk, d);
+        cg_qs(&ra_wuse, blk, w);
+        cg_qs(&ra_vin, blk, 0);
+        cg_qs(&ra_win, blk, 0);
+        cg_qs(&ra_pin, blk, 0);
+        cg_qs(&ra_pout, blk, 0);
+        blk += 1;
+    }
+    cg_qs(&ra_bev, blk, ra_nev);
+    while changed != 0 {
+        changed = 0;
+        blk = ra_nblk;
+        while blk > 0 {
+            blk -= 1;
+            u = ra_vol_out(&ra_vin, blk);
+            u = cg_q(&ra_vuse, blk) | (u & ~cg_q(&ra_vdef, blk));
+            w = ra_vol_out(&ra_win, blk);
+            w = cg_q(&ra_wuse, blk) | (w & ~cg_q(&ra_vdef, blk));
+            if u != cg_q(&ra_vin, blk) || w != cg_q(&ra_win, blk) {
+                cg_qs(&ra_vin, blk, u);
+                cg_qs(&ra_win, blk, w);
+                changed = 1;
+            }
+        }
+    }
+    // forwards. What the function reads by name before writing it was put
+    // there by its caller
+    cg_qs(&ra_pin, 0, cg_q(&ra_vin, 0));
+    changed = 1;
+    while changed != 0 {
+        changed = 0;
+        blk = 0;
+        while blk < ra_nblk {
+            x = cg_q(&ra_pin, blk);
+            i = cg_q(&ra_bev, blk);
+            e = cg_q(&ra_bev, blk + 1);
+            while i < e {
+                // a call loses what was there; another line leaves what it
+                // writes; the last read by name of a parameter ends it
+                if cg_q(&ra_evimp, i) == RA_LOST && cg_q(&ra_evwr, i) == RA_LOST {
+                    x = x & ~cg_q(&ra_evdef, i);
+                } else {
+                    x = x | cg_q(&ra_evwr, i);
+                }
+                if cg_q(&ir_kind, cg_q(&ra_evrec, i)) == IR_STPARAM {
+                    x = x & ~cg_q(&ra_evuse, i);
+                }
+                cg_qs(&ra_evout, i, x);
+                i += 1;
+            }
+            cg_qs(&ra_pout, blk, x);
+            s = cg_q(&ra_succ1, blk);
+            if s != -1 && (x & ~cg_q(&ra_pin, s)) != 0 {
+                cg_qs(&ra_pin, s, cg_q(&ra_pin, s) | x);
+                changed = 1;
+            }
+            s = cg_q(&ra_succ2, blk);
+            if s != -1 && (x & ~cg_q(&ra_pin, s)) != 0 {
+                cg_qs(&ra_pin, s, cg_q(&ra_pin, s) | x);
+                changed = 1;
+            }
+            blk += 1;
+        }
+    }
+    return 0;
+}
+
+fn ra_vol_out(tab: i64, blk: i64) -> i64 {
+    var r: i64 = 0;
+    var s: i64 = cg_q(&ra_succ1, blk);
+    if s != -1 {
+        r = cg_q(tab, s);
+    }
+    s = cg_q(&ra_succ2, blk);
+    if s != -1 {
+        r = r | cg_q(tab, s);
+    }
+    return r;
+}
+
+// the candidates of m may not take the registers of v
+fn ra_forbid(m: i64, v: i64) -> i64 {
+    var i: i64 = 0;
+    if v == 0 {
+        return 0;
+    }
+    while m != 0 {
+        if (m & 1) != 0 {
+            cg_qs(&ra_phys, i, cg_q(&ra_phys, i) | v);
+        }
+        m = m >>> 1;
+        i += 1;
+    }
+    return 0;
 }
 
 // the kinds that name a local's slot
@@ -494,7 +1153,10 @@ fn ra_is_slot(k: i64) -> i64 {
     if k == IR_FLDLOC || k == IR_FSTLOC || k == IR_FSTPARAM || k == IR_FLDX1 {
         return 1;
     }
-    if k == IR_STLOC {
+    if k == IR_STLOC || k == IR_PUSHT || k == IR_POPT {
+        return 1;
+    }
+    if k == IR_POPTC || k == IR_POPTD || k == IR_POPA || k == IR_LDRDX {
         return 1;
     }
     return 0;
@@ -502,7 +1164,7 @@ fn ra_is_slot(k: i64) -> i64 {
 
 // the kinds that write it
 fn ra_is_def(k: i64) -> i64 {
-    if k == IR_STLOC || k == IR_STPARAM || k == IR_FSTLOC || k == IR_FSTPARAM {
+    if k == IR_STLOC || k == IR_PUSHT || k == IR_STPARAM || k == IR_FSTLOC || k == IR_FSTPARAM {
         return 1;
     }
     return 0;
@@ -556,58 +1218,10 @@ fn ra_analyze() -> i64 {
         return 0;
     }
 
-    // --- 1. candidates ---
-    b = 0;
-    while b < ir_count {
-        k = cg_q(&ir_kind, b);
-        if k == IR_FRAME {
-            ra_nframe += 1;
-            ra_frame = cg_q(&ir_op, b);
-        } else if k == IR_RETLBL {
-            ra_nret += 1;
-        } else if ra_is_slot(k) == 1 {
-            off = cg_q(&ir_op, b);
-            i = ra_cand_index(off);
-            if i == -1 && ra_ncand < RA_MAXCAND {
-                i = ra_ncand;
-                cg_qs(&ra_cand, i, off);
-                ra_ncand += 1;
-            }
-            if i != -1 {
-                // which register file it belongs to
-                if ra_is_float(k) == 1 {
-                    ra_fmask = ra_fmask | ra_bit(i);
-                } else {
-                    ra_imask = ra_imask | ra_bit(i);
-                }
-            }
-        }
-        b += 1;
-    }
-    // read as an integer somewhere and as a real elsewhere: memory
-    ra_exmask = ra_exmask | (ra_imask & ra_fmask);
-
-    // --- 2. exclusions: every 'rbp-N' in the raw text ---
-    n = ir_text_len;
-    p = 0;
-    while n - p >= 5 {
-        if cg_b(t + p) == 114 && cg_b(t + p + 1) == 98 && cg_b(t + p + 2) == 112 && cg_b(t + p + 3) == 45 {
-            d = 0;
-            i = p + 4;
-            while i < n {
-                c = cg_b(t + i);
-                if c < 48 || c > 57 {
-                    break;
-                }
-                d = d * 10 + (c - 48);
-                i += 1;
-            }
-            i = ra_cand_index(d);
-            if i != -1 {
-                ra_exmask = ra_exmask | ra_bit(i);
-            }
-        }
-        p += 1;
+    // --- 1. the slots the records name, and the ones raw text does ---
+    ra_scan();
+    if ra_skip != 0 {
+        return 0;
     }
 
     // --- 3. basic blocks ---
@@ -765,7 +1379,7 @@ fn ra_trace_head() -> i64 {
         emit_cstr("    ; ra cand ");
         emit_uint(b);
         emit_cstr(" = [rbp-");
-        emit_uint(cg_q(&ra_cand, b));
+        emit_uint(cg_q(&ra_cand, b) * 8);
         emit_cstr("]");
         if (ra_exmask & ra_bit(b)) != 0 {
             emit_cstr("  excluded");
@@ -839,7 +1453,17 @@ fn ra_colorize() -> i64 {
     var bit: i64 = 0;
     var after: i64 = 0;
     var size: i64 = 0;
+    var ev: i64 = 0;
+    var ev0: i64 = 0;
+    var vl: i64 = 0;
+    var wl: i64 = 0;
+    var put: i64 = 0;
+    ra_events();
+    if ra_novol == 0 {
+        ra_vol_flow();
+    }
     while i < RA_MAXCAND {
+        cg_qs(&ra_phys, i, RA_LOST * ra_novol);
         cg_qs(&ra_wt, i, 0);
         cg_qs(&ra_color, i, -1);
         cg_qs(&ra_adj, i, 0);
@@ -851,22 +1475,52 @@ fn ra_colorize() -> i64 {
         all = all | ra_bit(i);
         i += 1;
     }
-    all = all & ~ra_exmask;
+    i = 0;
+    while i < ra_ncand {
+        cg_qs(&ra_wt, i, cg_q(&ra_swt, cg_q(&ra_cand, i)));
+        i += 1;
+    }
     if all != 0 {
         blk = 0;
         while blk < ra_nblk {
             live = cg_q(&ra_out, blk) & all;
             start = cg_q(&ra_bstart, blk);
             r = cg_q(&ra_bend, blk);
+            if ra_novol == 0 {
+                ev0 = cg_q(&ra_bev, blk);
+                ev = cg_q(&ra_bev, blk + 1);
+                vl = ra_vol_out(&ra_vin, blk);
+                wl = ra_vol_out(&ra_win, blk);
+            }
             while r > start {
                 r -= 1;
                 k = cg_q(&ir_kind, r);
+                // a local written here cannot be where something of the
+                // text's is waiting
+                if ra_novol == 0 && ra_is_def(k) == 1 {
+                    put = cg_q(&ra_pin, blk);
+                    if ev > ev0 {
+                        put = cg_q(&ra_evout, ev - 1);
+                    }
+                    i = ra_cand_index(cg_q(&ir_op, r));
+                    if i != -1 {
+                        ra_forbid(ra_bit(i) & all, vl | (wl & put));
+                    }
+                }
+                // nor one that is alive where the text writes or reads it
+                while ra_novol == 0 && ev > ev0 && cg_q(&ra_evrec, ev - 1) == r {
+                    ev -= 1;
+                    if ra_is_def(k) == 0 {
+                        ra_forbid(live, cg_q(&ra_evwr, ev) | cg_q(&ra_evuse, ev));
+                    }
+                    vl = (vl & ~cg_q(&ra_evdef, ev)) | cg_q(&ra_evuse, ev);
+                    wl = (wl & ~cg_q(&ra_evdef, ev)) | cg_q(&ra_evuse, ev) | cg_q(&ra_evimp, ev);
+                }
                 if ra_is_slot(k) == 1 {
                     i = ra_cand_index(cg_q(&ir_op, r));
                     if i != -1 {
                         bit = ra_bit(i);
                         if (bit & all) != 0 {
-                            cg_qs(&ra_wt, i, cg_q(&ra_wt, i) + 1);
                             if ra_is_def(k) == 1 {
                                 // conflicts with everything live after it
                                 after = live & ~bit;
@@ -888,13 +1542,13 @@ fn ra_colorize() -> i64 {
             }
             blk += 1;
         }
-        // integers take rbx and r12-r15, reals xmm6-xmm15
+        // integers take rbx, r12-r15, rsi, rdi, r8-r11, reals xmm6-xmm15
         ra_used = ra_color_class(~ra_fmask & all, RA_REGS);
         ra_fused = ra_color_class(ra_fmask & all, RA_FREGS);
     }
     // 8 bytes per integer register saved, 16 per xmm (Windows keeps all 128
     // bits of xmm6-xmm15), rounded up to keep the frame 16-aligned
-    size = ra_popcnt(ra_used) * 8 + ra_popcnt(ra_fused) * 16;
+    size = ra_popcnt(ra_used & (ra_bit(RA_SAVED) - 1)) * 8 + ra_popcnt(ra_fused) * 16;
     ra_grow = (size + 15) & -16;
     return 0;
 }
@@ -903,6 +1557,9 @@ fn ra_colorize() -> i64 {
 // neighbours left, the least touched when none has; then put them back in
 // reverse order, each with the first colour no neighbour of this class
 // holds. A node that finds none stays in memory. -> a bit per colour used.
+// The registers a call loses are tried first: they need no saving but rsi
+// and rdi. One that has to be saved goes only to a local touched more often
+// than the save and the restore do.
 fn ra_color_class(cls: i64, kk: i64) -> i64 {
     var used: i64 = 0;
     var left: i64 = cls;
@@ -922,7 +1579,11 @@ fn ra_color_class(cls: i64, kk: i64) -> i64 {
         i = 0;
         while i < 64 {
             if (left & ra_bit(i)) != 0 {
-                if ra_popcnt(cg_q(&ra_adj, i) & left) < kk {
+                c = 0;
+                if kk == RA_REGS {
+                    c = ra_popcnt(cg_q(&ra_phys, i));
+                }
+                if ra_popcnt(cg_q(&ra_adj, i) & left) + c < kk {
                     pick = i;
                     break;
                 }
@@ -953,16 +1614,60 @@ fn ra_color_class(cls: i64, kk: i64) -> i64 {
             i += 1;
         }
         c = 0;
-        while c < kk {
-            if (taken & ra_bit(c)) == 0 {
-                cg_qs(&ra_color, node, c);
-                used = used | ra_bit(c);
-                break;
+        if kk == RA_REGS {
+            taken = taken | (cg_q(&ra_phys, node) << RA_KEPT);
+            c = ra_pick(taken, used, cg_q(&ra_wt, node));
+        } else {
+            while c < kk && (taken & ra_bit(c)) != 0 {
+                c += 1;
             }
-            c += 1;
+            if c == kk {
+                c = -1;
+            }
+        }
+        if c != -1 {
+            cg_qs(&ra_color, node, c);
+            used = used | ra_bit(c);
         }
     }
     return used;
+}
+
+// a register not taken: r8-r11, then one already saved, then rsi, rdi, and
+// the ones a call keeps; -1 for none
+fn ra_pick(taken: i64, used: i64, wt: i64) -> i64 {
+    var c: i64 = RA_SAVED;
+    while c < RA_REGS {
+        if (taken & ra_bit(c)) == 0 {
+            return c;
+        }
+        c += 1;
+    }
+    c = 0;
+    while c < RA_SAVED {
+        if (taken & ra_bit(c)) == 0 && (used & ra_bit(c)) != 0 {
+            return c;
+        }
+        c += 1;
+    }
+    if wt < 3 {
+        return -1;
+    }
+    c = RA_KEPT;
+    while c < RA_SAVED {
+        if (taken & ra_bit(c)) == 0 {
+            return c;
+        }
+        c += 1;
+    }
+    c = 0;
+    while c < RA_KEPT {
+        if (taken & ra_bit(c)) == 0 {
+            return c;
+        }
+        c += 1;
+    }
+    return -1;
 }
 
 fn ra_popcnt(v: i64) -> i64 {
@@ -1007,6 +1712,12 @@ fn ra_emit_reg(c: i64) -> i64 {
     if c == 2 { return emit_cstr("r13"); }
     if c == 3 { return emit_cstr("r14"); }
     if c == 4 { return emit_cstr("r15"); }
+    if c == 5 { return emit_cstr("rsi"); }
+    if c == 6 { return emit_cstr("rdi"); }
+    if c == 7 { return emit_cstr("r8"); }
+    if c == 8 { return emit_cstr("r9"); }
+    if c == 9 { return emit_cstr("r10"); }
+    if c == 10 { return emit_cstr("r11"); }
     return emit_cstr("rbx");
 }
 
@@ -1015,7 +1726,7 @@ fn ra_emit_reg(c: i64) -> i64 {
 fn ra_emit_saves(restore: i64) -> i64 {
     var at: i64 = ra_frame + ra_grow - 32;
     var c: i64 = 0;
-    while c < RA_REGS {
+    while c < RA_SAVED {
         if (ra_used & ra_bit(c)) != 0 {
             if restore == 0 {
                 emit_cstr("    mov [rbp-");
@@ -1065,8 +1776,8 @@ fn ra_emit_saves(restore: i64) -> i64 {
 //   LDLOC a  LDRCX b|IMMRCX k  ALU cmp JCC       ->  cmp A, B|k      (3)
 //   LDRCX b|IMMRCX k  ALU op                     ->  op rax, B|k     (2)
 //
-// -> how many records were folded, 0 for none. imul takes no immediate
-// here, and only constants that surely fit 32 bits are folded.
+// -> how many records were folded, 0 for none. imul has a form
+// of its own: imul r, r, k. Only constants that surely fit 32 bits are folded.
 // -------------------------------------------------------------------------
 fn ra_peep(b: i64) -> i64 {
     var n: i64 = ir_count;
@@ -1103,9 +1814,6 @@ fn ra_peep(b: i64) -> i64 {
             if op == ALU_CMP {
                 return 0;
             }
-            if op == ALU_IMUL && pp_src_reg == -1 {
-                return 0;
-            }
             ra_emit_alu(op, dst, pp_src_reg, pp_src_tok);
             return 4;
         }
@@ -1132,15 +1840,317 @@ fn ra_peep(b: i64) -> i64 {
             return 0;
         }
         op = cg_q(&ir_op, b + 1);
-        if op == ALU_IMUL {
-            return 0;
-        }
         t = cg_q(&ir_op, b);
+        if op == ALU_AND && ra_is_low32(t) == 1 {
+            emit_cstr("    mov eax, eax\n");
+            return 2;
+        }
         if ra_imm_ok(t) == 0 {
             return 0;
         }
         ra_emit_alu(op, -1, -1, t);
         return 2;
+    }
+    return 0;
+}
+
+// The moves through rax that nothing reads after:
+//
+//   mov rax, X   STLOC c|PUSHT c                 ->  mov C, X         (2)
+//   LDLOC a      STLOC c|PUSHT c                 ->  mov C, A         (2)
+//   LDLOC a  LDRCX b|IMMRCX k  ALU op  STLOC c   ->  mov C, A  op C, B (4)
+//   mov rcx, rax  LDLOC a|POPT a  ALU op         ->  op rax, A        (3)
+//   mov rcx, rax  LDLOC a  ALU op  STLOC a       ->  op A, rax        (4)
+//   mov rcx, rax  LDLOC a|POPT a  ALU cmp  JCC   ->  cmp A, rax       (3)
+//
+// -> how many records, 0 for none.
+fn ra_peep_mov(b: i64) -> i64 {
+    var n: i64 = ir_count;
+    var k: i64 = cg_q(&ir_kind, b);
+    var k1: i64 = 0;
+    var a: i64 = -1;
+    var c: i64 = -1;
+    var op: i64 = 0;
+    var p: i64 = 0;
+    var e: i64 = 0;
+    var at: i64 = 0;
+    if b + 2 > n {
+        return 0;
+    }
+    k1 = cg_q(&ir_kind, b + 1);
+    if k == IR_RAW {
+        if k1 != IR_STLOC && k1 != IR_PUSHT && k1 != IR_RCXRAX {
+            return 0;
+        }
+        c = 0;
+        if k1 != IR_RCXRAX {
+            c = ra_reg_of(cg_q(&ir_op, b + 1));
+        }
+        if c == -1 {
+            return 0;
+        }
+        // its last line
+        p = &ir_text + cg_q(&ir_op, b);
+        e = p + cg_q(&ir_len, b);
+        at = e - 1;
+        while at > p && cg_b(at - 1) != 10 {
+            at -= 1;
+        }
+        if e - at < 14 || cg_b(e - 1) != 10 || ra_starts(at, e, "    mov rax, ") == 0 {
+            return 0;
+        }
+        if ra_rax_dead(b + 2, 0) == 0 {
+            return 0;
+        }
+        emit_direct(p, at - p);
+        emit_cstr("    mov ");
+        if k1 == IR_RCXRAX {
+            emit_cstr("rcx");
+        } else {
+            ra_emit_reg(c);
+        }
+        emit_direct(at + 11, e - at - 11);
+        return 2;
+    }
+    // kept and taken back at once
+    if k == IR_PUSHT && cg_q(&ir_op, b) == cg_q(&ir_op, b + 1) && (k1 == IR_POPA || k1 == IR_POPTC) {
+        n = 0;
+        if k1 == IR_POPA {
+            n = cg_q(&ir_len, b + 1);
+        }
+        if n != 5 {
+            emit_cstr("    mov ");
+            ra_emit_argreg(n);
+            emit_cstr(", rax\n");
+        }
+        return 2;
+    }
+    if k == IR_LDLOC {
+        a = ra_reg_of(cg_q(&ir_op, b));
+        if k1 == IR_RCXRAX {
+            if ra_rax_dead(b + 2, 0) == 0 {
+                return 0;
+            }
+            emit_cstr("    mov rcx, ");
+            ra_emit_loc(a, cg_q(&ir_op, b));
+            emit_cstr("\n");
+            return 2;
+        }
+        if k1 == IR_STLOC || k1 == IR_PUSHT {
+            c = ra_reg_of(cg_q(&ir_op, b + 1));
+            if (a == -1 && c == -1) || (c == -1 && k1 == IR_PUSHT) {
+                return 0;
+            }
+            if ra_rax_dead(b + 2, 0) == 0 {
+                return 0;
+            }
+            if a == c {
+                return 2;
+            }
+            emit_cstr("    mov ");
+            ra_emit_loc(c, cg_q(&ir_op, b + 1));
+            emit_cstr(", ");
+            ra_emit_loc(a, cg_q(&ir_op, b));
+            emit_cstr("\n");
+            return 2;
+        }
+        if b + 4 > n || a == -1 {
+            return 0;
+        }
+        if cg_q(&ir_kind, b + 2) != IR_ALU || (cg_q(&ir_kind, b + 3) != IR_STLOC && cg_q(&ir_kind, b + 3) != IR_PUSHT) {
+            return 0;
+        }
+        op = cg_q(&ir_op, b + 2);
+        c = ra_reg_of(cg_q(&ir_op, b + 3));
+        if c == -1 || op == ALU_CMP || ra_peep_src(b) == 0 {
+            return 0;
+        }
+        if ra_rax_dead(b + 4, 0) == 0 {
+            return 0;
+        }
+        if op == ALU_IMUL && pp_src_reg == -1 {
+            ra_emit_imul(c, a, pp_src_tok);
+            return 4;
+        }
+        if c == pp_src_reg && c != a {
+            if op == ALU_SUB {
+                return 0;
+            }
+            ra_emit_alu(op, c, a, 0);        // B is where it goes: B op A
+            return 4;
+        }
+        if c != a {
+            emit_cstr("    mov ");
+            ra_emit_reg(c);
+            emit_cstr(", ");
+            ra_emit_reg(a);
+            emit_cstr("\n");
+        }
+        ra_emit_alu(op, c, pp_src_reg, pp_src_tok);
+        return 4;
+    }
+    if k == IR_RCXRAX && b + 3 <= n {
+        if (k1 != IR_LDLOC && k1 != IR_POPT) || cg_q(&ir_kind, b + 2) != IR_ALU {
+            return 0;
+        }
+        a = ra_reg_of(cg_q(&ir_op, b + 1));
+        op = cg_q(&ir_op, b + 2);
+        if a == -1 {
+            return 0;
+        }
+        if op == ALU_CMP {
+            if b + 3 < n && cg_q(&ir_kind, b + 3) == IR_JCC {
+                emit_cstr("    cmp ");
+                ra_emit_reg(a);
+                emit_cstr(", rax\n");
+                return 3;
+            }
+            return 0;
+        }
+        if b + 3 < n && cg_q(&ir_kind, b + 3) == IR_STLOC {
+            c = ra_reg_of(cg_q(&ir_op, b + 3));
+            if c == a && ra_rax_dead(b + 4, 0) == 1 {
+                emit_cstr("    ");
+                ra_emit_mnem(op);
+                emit_cstr(" ");
+                ra_emit_reg(a);
+                emit_cstr(", rax\n");
+                return 4;
+            }
+        }
+        if op == ALU_SUB {
+            return 0;
+        }
+        ra_emit_alu(op, -1, a, 0);
+        return 3;
+    }
+    return 0;
+}
+
+fn ra_emit_loc(c: i64, off: i64) -> i64 {
+    if c != -1 {
+        return ra_emit_reg(c);
+    }
+    emit_cstr("[rbp-");
+    emit_uint(off);
+    return emit_cstr("]");
+}
+
+// 1 when p..e begins with the text t
+fn ra_starts(p: i64, e: i64, t: i64) -> i64 {
+    while cg_b(t) != 0 {
+        if p >= e || cg_b(p) != cg_b(t) {
+            return 0;
+        }
+        p += 1;
+        t += 1;
+    }
+    return 1;
+}
+
+// 1 when, from record b on, rax is written before anything reads it
+fn ra_rax_dead(b: i64, deep: i64) -> i64 {
+    var k: i64 = 0;
+    var n: i64 = 0;
+    var steps: i64 = 0;
+    while b < ir_count && steps < 12 {
+        steps += 1;
+        k = cg_q(&ir_kind, b);
+        if k == IR_LDLOC || k == IR_POPT {
+            return 1;
+        }
+        if k == IR_RAW {
+            n = ra_text_rax(&ir_text + cg_q(&ir_op, b), cg_q(&ir_len, b));
+            if n != 2 {
+                return n;
+            }
+        } else if k == IR_LDARG || k == IR_IMMARG || k == IR_POPA {
+            if cg_q(&ir_len, b) == 5 {
+                return 1;
+            }
+        } else if k == IR_JMP || k == IR_JCC {
+            if k == IR_JCC {
+                if deep >= 3 || ra_rax_dead(b + 1, deep + 1) == 0 {
+                    return 0;
+                }
+            }
+            n = cg_q(&ir_op, b);
+            if n < 0 || n >= RA_MAXLBL || cg_q(&ra_lblgen, n) != ra_gen {
+                return 0;
+            }
+            b = cg_q(&ra_bstart, cg_q(&ra_lblblk, n));
+            continue;
+        } else if k != IR_LABEL && k != IR_LDRCX && k != IR_IMMRCX && k != IR_FLDLOC && k != IR_FSTLOC && k != IR_FLDX1 && k != IR_POPTC && k != IR_POPTD && k != IR_LDRDX {
+            return 0;
+        }
+        b += 1;
+    }
+    return 0;
+}
+
+// what a text does with rax first: 1 writes it whole, 0 may read it, 2
+// neither, to the end. Only lines that surely do nothing else are passed
+fn ra_text_rax(p: i64, n: i64) -> i64 {
+    var e: i64 = p + n;
+    var q: i64 = 0;
+    var c: i64 = 0;
+    while p < e {
+        q = p;
+        while q < e && cg_b(q) != 10 {
+            q += 1;
+        }
+        c = 0;
+        if ra_starts(p, q, "    mov ") == 1 {
+            c = p + 8;
+        } else if ra_starts(p, q, "    lea ") == 1 {
+            c = p + 8;
+        } else if ra_starts(p, q, "    movzx ") == 1 {
+            c = p + 10;
+        } else if ra_starts(p, q, "    xor rax, rax") == 1 && q - p == 16 {
+            return 1;
+        }
+        if c == 0 {
+            return 0;
+        }
+        if ra_starts(c, q, "rax, ") == 1 || ra_starts(c, q, "eax, ") == 1 {
+            if ra_has_rax(c + 5, q) == 0 {
+                return 1;
+            }
+            return 0;
+        }
+        if ra_has_rax(c, q) == 1 {
+            return 0;
+        }
+        p = q + 1;
+    }
+    return 2;
+}
+
+// rax by any of its names: rax eax ax al ah
+fn ra_has_rax(s: i64, e: i64) -> i64 {
+    var a: i64 = 0;
+    var c: i64 = 0;
+    var n: i64 = 0;
+    while s < e {
+        if ra_is_name(cg_b(s)) == 0 {
+            s += 1;
+            continue;
+        }
+        a = s;
+        while s < e && ra_is_name(cg_b(s)) == 1 {
+            s += 1;
+        }
+        n = s - a;
+        if n == 3 && (cg_b(a) == 114 || cg_b(a) == 101) {
+            a += 1;
+            n = 2;
+        }
+        if n == 2 && cg_b(a) == 97 {
+            c = cg_b(a + 1);
+            if c == 120 || c == 108 || c == 104 {
+                return 1;
+            }
+        }
     }
     return 0;
 }
@@ -1215,8 +2225,50 @@ fn ra_emit_mnem(op: i64) -> i64 {
     return emit_cstr("cmp");
 }
 
+// "    imul DST, A, constant": -1 is rax
+fn ra_emit_imul(dst: i64, a: i64, t: i64) -> i64 {
+    emit_cstr("    imul ");
+    if dst == -1 {
+        emit_cstr("rax");
+    } else {
+        ra_emit_reg(dst);
+    }
+    emit_cstr(", ");
+    if a == -1 {
+        emit_cstr("rax");
+    } else {
+        ra_emit_reg(a);
+    }
+    emit_cstr(", ");
+    cg_emit_tok_or_zero(t);
+    return emit_cstr("\n");
+}
+
+// the constant is 0xFFFFFFFF
+fn ra_is_low32(t: ptr<Tok>) -> i64 {
+    var p: i64 = 0;
+    var i: i64 = 2;
+    if t == 0 {
+        return 0;
+    }
+    p = t.value;
+    if t.length != 10 || cg_b(p) != 48 || (cg_b(p + 1) | 32) != 120 {
+        return 0;
+    }
+    while i < 10 {
+        if (cg_b(p + i) | 32) != 102 {
+            return 0;
+        }
+        i += 1;
+    }
+    return 1;
+}
+
 // "    op DST, SRC": dst -1 is rax, src -1 the constant t (0 for zero)
 fn ra_emit_alu(op: i64, dst: i64, src: i64, t: i64) -> i64 {
+    if op == ALU_IMUL && src == -1 {
+        return ra_emit_imul(dst, dst, t);
+    }
     emit_cstr("    ");
     ra_emit_mnem(op);
     emit_cstr(" ");
@@ -1234,15 +2286,16 @@ fn ra_emit_alu(op: i64, dst: i64, src: i64, t: i64) -> i64 {
     return emit_cstr("\n");
 }
 
+// the candidate a slot is, or -1
 fn ra_cand_index(off: i64) -> i64 {
-    var i: i64 = 0;
-    while i < ra_ncand {
-        if cg_q(&ra_cand, i) == off {
-            return i;
-        }
-        i += 1;
+    var i: i64 = ra_slot_no(off);
+    if i == -1 {
+        return -1;
     }
-    return -1;
+    if cg_q(&ra_sgen, i) != ra_gen {
+        return -1;
+    }
+    return cg_q(&ra_six, i);
 }
 
 fn ra_open_block(b: i64) -> i64 {
@@ -1287,10 +2340,140 @@ fn ra_in_of(b: i64) -> i64 {
 
 fn ir_begin() -> i64 {
     ra_asm = 0;
+    ra_ntmp = 0;
+    ir_ncold = 0;
     ir_count = 0;
     ir_text_len = 0;
     ir_on = 1;
     return 0;
+}
+
+// The records b..e written out. With cold set, the cold stretches are left
+// for later: the jump over one becomes the opposite jump into it.
+fn ir_flush(b: i64, e: i64, cold: i64) -> i64 {
+    var n: i64 = 0;
+    var k: i64 = 0;
+    while b < e {
+        ra_trace_blk(b);
+        k = cg_q(&ir_kind, b);
+        if k == IR_JCC && cold != 0 && b + 1 < e {
+            if cg_q(&ir_kind, b + 1) == IR_COLD {
+                emit_cstr(cg_jcc_text(cg_q(&ir_len, b) ^ 1));
+                emit_cstr(".Lc");
+                emit_uint(cg_q(&ir_op, b + 1));
+                emit_cstr("\n");
+                cg_qs(&ir_cold, cg_q(&ir_op, b + 1), b + 1);
+                while cg_q(&ir_kind, b) != IR_COLDEND {
+                    b += 1;
+                }
+                b += 1;
+                continue;                    // rax is what it was
+            }
+        }
+        if ra_active != 0 {
+            n = ra_peep(b);
+            if n == 0 {
+                n = ra_peep_mov(b);
+            }
+            if n == 0 && k == IR_JMP {
+                n = ra_peep_loop(b);
+            }
+            if n != 0 {
+                ra_inrax = 0;
+                b += n;
+                continue;
+            }
+            // a jump to what comes next
+            if (k == IR_JMP || k == IR_JMPRET) && b + 1 < e {
+                n = cg_q(&ir_kind, b + 1);
+                if (k == IR_JMP && n == IR_LABEL) || (k == IR_JMPRET && n == IR_RETLBL) {
+                    if cg_q(&ir_op, b) == cg_q(&ir_op, b + 1) {
+                        ra_inrax = 0;
+                        b += 1;
+                        continue;
+                    }
+                }
+            }
+            // stored from rax just now: it is still there
+            if k == IR_LDLOC && ra_inrax == cg_q(&ir_op, b) {
+                b += 1;
+                continue;
+            }
+            ra_inrax = 0;
+            if k == IR_STLOC || k == IR_LDLOC {
+                ra_inrax = cg_q(&ir_op, b);
+            }
+        }
+        if k == IR_RAW {
+            emit_direct(&ir_text + cg_q(&ir_op, b), cg_q(&ir_len, b));
+        } else {
+            ir_emit_kind(k, cg_q(&ir_op, b), cg_q(&ir_len, b));
+        }
+        b += 1;
+        // the first instruction of a loop's body, for ra_peep_loop
+        if ra_active != 0 && k == IR_JCC && b >= 5 {
+            if ra_loop_head(b - 5) == 1 {
+                emit_cstr(".Lb");
+                emit_uint(cg_q(&ir_op, b - 5));
+                emit_cstr(":\n");
+            }
+        }
+    }
+    return 0;
+}
+
+// 1 when record b is the label of a loop that begins with its test:
+// LABEL  LDLOC a  LDRCX b|IMMRCX k  ALU cmp  JCC out, a and b in registers
+fn ra_loop_head(b: i64) -> i64 {
+    var k: i64 = 0;
+    if b + 5 > ir_count || cg_q(&ir_kind, b) != IR_LABEL || cg_q(&ra_depth, b) < 1 {
+        return 0;
+    }
+    if cg_q(&ir_kind, b + 1) != IR_LDLOC || cg_q(&ir_kind, b + 3) != IR_ALU || cg_q(&ir_kind, b + 4) != IR_JCC {
+        return 0;
+    }
+    if cg_q(&ir_op, b + 3) != ALU_CMP || ra_reg_of(cg_q(&ir_op, b + 1)) == -1 {
+        return 0;
+    }
+    return ra_peep_src(b + 1);
+}
+
+// The jump back to such a loop: the test again, and the opposite jump to
+// the body -- one jump a turn and not two.
+fn ra_peep_loop(b: i64) -> i64 {
+    var l: i64 = cg_q(&ir_op, b);
+    var h: i64 = 0;
+    if l < 0 || l >= RA_MAXLBL {
+        return 0;
+    }
+    if cg_q(&ra_lblgen, l) != ra_gen {
+        return 0;
+    }
+    h = cg_q(&ra_bstart, cg_q(&ra_lblblk, l));
+    while cg_q(&ir_kind, h) == IR_LABEL && cg_q(&ir_op, h) != l {
+        h += 1;
+    }
+    if h >= b || ra_loop_head(h) == 0 {
+        return 0;
+    }
+    if cg_q(&ir_op, h) != l {
+        return 0;
+    }
+    ra_peep_src(h + 1);
+    ra_emit_alu(ALU_CMP, ra_reg_of(cg_q(&ir_op, h + 1)), pp_src_reg, pp_src_tok);
+    emit_cstr(cg_jcc_text(cg_q(&ir_len, h + 4) ^ 1));
+    emit_cstr(".Lb");
+    emit_uint(l);
+    emit_cstr("\n");
+    // out of the loop, unless that is what comes next
+    if b + 1 < ir_count && cg_q(&ir_kind, b + 1) == IR_LABEL {
+        if cg_q(&ir_op, b + 1) == cg_q(&ir_op, h + 4) {
+            return 1;
+        }
+    }
+    emit_cstr("    jmp ");
+    ir_emit_tolabel(cg_q(&ir_op, h + 4));
+    return 1;
 }
 
 fn ir_end() -> i64 {
@@ -1306,21 +2489,21 @@ fn ir_end() -> i64 {
         ra_active = 1;
     }
     ra_trace_head();
-    while b < ir_count {
-        ra_trace_blk(b);
-        if ra_active != 0 {
-            n = ra_peep(b);
-            if n != 0 {
-                b += n;
-                continue;
-            }
+    ra_inrax = 0;
+    // text with asm in it may have labels that end the scope of .Lc
+    ir_flush(0, ir_count, 1 - ra_asm);
+    while b < ir_ncold && ra_asm == 0 {
+        n = cg_q(&ir_cold, b);
+        emit_cstr(".Lc");
+        emit_uint(b);
+        emit_cstr(":\n.kc");
+        emit_uint(kt_cfirst + b);
+        emit_cstr(":\n");
+        k = n;
+        while cg_q(&ir_kind, k) != IR_COLDEND {
+            k += 1;
         }
-        k = cg_q(&ir_kind, b);
-        if k == IR_RAW {
-            emit_direct(&ir_text + cg_q(&ir_op, b), cg_q(&ir_len, b));
-        } else {
-            ir_emit_kind(k, cg_q(&ir_op, b), cg_q(&ir_len, b));
-        }
+        ir_flush(n + 1, k, 0);
         b += 1;
     }
     ra_active = 0;

@@ -121,12 +121,45 @@ var ra_cand: [i64; 64];                  // frame offset of each candidate
 var ra_exmask: i64;                      // candidates seen in raw text
 var ra_gen: i64;                         // stamps the label map, per function
 var ra_tblk: i64;
+// every slot a record names, by its offset / 8: the stamp of the function
+// it was seen in, how often it is touched, a loop counting more, and its
+// candidate or -1. The 64 most touched are the candidates
+var ra_sgen: [i64; 16384];
+var ra_swt: [i64; 16384];
+var ra_six: [i64; 16384];
+var ra_slots: [i64; 16384];              // the slots seen, in order
+var ra_nslot: i64;
+var ra_depth: [i64; 262144];             // per record: loops begun less loops ended
+// rsi rdi r8-r11 in the text of the function (bits 0..5): a line that names
+// one, or a call, is an event
+var ra_ntmp: i64;                        // temporaries of the function
+var ra_inrax: i64;                       // the local rax still holds, 0 none
+var ir_ncold: i64;
+var ir_cold: [i64; 16384];               // the record each cold stretch begins at
+var ra_novol: i64;                       // its text is not understood: not used
+var ra_nev: i64;
+var ra_evrec: [i64; 65536];              // the record it is in
+var ra_evuse: [i64; 65536];              // read by name
+var ra_evdef: [i64; 65536];              // written whole, the old value lost
+var ra_evwr: [i64; 65536];               // written somehow
+var ra_evimp: [i64; 65536];              // read if something was put there
+var ra_evout: [i64; 65536];              // something put there, after it
+var ra_bev: [i64; 4097];                 // the first event of each block
+var ra_vuse: [i64; 4096];                // the two livenesses, and what was put
+var ra_vdef: [i64; 4096];
+var ra_vin: [i64; 4096];
+var ra_wuse: [i64; 4096];
+var ra_wdef: [i64; 4096];
+var ra_win: [i64; 4096];
+var ra_pin: [i64; 4096];
+var ra_pout: [i64; 4096];
+var ra_phys: [i64; 64];                  // which of them each candidate may not take
 var ra_nframe: i64;
 var ra_nret: i64;
 var ra_active: i64;                      // the flush applies an allocation
 var ra_wt: [i64; 64];                    // how often each candidate is touched
 var ra_adj: [i64; 64];                   // conflict graph: neighbours, one qword each
-var ra_color: [i64; 64];                 // register 0..4 (or xmm), -1 memory
+var ra_color: [i64; 64];                 // register 0..10 (or xmm), -1 memory
 var ra_stk: [i64; 64];
 var ra_used: i64;                        // a bit per register handed out
 var ra_fused: i64;                       // the same for xmm6..xmm15
@@ -380,6 +413,11 @@ var kt_prev: i64;
 var kt_nfiles: i64;
 var kt_files: [i64; 128];
 var kt_lines: [i64; 65536];
+var kt_incold: i64;
+var kt_ncold: i64;                       // the failures written after the function:
+var kt_cfirst: i64;                      // the number of the first of its .kc labels,
+var kt_cn: i64;
+var kt_clines: [i64; 16384];             // and their lines
 var kdb_on: i64;
 var kdb_prev: i64;
 

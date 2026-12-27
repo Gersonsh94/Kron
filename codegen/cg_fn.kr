@@ -300,11 +300,7 @@ fn cg_param_spill(p: ptr<Ast>) -> i64 {
             pending_ref = 1;
             pending_arrlen = cg_u32(p.type_info);
             off = cg_add_var(p.data, 1);
-            emit_cstr("    mov [rbp-");
-            emit_u32(off);
-            emit_cstr("], ");
-            emit_cstr(cg_argreg_name(i));
-            emit_cstr("\n");
+            ir_stparam(off, i);
         } else {
             s = cg_param_struct_id(p);
             if s != -1 {

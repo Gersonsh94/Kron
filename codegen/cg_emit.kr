@@ -28,12 +28,12 @@ fn cg_emit(n: ptr<Ast>) -> i64 {
     if k == AST_PRINT { return cg_e_print(n); }
     if k == AST_PRINTC { return cg_e_after(n.right, "    mov rcx, rax\n    sub rsp, 32\n    call __print_char\n    add rsp, 32\n"); }
     if k == AST_OUTB { return cg_e_two(n, "    mov rcx, rax\n    pop rdx\n    mov al, cl\n    out dx, al\n"); }
-    if k == AST_POKE { return cg_e_two(n, "    mov rcx, rax\n    pop rdx\n    mov [rdx], rcx\n"); }
+    if k == AST_POKE { return cg_e_poke(n, "    mov [rdx], rcx\n"); }
     if k == AST_BEEP { return cg_e_two(n, "    mov rdx, rax\n    pop rcx\n    sub rsp, 32\n    call __beep\n    add rsp, 32\n"); }
     if k == AST_SAVEFILE { return cg_e_three(n, "    mov rdx, rax\n    pop rcx\n    pop r8\n    sub rsp, 32\n    call __save_file\n    add rsp, 32\n"); }
-    if k == AST_POKE8 { return cg_e_two(n, "    mov rcx, rax\n    pop rdx\n    mov [rdx], cl\n"); }
-    if k == AST_POKE16 { return cg_e_two(n, "    mov rcx, rax\n    pop rdx\n    mov [rdx], cx\n"); }
-    if k == AST_POKE32 { return cg_e_two(n, "    mov rcx, rax\n    pop rdx\n    mov [rdx], ecx\n"); }
+    if k == AST_POKE8 { return cg_e_poke(n, "    mov [rdx], cl\n"); }
+    if k == AST_POKE16 { return cg_e_poke(n, "    mov [rdx], cx\n"); }
+    if k == AST_POKE32 { return cg_e_poke(n, "    mov [rdx], ecx\n"); }
     if k == AST_ASM { return cg_e_asm(n); }
     if k == AST_IF { return cg_e_if(n); }
     if k == AST_WHILE { return cg_e_while(n); }
@@ -116,6 +116,17 @@ fn cg_e_two(n: ptr<Ast>, s: i64) -> i64 {
     cg_emit(n.left);
     emit_cstr("    push rax\n");
     cg_emit(n.right);
+    return emit_cstr(s);
+}
+
+// a store: the address in rdx, the value in rcx
+fn cg_e_poke(n: ptr<Ast>, s: i64) -> i64 {
+    var t: i64 = 0;
+    cg_emit(n.left);
+    t = ir_keep();
+    cg_emit(n.right);
+    ir_ctl(IR_RCXRAX, 0);
+    ir_ctl(IR_POPTD, t);
     return emit_cstr(s);
 }
 
@@ -511,14 +522,15 @@ fn cg_e_assign_mfloat(n: ptr<Ast>) -> i64 {
 fn cg_e_assign_idx(n: ptr<Ast>) -> i64 {
     var x: ptr<Ast> = n.left;
     var reals: i64 = cg_index_is_float(x);
+    var t: i64 = 0;
     cg_emit_index_value(x);                  // both subscripts when 2-D
-    emit_cstr("    push rax\n");
+    t = ir_keep();
     if reals != 0 {
         cg_emit_float(n.right);
     } else {
         cg_emit_int(n.right);
     }
-    emit_cstr("    pop rcx\n");
+    ir_ctl(IR_POPTC, t);
     cg_emit_idx_base(x.data);
     if reals == 0 {
         return cg_emit_elem_write(x.data);
@@ -623,6 +635,7 @@ fn cg_e_addr(n: ptr<Ast>) -> i64 {
     var i: i64 = cg_find_var_idx(n.data);
     var f: i64 = 0;
     var sc: i64 = 0;
+    var k: i64 = 0;
     cg_slot_lost(n.data);                    // written through the address, maybe
     if i != -1 {
         // an array parameter's slot holds the array's address: that value
@@ -653,7 +666,7 @@ fn cg_e_addr(n: ptr<Ast>) -> i64 {
     if n.right == 0 {
         return 0;
     }
-    emit_cstr("    push rax\n");                // park the base
+    k = ir_keep();                           // park the base
     cg_emit(n.right);                        // the index
     // a pointer's element width, else the array's
     i = cg_find_var_idx(n.data);
@@ -666,13 +679,14 @@ fn cg_e_addr(n: ptr<Ast>) -> i64 {
     emit_cstr("    imul rax, rax, ");
     emit_u32(sc);
     emit_cstr("\n");
-    return emit_cstr("    pop rcx\n    add rax, rcx\n");
+    ir_ctl(IR_POPTC, k);
+    return ir_ctl(IR_ALU, ALU_ADD);
 }
 
 // buf[i]: at the element's own width
 fn cg_e_index(n: ptr<Ast>) -> i64 {
     cg_emit_index_value(n);                  // flat element index in rax
-    emit_cstr("    mov rcx, rax\n");
+    ir_ctl(IR_RCXRAX, 0);
     cg_emit_idx_base(n.data);
     return cg_emit_elem_read(n.data);
 }
@@ -975,9 +989,22 @@ fn cg_e_fail(n: ptr<Ast>) -> i64 {
     }
     kt_failcall();
     emit_cstr("    add rsp, 32\n");
+    return cg_ret_zero();
+}
+
+// out of the function with 0 -- every one of its results, and a real one in
+// xmm0 -- as a failure leaves it
+fn cg_ret_zero() -> i64 {
+    var n: i64 = cur_fn_multi & 7;
     emit_cstr("    xor rax, rax\n");
-    // a real function gives its 0 in xmm0
-    if cur_ret_float != 0 { emit_cstr("    xorps xmm0, xmm0\n"); }
+    if n >= 2 { emit_cstr("    xor rdx, rdx\n"); }
+    if n >= 3 { emit_cstr("    xor r8, r8\n"); }
+    if n >= 4 { emit_cstr("    xor r9, r9\n"); }
+    if n >= 5 { emit_cstr("    xor r10, r10\n"); }
+    if n >= 6 { emit_cstr("    xor r11, r11\n"); }
+    if cur_ret_float != 0 || (n >= 2 && cg_multi_float(cur_fn_multi, 0) != 0) {
+        emit_cstr("    xorps xmm0, xmm0\n");
+    }
     return ir_ctl(IR_JMPRET, cur_ret_id);
 }
 
@@ -1171,16 +1198,16 @@ fn cg_e_int_binop(n: ptr<Ast>) -> i64 {
     if cg_is_leafish(n.right) == 0 && cg_is_leafish(n.left) != 0 && cg_expr_pure(n.right) != 0 {
         cg_emit(n.right);
         cg_ptr_scale(n);
-        emit_cstr("    mov rcx, rax\n");
+        ir_ctl(IR_RCXRAX, 0);
         cg_emit(n.left);
     } else {
         cg_emit(n.left);
         if cg_leaf_to_rcx(n.right, n) == 0 {
-            emit_cstr("    push rax\n");
+            k = ir_keep();
             cg_emit(n.right);
             cg_ptr_scale(n);                 // pointer arithmetic: scaled
-            emit_cstr("    mov rcx, rax\n");
-            emit_cstr("    pop rax\n");
+            ir_ctl(IR_RCXRAX, 0);
+            ir_ctl(IR_POPT, k);
         }
     }
     // the sign decided BEFORE emitting: div/idiv, shr/sar, setb/setl
@@ -1354,6 +1381,7 @@ fn cg_e_call(n: ptr<Ast>) -> i64 {
 // in reverse into their registers; a constant or a local is not pushed at
 // all but loaded at the very end, after every pop.
 fn cg_e_call_args(n: ptr<Ast>, lit: i64, fr: i64, rm: i64) -> i64 {
+    var tmp: i64 = -1;
     var cnt: i64 = cg_count_list(n.right);
     var i: i64 = 0;
     var a: ptr<Ast> = 0;
@@ -1387,10 +1415,15 @@ fn cg_e_call_args(n: ptr<Ast>, lit: i64, fr: i64, rm: i64) -> i64 {
             i -= 1;
         }
     }
+    // texts lent to the call are found by how much has been pushed (ld_stash)
+    if fr == 0 && ir_on != 0 {
+        tmp = ra_ntmp;
+        ra_ntmp += 6;
+    }
     a = n.right;
     i = 0;
     while a != 0 && i < 6 {
-        cg_e_push_arg(n, a, i, lit, fr, rm);
+        cg_e_push_arg(n, a, i, lit, fr, rm, tmp);
         i += 1;
         a = a.right;
     }
@@ -1403,7 +1436,11 @@ fn cg_e_call_args(n: ptr<Ast>, lit: i64, fr: i64, rm: i64) -> i64 {
             emit_u32(i);
             emit_cstr(", [rsp]\n    add rsp, 8\n");
         } else if cg_arg_leaf_here(a, i, rm) == 0 {
-            cg_e_poparg(i);
+            if tmp == -1 {
+                cg_e_poparg(i);
+            } else {
+                ir_withlen(IR_POPA, RA_TMP + (tmp + i) * 8, i);
+            }
         }
     }
     a = n.right;
@@ -1425,12 +1462,12 @@ fn cg_e_push_addr(x: ptr<Ast>) -> i64 {
         j = cg_find_var_idx(x.data);
         if j != -1 {
             if cg_q(&var_isref, j) != 0 {
-                emit_cstr("    mov rax, [rbp-");
+                ir_ldloc(cg_q(&var_offs, j));
             } else {
                 emit_cstr("    lea rax, [rbp-");
+                emit_u32(cg_q(&var_offs, j));
+                emit_cstr("]\n");
             }
-            emit_u32(cg_q(&var_offs, j));
-            emit_cstr("]\n");
             return emit_cstr("    push rax\n");
         }
         if cg_arg_struct_id(x) == 3 {
@@ -1447,7 +1484,7 @@ fn cg_e_push_addr(x: ptr<Ast>) -> i64 {
 // one register argument, onto the stack (a leaf: nothing yet). A struct
 // is passed by address, which the callee's prologue copies in; a slot that
 // already holds an address (an array parameter handed on) is forwarded.
-fn cg_e_push_arg(n: ptr<Ast>, a: ptr<Ast>, i: i64, lit: i64, fr: i64, rm: i64) -> i64 {
+fn cg_e_push_arg(n: ptr<Ast>, a: ptr<Ast>, i: i64, lit: i64, fr: i64, rm: i64, tmp: i64) -> i64 {
     var x: ptr<Ast> = a.left;
     var j: i64 = 0;
     if cg_arg_struct_id(x) != -1 {
@@ -1455,23 +1492,23 @@ fn cg_e_push_arg(n: ptr<Ast>, a: ptr<Ast>, i: i64, lit: i64, fr: i64, rm: i64) -
             j = cg_find_var_idx(x.data);
             if j != -1 {
                 if cg_q(&var_isref, j) != 0 {
-                    emit_cstr("    mov rax, [rbp-");
+                    ir_ldloc(cg_q(&var_offs, j));
                 } else {
                     emit_cstr("    lea rax, [rbp-");
+                    emit_u32(cg_q(&var_offs, j));
+                    emit_cstr("]\n");
                 }
-                emit_u32(cg_q(&var_offs, j));
-                emit_cstr("]\n");
-                return emit_cstr("    push rax\n");
+                return cg_e_keep_arg(tmp, i);
             }
             if cg_arg_struct_id(x) == 3 {
                 cg_emit_gpre("    lea rax, [rel __g_");
                 cg_emit_gtok(x.data);
                 emit_cstr("]\n");
-                return emit_cstr("    push rax\n");
+                return cg_e_keep_arg(tmp, i);
             }
         }
         cg_emit_struct_addr(x);
-        return emit_cstr("    push rax\n");
+        return cg_e_keep_arg(tmp, i);
     }
     if cg_arg_is_real(rm, i, x) != 0 {
         cg_emit_float(x);
@@ -1494,7 +1531,16 @@ fn cg_e_push_arg(n: ptr<Ast>, a: ptr<Ast>, i: i64, lit: i64, fr: i64, rm: i64) -
         }
         ld_stash(fr, i, j + i);
     }
-    return emit_cstr("    push rax\n");
+    return cg_e_keep_arg(tmp, i);
+}
+
+// rax, argument i, kept until the others are ready: in the call's own
+// temporaries, from tmp on, or pushed (-1)
+fn cg_e_keep_arg(tmp: i64, i: i64) -> i64 {
+    if tmp == -1 {
+        return emit_cstr("    push rax\n");
+    }
+    return ir_ctl(IR_PUSHT, RA_TMP + (tmp + i) * 8);
 }
 
 // call p(args): through a pointer, evaluated FIRST and parked so a nested

@@ -1574,6 +1574,7 @@ fn kc_dispatch_mem() -> i64 {
     if kc_is("adrp") != 0 { return kq_adrp(); }
     if kc_is("adrl") != 0 { return kq_adrl(); }
     if kc_is("svc") != 0 { return kq_svc(); }
+    if kc_is(".inst") != 0 { return kc_emit32(kc_imm(0)); }
     if kc_is("nop") != 0 { return kc_emit32(0xD503201F); }
     // only 'dmb ish', the barrier threads need
     if kc_is("dmb") != 0 { return kc_emit32(0xD5033BBF); }

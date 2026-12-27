@@ -67,6 +67,9 @@ fn ks_encode_line() -> i64 {
     if ks_is("setbe") == 1 { return ks_setcc(0x96); }
     if ks_is("in") == 1 { return ks_emit_b(0xEC); }
     if ks_is("out") == 1 { return ks_emit_b(0xEE); }
+    if ks_b(&tok_a) == 112 {                 // p...
+        if ks_i_packed() == 1 { return 0; }
+    }
     if ks_is("addps") == 1 { return ks_sse_packed(0x58, 0); }
     if ks_is("subps") == 1 { return ks_sse_packed(0x5C, 0); }
     if ks_is("mulps") == 1 { return ks_sse_packed(0x59, 0); }
@@ -897,6 +900,62 @@ fn ks_sse_packed(op: i64, pfx: i64) -> i64 {
     ks_emit_b(0x0F);
     ks_emit_b(op);
     return ks_emit_modrm(3, ss_d, ss_s);
+}
+
+// sixteen bytes at once, register to register -> 1, or 0 for no such name
+fn ks_i_packed() -> i64 {
+    var op: i64 = 0;
+    if ks_is("paddb") == 1 { op = 0xFC; }
+    if ks_is("psubb") == 1 { op = 0xF8; }
+    if ks_is("paddusb") == 1 { op = 0xDC; }
+    if ks_is("psubusb") == 1 { op = 0xD8; }
+    if ks_is("pavgb") == 1 { op = 0xE0; }
+    if ks_is("pminub") == 1 { op = 0xDA; }
+    if ks_is("pmaxub") == 1 { op = 0xDE; }
+    if ks_is("pcmpeqb") == 1 { op = 0x74; }
+    if ks_is("psadbw") == 1 { op = 0xF6; }
+    if ks_is("pand") == 1 { op = 0xDB; }
+    if ks_is("por") == 1 { op = 0xEB; }
+    if ks_is("pxor") == 1 { op = 0xEF; }
+    if ks_is("paddw") == 1 { op = 0xFD; }
+    if ks_is("psubw") == 1 { op = 0xF9; }
+    if ks_is("paddsw") == 1 { op = 0xED; }
+    if ks_is("psubsw") == 1 { op = 0xE9; }
+    if ks_is("pmullw") == 1 { op = 0xD5; }
+    if ks_is("pavgw") == 1 { op = 0xE3; }
+    if ks_is("pminsw") == 1 { op = 0xEA; }
+    if ks_is("pmaxsw") == 1 { op = 0xEE; }
+    if ks_is("pcmpeqw") == 1 { op = 0x75; }
+    if ks_is("pcmpgtw") == 1 { op = 0x65; }
+    if ks_is("packuswb") == 1 { op = 0x67; }
+    if ks_is("punpcklbw") == 1 { op = 0x60; }
+    if ks_is("punpckhbw") == 1 { op = 0x68; }
+    if ks_is("punpcklqdq") == 1 { op = 0x6C; }
+    if ks_is("punpckhqdq") == 1 { op = 0x6D; }
+    if op != 0 {
+        ks_sse_packed(op, 0x66);
+        return 1;
+    }
+    // by a number: 66 0F 71 /6 (left), /4 (right, the sign kept)
+    if ks_is("psllw") == 1 { op = 6; }
+    if ks_is("psraw") == 1 { op = 4; }
+    if op != 0 {
+        ks_parse_operand(&tok_b);
+        ss_d = ks_lo(po_val);
+        ks_emit_b(0x66);
+        ks_sse_rex(0, ss_d);
+        ks_emit_b(0x0F);
+        ks_emit_b(0x71);
+        ks_emit_modrm(3, op, ss_d);
+        ks_emit_b(ks_parse_expr(&tok_c) & 255);
+        return 1;
+    }
+    // the top bit of each byte: 66 0F D7 /r
+    if ks_is("pmovmskb") == 1 {
+        ks_sse_packed(0xD7, 0x66);
+        return 1;
+    }
+    return 0;
 }
 
 // F2 (or F3) 0F <op> /r on two xmm registers

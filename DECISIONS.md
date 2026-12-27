@@ -3028,3 +3028,37 @@ Tests: `test_textlines`, `test_manyglobals`, `test_globals_many_bad`.
   CR LF in a file saved so.
 
 Tests: `test_nan`, `test_realbits`, `test_deref`, `kasmset`.
+
+# Eleven registers, sixteen bytes at a time, the .exe (27-12-2026)
+
+- **rsi, rdi and r8-r11 take locals too** (`cg_ir.kr`). Only the ones no call
+  finds alive, and where the function's own text is not using the register:
+  `ra_events` reads the text line by line and two livenesses follow (by name,
+  and what a call may take). A call loses all six. rsi and rdi are put back at
+  the end, as Windows asks; r8-r11 are not: assembly that calls a Kron function
+  cannot count on them, as with any function.
+- **A local weighs by where it is used**: eight times more for each loop
+  around. The 64 heaviest of the function are the candidates; they were the
+  first 64.
+- **What waits while an operand or an argument is worked out is a temporary**
+  (`ir_keep`), in a register when there is one and on the stack if not.
+- **Fewer moves**: `ra_peep_mov` drops what goes through rax and is not read
+  after. `&&` and `||` in a condition jump from each side. A loop's test is
+  repeated at its end. What a bounds check does when it fails goes after the
+  function (`kt_cold`), its line in the trace's record with the others.
+- **No bounds check where the index cannot pass**: `x & 255`, an element of a
+  `u8` or `u16` array, `peek8` (`lp_below`).
+- **`bytes16_` and `words8_`** (`cg_vec.kr`): SSE2, NEON, wasm SIMD.
+- **A function that fails gives 0 in every result.** From the second on they
+  held whatever was in the registers.
+- **A local of an earlier function is not a name of this one** (`sem_lookup`).
+  It passed, and only the assembler complained.
+- **A Windows program is relocatable**, with ASLR and DEP, a checksum, and its
+  name and version (`pw_resources`). The name is the source file's, so that a
+  compiler is the same bytes whatever it is called. Tried on images moved to
+  an address nobody can have, the compiler among them.
+
+Checked with programs made at random (over 800), the same with the allocator
+on and off, on ARM64 and on the web; the instructions against NASM.
+
+Tests: `test_registers`, `test_bytes16`, `test_localname_bad`, `test_vec_bad`.
