@@ -1,0 +1,98 @@
+kron_program
+kron_domain test_stackalign;
+kron_imports
+acquire_domain "std_text.kr";
+kron_definitions
+
+// =========================================================================
+// TEST: the runtime calls Windows with an aligned stack from anywhere
+//
+// A text made inside an expression keeps an 8 byte slot on the stack while
+// the rest of the expression runs, so a function called in there starts
+// with a stack that is not a multiple of 16. savefile and loadfile handed
+// that stack to Windows as it was, and Windows stopped the program with
+// 0xC0000005. Files, printing, threads, locks and clocks are all used here
+// from inside such an expression, one and two texts deep.
+//
+// Expected output:
+//   file 100
+//   100
+//   7
+//   -3
+//   x
+//   2.500000
+//   say 7
+//   thread 42
+//   42
+//   clocks 1
+//   1
+//   <deep <100>>
+//   <<3>>
+// =========================================================================
+
+var big: [u8; 4096];
+shared var got: i64;
+
+fn put_get(path: text) -> i64 {
+    var n: i64 = 0;
+    raw {
+        for var i: i64 = 0; i < 100; i = i + 1 { big[i] = i; }
+        savefile(&big, 100, text_cstr(path));
+        for var i: i64 = 0; i < 100; i = i + 1 { big[i] = 0; }
+        n = loadfile(text_cstr(path), &big, 4096);
+        n = n - 100;
+        for var i: i64 = 0; i < 100; i = i + 1 { if big[i] == i { n = n + 1; } }
+    }
+    return n;
+}
+
+fn shout(v: i64) -> i64 {
+    print(v);
+    print(0 - 3);
+    say("x");
+    print(2.5);
+    return v;
+}
+
+fn worker(v: i64) -> i64 {
+    lock_take(0);
+    got = got + v;
+    lock_give(0);
+    return 0;
+}
+
+fn threads(v: i64) -> i64 {
+    lock_init(0);
+    got = 0;
+    raw {
+        var a: i64 = thread_start(worker, v);
+        var b: i64 = thread_start(worker, v);
+        thread_wait(a);
+        thread_wait(b);
+    }
+    return got;
+}
+
+fn clocks() -> i64 {
+    var t: i64 = ticks();
+    if ticks_per_sec() <= 0 { return 0; }
+    if cpu_count() <= 0 { return 0; }
+    if ticks() < t { return 0; }
+    return 1;
+}
+
+fn wrap(s: text) -> text { return "<" + s + ">"; }
+
+fn main() -> i64 {
+    var s: text = "test_stackalign.tmp";
+    say("file " + text_from_int(put_get(s)));
+    say(text_from_int(put_get(s)));
+    say("say " + text_from_int(shout(7)));
+    say("thread " + text_from_int(threads(21)));
+    say(text_from_int(threads(21)));
+    say("clocks " + text_from_int(clocks()));
+    say(text_from_int(clocks()));
+    say(wrap("deep " + wrap(text_from_int(put_get(s)))));
+    say(wrap(wrap(text_from_int(threads(1) + clocks()))));
+    return 0;
+}

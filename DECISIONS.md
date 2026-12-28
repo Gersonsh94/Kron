@@ -3062,3 +3062,24 @@ Checked with programs made at random (over 800), the same with the allocator
 on and off, on ARM64 and on the web; the instructions against NASM.
 
 Tests: `test_registers`, `test_bytes16`, `test_localname_bad`, `test_vec_bad`.
+
+---
+
+## The runtime calls Windows with an aligned stack (28-12-2026)
+
+A text made inside an expression keeps an 8 byte slot on the stack, so a
+function called in there starts off a multiple of 16. The routines of the
+runtime passed that stack on, and Windows may stop the program with
+0xC0000005: `say(text_from_int(put(s)))`, with `savefile` inside `put`, did.
+
+- **Every routine that calls Windows aligns the stack itself**
+  (`and rsp, -16`) and finds its saved registers from rbp: files, printing,
+  keys and mouse, threads, locks, clocks, the processor count. Some already
+  did; fifteen did not. The slot stays at 8 bytes: aligning where it matters
+  also covers a function called with other temporaries on the stack.
+- **Checked call by call.** Wine forgives a misaligned stack, so a passing
+  test proves nothing there. Each import of a program was sent through a
+  check that stops it when the stack is off: the suite and the compiler
+  building itself pass, and the example above stops with the old compiler.
+
+Test: `test_stackalign`.
