@@ -112,6 +112,7 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     var frame: i64 = 0;
     var s: i64 = 0;
     var off: i64 = 0;
+    var body: ptr<Ast> = n.right;
     ir_begin();
     kt_fn_begin(n);
     kdb_fn_begin(n);
@@ -156,6 +157,16 @@ fn cg_function(n: ptr<Ast>) -> i64 {
         emit_fn(n.data);
         emit_cstr(":\n");
     }
+    // what is answered before the frame: written out at once, since the
+    // records begin at the frame
+    if qk_shape(n) != 0 {
+        ir_flush(0, ir_count, 0);
+        ir_count = 0;
+        ir_text_len = 0;
+        ir_on = 0;
+        body = qk_leave_early(n);
+        ir_on = 1;
+    }
     emit_cstr("    push rbp\n");
     emit_cstr("    mov rbp, rsp\n");
     ir_ctl(IR_FRAME, frame);             // the allocator may grow it
@@ -196,7 +207,7 @@ fn cg_function(n: ptr<Ast>) -> i64 {
         cg_emit_global_inits();
     }
     lo_begin();                          // the texts its locals own (cg_lend.kr)
-    cg_emit(n.right);
+    cg_emit(body);
     ir_ctl(IR_RETLBL, ret);
     lo_end();
     emit_cstr("    mov rsp, rbp\n");
@@ -330,6 +341,7 @@ fn cg_param_spill(p: ptr<Ast>) -> i64 {
                 }
             } else {
                 pending_float = c & 1;
+                pending_unsigned = (c >> 1) & 1;
                 // a pointer's element width too, or arithmetic on it would
                 // walk single bytes
                 pending_elem = p.child_count;

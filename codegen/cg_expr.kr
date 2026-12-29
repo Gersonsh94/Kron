@@ -46,7 +46,9 @@ fn cg_cond_jz(c: ptr<Ast>, lbl: i64) -> i64 {
         return ir_ctl(IR_JZ, lbl);
     }
     // the operands: the left in rax, the right in rcx
-    cg_emit(c.left);
+    if qk_low_bits(c) == 0 {
+        cg_emit(c.left);
+    }
     if cg_leaf_to_rcx(c.right, c) == 0 {
         op = ir_keep();
         cg_emit(c.right);

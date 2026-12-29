@@ -481,6 +481,9 @@ fn ks_i_imul() -> i64 {
     var imm: i64 = 0;
     var ks: i64 = 0;
     var w: i64 = 0;
+    if ks_b(p) == 0 {
+        return ks_unary_f7(5);               // rdx:rax = rax * reg
+    }
     en_r12 = kd;
     while ks_b(p) != 0 && ks_b(p) != 44 {
         p += 1;

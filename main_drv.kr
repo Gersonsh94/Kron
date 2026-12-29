@@ -71,6 +71,7 @@ extern "kronc" {
     fn sem_type_field(i: i64) -> i64;
     fn cgk_init(buf: i64, cap: i64) -> i64;
     fn cgk_set_target(t: i64) -> i64;
+    fn cgk_set_native(v: i64) -> i64;
     fn cgk_set_lib(l: i64) -> i64;
     fn cgk_flags(dbg: i64, mdl: i64) -> i64;
     fn cgk_run(ast: i64) -> i64;
@@ -162,6 +163,7 @@ fn md_start() -> i64 {
         cg = T_BARE;                          // the same program, in a .efi
     }
     cgk_set_target(cg);
+    cgk_set_native(t != T_WEB && t != T_MACOS && t != T_ARM64);
     cgk_set_user(mc_scan_flag(4));
     // --lib: a library, for a system that loads them
     var lib: i64 = md_flag(A_FLAG_LIB);

@@ -1,0 +1,65 @@
+kron_program
+kron_domain test_uparam;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// TEST: a u64 parameter is unsigned
+//
+// It was compared, divided and shifted as a signed number, while a local
+// u64 was not: 1 < 0xFFFFFFFFFFFFFFFF came out false.
+//
+// Expected output:
+//   1
+//   9223372036854775807
+//   15
+//   1
+//   5
+//   1
+// =========================================================================
+
+fn less(a: u64, b: u64) -> i64 {
+    var r: i64 = 0;
+    if a < b { r = 1; }
+    return r;
+}
+
+fn half(a: u64, b: u64) -> u64 {
+    var r: u64 = a / b;
+    return r;
+}
+
+fn top4(a: u64) -> u64 {
+    var r: u64 = a >> 60;
+    return r;
+}
+
+fn mixed(b: u64) -> i64 {
+    var a: u64 = 1;
+    var r: i64 = 0;
+    if a < b { r = 1; }
+    return r;
+}
+
+// 2^64 - 1 is a multiple of 5 and leaves 5 when divided by 10
+fn last(a: u64) -> u64 {
+    var r: u64 = a % 10;
+    return r;
+}
+
+fn signed_less(a: i64, b: i64) -> i64 {
+    var r: i64 = 0;
+    if a < b { r = 1; }
+    return r;
+}
+
+fn main() -> i64 {
+    var big: u64 = 0 - 1;
+    print(less(1, big));
+    print(half(big, 2));
+    print(top4(big));
+    print(mixed(big));
+    print(last(big));
+    print(signed_less(0 - 1, 1));
+    return 0;
+}

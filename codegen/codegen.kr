@@ -18,6 +18,7 @@ acquire_domain "codegen/cg_struct.kr";
 acquire_domain "codegen/cg_emit.kr";
 acquire_domain "codegen/cg_lend.kr";
 acquire_domain "codegen/cg_loop.kr";
+acquire_domain "codegen/cg_quick.kr";
 kron_definitions
 
 // =========================================================================
@@ -286,6 +287,12 @@ fn cgk_set_target(t: i64) -> i64 {
     } else {
         cg_bare = 0;
     }
+    return 0;
+}
+
+// the program is x86-64 to the end, not turned into ARM64 or WebAssembly
+fn cgk_set_native(v: i64) -> i64 {
+    cg_native = v;
     return 0;
 }
 

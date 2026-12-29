@@ -79,6 +79,7 @@ var cg_had_error: i64;
 
 // --- what main sets ---
 var cg_target: i64;                      // TARGET_*
+var cg_native: i64;                      // x86-64 to the end
 var cg_user: i64;                        // --bare=user: no instruction of the system's
 var cg_isr_reals: i64;                   // isr_reals() is called: the isrs keep the xmm
 var cg_bare: i64;                        // no runtime: bare metal, a system image

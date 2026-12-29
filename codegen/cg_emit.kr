@@ -1191,6 +1191,10 @@ fn cg_e_int_binop(n: ptr<Ast>) -> i64 {
             return cg_e_wrap(s, k, "\n");
         }
     }
+    // by a number known now: no idiv (cg_quick.kr)
+    if op == TOK_SLASH || op == TOK_PERCENT {
+        if qk_divide(n) != 0 { return 0; }
+    }
     // A constant or a variable on the left and no calls on the right: the
     // right first, into rcx, then the left straight into rax -- no push and
     // pop. When the right is a constant or a local it goes straight into
@@ -1201,7 +1205,9 @@ fn cg_e_int_binop(n: ptr<Ast>) -> i64 {
         ir_ctl(IR_RCXRAX, 0);
         cg_emit(n.left);
     } else {
-        cg_emit(n.left);
+        if qk_low_bits(n) == 0 {
+            cg_emit(n.left);
+        }
         if cg_leaf_to_rcx(n.right, n) == 0 {
             k = ir_keep();
             cg_emit(n.right);

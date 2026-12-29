@@ -3083,3 +3083,31 @@ runtime passed that stack on, and Windows may stop the program with
   building itself pass, and the example above stops with the old compiler.
 
 Test: `test_stackalign`.
+
+---
+
+## Division by a known number, and leaving before the frame (29-12-2026)
+
+Six small programs were timed against the same ones in Rust (-O3). Kron took
+5.7 times as long where the time goes in / and %, and 2.5 in recursive calls.
+
+- **No idiv by a constant** (`cg_quick.kr`): a power of two is a shift, any
+  other number up to 2^31 - 1 a multiplication by its inverse (Granlund and
+  Montgomery). `x % 8 == 0` only looks at the low bits. A `const` counts as
+  its number. Unsigned by a number that is not a power of two still divides.
+  ARM64 and the web take the powers of two alone: they divide well.
+- **`if n < 2 { return n; }` at the start is answered from the registers**,
+  before the frame, and left out of the body. Whole-number parameters, the
+  first five, compared with each other or with numbers; not with --debug.
+  Dropping the shadow space of a call, or keeping temporaries in registers
+  and not pushed, was timed too and gained nothing: not done.
+- **A u64 parameter is unsigned.** Its flag was lost on the way in, so it was
+  compared, divided and shifted as signed; a local was right.
+- kasm: `imul reg`, the 128-bit product.
+
+Same machine, best of three: 3n+1 854 to 272 ms, fib(40) 587 to 427 ms.
+
+Checked with 315,576 divisions against idiv, and over 200 programs made at
+random against the compiler before, 31 of them on ARM64 and the web.
+
+Tests: `test_divconst`, `test_uparam`.

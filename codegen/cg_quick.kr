@@ -1,0 +1,336 @@
+kron_program
+kron_domain cg_quick;
+kron_imports
+acquire_domain "codegen/cg_state.kr";
+kron_definitions
+
+// =========================================================================
+// SHORT WAYS: dividing by a number known now, and leaving a function before
+// it has set anything up
+//
+// idiv is among the slowest instructions of a processor. By a power of two
+// a shift does it; by another number, a multiplication by its inverse,
+// scaled to 64 bits, of which the upper half is kept.
+//
+// A function that begins with
+//
+//     if n < 2 { return n; }
+//
+// needs no frame to answer that: the test is made on the registers the
+// arguments came in, before the frame, and the statement is left out of
+// the body.
+// =========================================================================
+
+const QK_MAXDIV: i64 = 0x7FFFFFFF;       // the greatest divisor taken
+
+// the k of 2^k, -1 when v is not one
+fn qk_log2(v: i64) -> i64 {
+    var k: i64 = 0;
+    if v <= 0 || (v & (v - 1)) != 0 { return -1; }
+    while v > 1 {
+        v = v >> 1;
+        k += 1;
+    }
+    return k;
+}
+
+// x / d or x % d with d known: from x in rax the result in rax; rcx and rdx
+// are lost, as idiv loses them. 0 when it is not one of these.
+fn qk_divide(n: ptr<Ast>) -> i64 {
+    var d: i64 = 0;
+    var k: i64 = 0;
+    var rem: i64 = n.data == TOK_PERCENT;
+    if cg_ptr_would_scale(n) != 0 { return 0; }
+    d = lp_known(n.right);
+    if d < 1 || d > QK_MAXDIV { return 0; }
+    k = qk_log2(d);
+    if cg_binop_is_unsigned(n) != 0 {
+        if k == -1 { return 0; }
+        cg_emit(n.left);
+        if rem != 0 {
+            cg_e_wrap("    and rax, ", d - 1, "\n");
+            return 1;
+        }
+        if k == 0 { return 1; }
+        cg_e_wrap("    shr rax, ", k, "\n");
+        return 1;
+    }
+    // ARM64 and the web divide well by themselves
+    if k == -1 && cg_native == 0 { return 0; }
+    cg_emit(n.left);
+    if k == 0 {
+        if rem != 0 { emit_cstr("    xor rax, rax\n"); }
+        return 1;
+    }
+    if k == -1 {
+        qk_inverse(d, rem);
+        return 1;
+    }
+    // rounded toward zero: a negative one gets 2^k - 1 more first
+    emit_cstr("    mov rcx, rax\n");
+    if k > 1 { emit_cstr("    sar rcx, 63\n"); }
+    cg_e_wrap("    shr rcx, ", 64 - k, "\n    add rax, rcx\n");
+    if rem != 0 {
+        cg_e_wrap("    and rax, ", d - 1, "\n    sub rax, rcx\n");
+    } else {
+        cg_e_wrap("    sar rax, ", k, "\n");
+    }
+    return 1;
+}
+
+// By d, neither 0 nor a power of two, 2^(l-1) < d < 2^l: the inverse is
+// m = 2^(63+l) / d + 1, between 2^63 and 2^64. As a signed number it is
+// m - 2^64, so x is added to the upper half; then l-1 more bits go, and a
+// negative quotient rounds toward zero. Right for every x of 64 bits
+// (Granlund and Montgomery, 1994).
+fn qk_inverse(d: i64, rem: i64) -> i64 {
+    var l: i64 = 0;
+    var m: i64 = 0;
+    var r: i64 = 1;
+    var i: i64 = 0;
+    while (1 << l) < d {
+        l += 1;
+    }
+    while i < 63 + l {
+        r = r << 1;
+        m = m << 1;
+        if r >= d {
+            r -= d;
+            m += 1;
+        }
+        i += 1;
+    }
+    m += 1;
+    emit_cstr("    mov rcx, rax\n    mov rax, -");
+    emit_uint(0 - m);
+    cg_e_wrap("\n    imul rcx\n    add rdx, rcx\n    sar rdx, ", l - 1, "\n    mov rax, rcx\n    shr rax, 63\n    add rax, rdx\n");
+    if rem != 0 {
+        cg_e_wrap("    imul rax, rax, ", d, "\n    sub rcx, rax\n    mov rax, rcx\n");
+    }
+    return 0;
+}
+
+// The left side of a comparison: x % 8 == 0 asks only whether the low bits
+// are zero, whatever the sign. 1 when it emitted it.
+fn qk_low_bits(c: ptr<Ast>) -> i64 {
+    var m: ptr<Ast> = c.left;
+    var d: i64 = 0;
+    if c.data != TOK_EQ && c.data != TOK_NEQ { return 0; }
+    if m == 0 { return 0; }
+    if m.node_type != AST_BINOP || m.data != TOK_PERCENT { return 0; }
+    if cg_lit_small(c.right) != 0 || cg_expr_is_float(m) != 0 { return 0; }
+    d = lp_known(m.right);
+    if d > QK_MAXDIV || qk_log2(d) == -1 { return 0; }
+    cg_emit(m.left);
+    cg_e_wrap("    and rax, ", d - 1, "\n");
+    return 1;
+}
+
+// -------------------------------------------------------------------------
+// answered before the frame
+// -------------------------------------------------------------------------
+
+// the parameter e names, one of the first five and a plain number: its
+// position, else -1
+fn qk_param(f: ptr<Ast>, e: ptr<Ast>) -> i64 {
+    var i: i64 = 0;
+    if e == 0 { return -1; }
+    if e.node_type != AST_IDENTIFIER || e.data == 0 { return -1; }
+    i = in_param(f, e.data);
+    if i > 4 { return -1; }                  // rax is the sixth's
+    return i;
+}
+
+fn qk_unsigned(f: ptr<Ast>, i: i64) -> i64 {
+    var p: ptr<Ast> = f.left;
+    while i > 0 {
+        p = p.right;
+        i -= 1;
+    }
+    return (p.col >> 1) & 1;
+}
+
+fn qk_literal(e: ptr<Ast>) -> i64 {
+    if e == 0 { return 0; }
+    if e.node_type != AST_INTEGER_LIT { return 0; }
+    return ra_imm_ok(e.data);
+}
+
+// whether the condition is one of these: parameters and numbers compared,
+// a parameter alone, !, && and ||
+fn qk_test_ok(f: ptr<Ast>, e: ptr<Ast>) -> i64 {
+    var op: i64 = 0;
+    var a: i64 = 0;
+    var b: i64 = 0;
+    if e == 0 { return 0; }
+    if e.node_type == AST_IDENTIFIER { return qk_param(f, e) != -1; }
+    if e.node_type == AST_UNOP {
+        if e.data != TOK_NOT { return 0; }
+        return qk_param(f, e.right) != -1;
+    }
+    if e.node_type != AST_BINOP { return 0; }
+    op = e.data;
+    if op == TOK_AND || op == TOK_OR {
+        if qk_test_ok(f, e.left) == 0 { return 0; }
+        return qk_test_ok(f, e.right);
+    }
+    if cg_e_is_cmp(op) == 0 { return 0; }
+    a = qk_param(f, e.left);
+    if a == -1 { return 0; }
+    b = qk_param(f, e.right);
+    if b == -1 && qk_literal(e.right) == 0 { return 0; }
+    return 1;
+}
+
+// a jump to the label when the condition comes out as want
+fn qk_test(f: ptr<Ast>, e: ptr<Ast>, want: i64, lbl: i64) -> i64 {
+    var op: i64 = 0;
+    var a: i64 = 0;
+    var b: i64 = 0;
+    var u: i64 = 0;
+    var cc: i64 = 0;
+    if e.node_type == AST_IDENTIFIER || e.node_type == AST_UNOP {
+        if e.node_type == AST_UNOP {
+            e = e.right;
+            want = 1 - want;
+        }
+        emit_cstr("    cmp ");
+        emit_cstr(cg_argreg_name(qk_param(f, e)));
+        emit_cstr(", 0\n");
+        cc = CC_E;
+        if want != 0 { cc = CC_NE; }
+        emit_cstr(cg_jcc_text(cc));
+        return ir_emit_tolabel(lbl);
+    }
+    op = e.data;
+    if op == TOK_AND || op == TOK_OR {
+        // && jumps on false from each side, || on true; the other way
+        // round the first side jumps past the second
+        if (op == TOK_OR) == want {
+            qk_test(f, e.left, want, lbl);
+            return qk_test(f, e.right, want, lbl);
+        }
+        a = new_label();
+        qk_test(f, e.left, 1 - want, a);
+        qk_test(f, e.right, want, lbl);
+        return cg_e_wrap(".L", a, ":\n");
+    }
+    a = qk_param(f, e.left);
+    b = qk_param(f, e.right);
+    u = qk_unsigned(f, a);
+    emit_cstr("    cmp ");
+    emit_cstr(cg_argreg_name(a));
+    emit_cstr(", ");
+    if b != -1 {
+        u = u | qk_unsigned(f, b);
+        emit_cstr(cg_argreg_name(b));
+    } else {
+        cg_emit_tok_or_zero(qk_lit_tok(e.right));
+    }
+    emit_cstr("\n");
+    // the jump of the test itself; its opposite is the other of the pair
+    if op == TOK_EQ {
+        cc = CC_E;
+    } else if op == TOK_NEQ {
+        cc = CC_NE;
+    } else if op == TOK_LT {
+        cc = CC_L;
+        if u != 0 { cc = CC_B; }
+    } else if op == TOK_GTE {
+        cc = CC_GE;
+        if u != 0 { cc = CC_AE; }
+    } else if op == TOK_GT {
+        cc = CC_G;
+        if u != 0 { cc = CC_A; }
+    } else {
+        cc = CC_LE;
+        if u != 0 { cc = CC_BE; }
+    }
+    if want == 0 { cc = cc ^ 1; }
+    emit_cstr(cg_jcc_text(cc));
+    return ir_emit_tolabel(lbl);
+}
+
+fn qk_lit_tok(e: ptr<Ast>) -> i64 {
+    return e.data;
+}
+
+// the return of  if ... { return x; }  -- a number, a number below zero, a
+// parameter or nothing -- else 0
+fn qk_return(f: ptr<Ast>, s: ptr<Ast>) -> ptr<Ast> {
+    var b: ptr<Ast> = 0;
+    var r: ptr<Ast> = 0;
+    var x: ptr<Ast> = 0;
+    if s == 0 { return 0; }
+    if s.node_type != AST_IF || s.right != 0 { return 0; }
+    b = s.left;
+    if b == 0 { return 0; }
+    if b.node_type != AST_BLOCK || b.right != 0 || b.type_info == BLOCK_RAW { return 0; }
+    r = b.left;
+    if r == 0 { return 0; }
+    if r.node_type != AST_RETURN || r.left != 0 { return 0; }
+    x = r.right;
+    if x != 0 {
+        if x.node_type == AST_UNOP {
+            if x.data != TOK_MINUS || qk_literal(x.right) == 0 { return 0; }
+        } else if qk_literal(x) == 0 && qk_param(f, x) == -1 {
+            return 0;
+        }
+    }
+    if qk_test_ok(f, s.data) == 0 { return 0; }
+    return r;
+}
+
+// a function this can be done in: whole numbers in, one or none out, and
+// called by Kron alone
+fn qk_shape(f: ptr<Ast>) -> i64 {
+    var p: ptr<Ast> = f.left;
+    if cg_debug != 0 || cg_lam_cur != -1 || cg_is_entry(f.data) != 0 || name_is_main(f.data) != 0 { return 0; }
+    if (f.type_info & 0xFFFF) == VIS_EXPORTED || f.child_count != 0 { return 0; }
+    if (f.col & 1) != 0 || (f.col >> 8) != 0 || cg_fn_ret_struct(f.data) != -1 { return 0; }
+    while p != 0 {
+        if p.type_info != 0 || (p.col & 1) != 0 || (p.col >> 8) != 0 || cg_param_struct_id(p) != -1 { return 0; }
+        p = p.right;
+    }
+    return 1;
+}
+
+// The first statements of f that are answered here are written out, and
+// what is left of the body comes back. Called right after the function's
+// label, with nothing captured since.
+fn qk_leave_early(f: ptr<Ast>) -> ptr<Ast> {
+    var b: ptr<Ast> = f.right;
+    var s: ptr<Ast> = 0;
+    var r: ptr<Ast> = 0;
+    var x: ptr<Ast> = 0;
+    var lbl: i64 = 0;
+    while b != 0 {
+        // the last statement stays: a body is never empty
+        if b.node_type != AST_BLOCK || b.right == 0 || b.type_info == BLOCK_RAW { return b; }
+        s = b.left;
+        r = qk_return(f, s);
+        if r == 0 { return b; }
+        lbl = new_label();
+        qk_test(f, s.data, 0, lbl);
+        x = r.right;
+        if x == 0 {
+            emit_cstr("    xor rax, rax\n");
+        } else if x.node_type == AST_IDENTIFIER {
+            emit_cstr("    mov rax, ");
+            emit_cstr(cg_argreg_name(qk_param(f, x)));
+            emit_cstr("\n");
+        } else {
+            emit_cstr("    mov rax, ");
+            if x.node_type == AST_UNOP {
+                emit_cstr("-");
+                x = x.right;
+            }
+            cg_emit_tok_or_zero(x.data);
+            emit_cstr("\n");
+        }
+        emit_cstr("    ret\n");
+        cg_e_wrap(".L", lbl, ":\n");
+        b = b.right;
+    }
+    return b;
+}
