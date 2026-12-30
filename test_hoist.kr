@@ -1,0 +1,157 @@
+kron_program
+kron_domain test_hoist;
+kron_imports
+kron_definitions
+
+// =========================================================================
+// TEST: products a loop does not change, and the shorter code for reals
+//
+// y * W inside the loop over x is made once, before it (cg_quick.kr) --
+// only when nothing in the loop can change y. Each function here has the
+// product in a loop, and the variable changed in some way in most of them;
+// then reals with every kind of operand on each side.
+//
+// Expected output:
+//   -6222719762002740330
+//   ... (tests/expected/test_hoist.txt)
+// =========================================================================
+
+const W: i64 = 13;
+var g: [i64; 169];
+var r: [f64; 169];
+var s: [f32; 169];
+var gr: f64 = 0.5;
+var calls: i64;
+
+fn grid(h: i64) -> i64 {
+    var t: i64 = 0;
+    for var y: i64 = 0; y < h; y = y + 1 {
+        for var x: i64 = 0; x < W; x = x + 1 {
+            g[y * W + x] = y * 100 + x;
+            r[y * W + x] = (y * W + x) as f64;
+            s[y * W + x] = (y - x) as f64;
+        }
+    }
+    for var y: i64 = 0; y < h; y = y + 1 {
+        for var x: i64 = 0; x < W; x = x + 1 { t = t * 3 + g[y * W + x]; }
+    }
+    return t;
+}
+
+// by a variable
+fn wide(w: i64, h: i64) -> i64 {
+    var t: i64 = 0;
+    for var y: i64 = 0; y < h; y = y + 1 {
+        for var x: i64 = 0; x < w; x = x + 1 { t = t + (y * w + x) * (x + 1); }
+    }
+    return t;
+}
+
+// the variable changes under an if, after a continue, in a loop inside
+fn changed(n: i64) -> i64 {
+    var k: i64 = 3;
+    var t: i64 = 0;
+    for var i: i64 = 0; i < n; i = i + 1 {
+        t = t + k * 7;
+        if i % 4 == 1 { k = k + i; }
+        if i % 5 == 2 { continue; }
+        t = t + k * 7;
+        for var j: i64 = 0; j < 3; j = j + 1 {
+            t = t + k * 7 + i * 11;
+            if j == 1 { k = k - 1; }
+        }
+        if t > 100000 { break; }
+    }
+    return t + k * 7;
+}
+
+// written through its address, by a function called in the loop
+fn bump(p: i64) -> i64 {
+    raw { poke8(p, peek8(p) + 1); }
+    calls = calls + 1;
+    return 0;
+}
+
+fn addressed() -> i64 {
+    var k: i64 = 5;
+    var t: i64 = 0;
+    for var i: i64 = 0; i < 10; i = i + 1 {
+        t = t + k * 9;
+        bump(&k);
+        t = t + k * 9;
+    }
+    return t;
+}
+
+// declared again inside, and again a name of its own after the loop
+fn again() -> i64 {
+    var k: i64 = 4;
+    var t: i64 = 0;
+    for var i: i64 = 0; i < 5; i = i + 1 {
+        t = t + k * 21;
+        var m: i64 = i + 1;
+        for var j: i64 = 0; j < 2; j = j + 1 { t = t + m * 21 + k * 21; }
+    }
+    k = 6;
+    for var i: i64 = 0; i < 5; i = i + 1 { t = t + k * 21; }
+    while k > 0 { t = t + k * 21; k = k - 1; }
+    return t;
+}
+
+// more of them than registers, and a call in the middle
+fn many(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    var t: i64 = 0;
+    for var i: i64 = 0; i < 4; i = i + 1 {
+        t = t + a * 3 + b * 5 + c * 7 + d * 9 + e * 11 + a * b + b * c + c * d + d * e + a * 13 + b * 17 + c * 19 + d * 23;
+        bump(&t);
+        t = t + a * 3 + b * 5 + c * 7 + d * 9 + e * 11 + a * b + b * c + c * d + d * e + a * 13 + b * 17 + c * 19 + d * 23;
+    }
+    return t;
+}
+
+fn never(k: i64) -> i64 {
+    var t: i64 = 1;
+    while t > 1 { t = t - k * 77; }
+    return t;
+}
+
+fn deep(n: i64) -> i64 {
+    var t: i64 = 0;
+    if n == 0 { return 1; }
+    for var i: i64 = 0; i < 2; i = i + 1 { t = t + n * 31 + deep(n - 1); }
+    return t;
+}
+
+// reals: a number, a global, elements, a call, on each side
+fn half(x: f64) -> f64 { return x * 0.5; }
+
+fn reals(y: i64) -> f64 {
+    var a: f64 = 3.0;
+    var t: f64 = 0.0;
+    for var x: i64 = 0; x < W; x = x + 1 {
+        t = t + r[y * W + x] * r[x * W + y];
+        t = t - s[y * W + x] / 4.0;
+        t = r[x] - t;
+        t = gr * t + gr;
+        t = 2.0 - a * t / (r[x + 1] + 1.0);
+        t = half(t) - half(r[x]) * a;
+        t = (r[g[x] % W] - a) - (a - s[x]);
+        t = t + a * a - 1.0 / a;
+    }
+    return t;
+}
+
+fn main() -> i64 {
+    print(grid(13));
+    print(wide(17, 9));
+    print(changed(40));
+    print(addressed());
+    print(calls);
+    print(again());
+    print(many(1, 2, 3, 4, 5));
+    print(never(3));
+    print(deep(6));
+    print(reals(4));
+    print(reals(12));
+    return 0;
+}

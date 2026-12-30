@@ -40,6 +40,7 @@ fn ks_encode_line() -> i64 {
     if ks_is("ret") == 1 { return ks_emit_b(0xC3); }
     if ks_is("call") == 1 { return ks_i_call(); }
     if ks_is("jmp") == 1 {
+        if ks_jump(0xEB) == 1 { return 0; }
         ks_emit_b(0xE9);
         return ks_rel32_target();
     }
@@ -251,12 +252,22 @@ fn ks_arith(op: i64, dg: i64) -> i64 {
     return ks_unsupported();
 }
 
-// 83 /n ib when the immediate is 0..127, else 81 /n id
+// the low 32 bits of an immediate a signed byte can say
+fn ks_byte_does(v: i64) -> i64 {
+    return v <= 127 || (v >= 0xFFFFFF80 && v <= 0xFFFFFFFF);
+}
+
+// 83 /n ib when a signed byte holds the immediate, the form of rax, a byte
+// shorter, or 81 /n id
 fn ks_arith_imm_tail(dg: i64) -> i64 {
-    if ar_s <= 127 {
+    if ks_byte_does(ar_s) != 0 {
         ks_emit_b(0x83);
         ks_emit_modrm(3, dg, ar_d);
         return ks_emit_b(ar_s);
+    }
+    if ar_d == 0 {
+        ks_emit_b((dg << 3) | 5);
+        return ks_emit_d(ar_s);
     }
     ks_emit_b(0x81);
     ks_emit_modrm(3, dg, ar_d);
@@ -683,7 +694,47 @@ fn ks_i_call() -> i64 {
     return ks_rel32_target();
 }
 
+// A jump to a label near enough takes two bytes: the opcode and the
+// distance -> 1 emitted so, 0 it is to be a long one.
+//
+// Pass one takes every jump as long and keeps where each one ended. In pass
+// two a label behind has its final address; one ahead has still that of
+// pass one, and between the jump and it the code can only get shorter. So
+// what was near then is near now -- an 'align' in between apart, which
+// ks_short_jumps finds out at the end. A flat binary with 'org' keeps them
+// long: its labels are values too, taken from pass one.
+fn ks_jump(op: i64) -> i64 {
+    var j: i64 = jmp_n;
+    var k: i64 = 0;
+    var l: i64 = 0;
+    var d: i64 = 0;
+    if cur_section != 0 || jmp_long != 0 || j >= KASM_JMP_MAX { return 0; }
+    jmp_n = j + 1;
+    if kasm_pass == 1 {
+        ks_qs(&jmp_end, j, kasm_code_len + 6 - (op == 0xEB));
+        return 0;
+    }
+    if kasm_org_set != 0 { return 0; }
+    k = ks_parse_operand(&tok_b);
+    l = ks_lo(po_val);
+    if ks_lo(k) != 4 || l == 0xFFFFFFFF { return 0; }
+    if ks_q(&lbl_section, l) != 0 { return 0; }
+    if ks_q(&lbl_pass, l) == 2 {
+        d = ks_q(&lbl_addr, l) - (kasm_code_len + 2);
+        if d < -128 { return 0; }
+    } else {
+        d = ks_q(&lbl_addr, l) - ks_q(&jmp_end, j);
+        if d < 0 || d > 127 { return 0; }
+    }
+    ks_emit_b(op);
+    ks_qs(&sj_at, sj_count, kasm_code_len);
+    ks_qs(&sj_label, sj_count, l);
+    sj_count += 1;
+    return ks_emit_b(0) + 1;
+}
+
 fn ks_jcc(cc: i64) -> i64 {
+    if ks_jump(cc - 16) == 1 { return 0; }
     ks_emit_b(0x0F);
     ks_emit_b(cc);
     return ks_rel32_target();

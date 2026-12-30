@@ -886,6 +886,14 @@ fn cg_e_while(n: ptr<Ast>) -> i64 {
     var top: i64 = new_label();
     var lend: i64 = new_label();
     var cont: i64 = new_label();
+    var kept: i64 = qk_nhoist;
+    var used: i64 = cg_q(&in_used, 0);
+    var above: i64 = in_top;
+    if cg_lp_off == 0 && cg_debug == 0 {
+        qk_hoist(n, n.data);
+        qk_hoist(n, n.left);
+        qk_hoist(n, n.right);
+    }
     cg_loop_push(lend, cont);
     ir_ctl(IR_LABEL, top);
     if n.data != 0 {
@@ -901,6 +909,9 @@ fn cg_e_while(n: ptr<Ast>) -> i64 {
     }
     ir_ctl(IR_JMP, top);
     ir_ctl(IR_LABEL, lend);
+    qk_nhoist = kept;
+    cg_qs(&in_used, 0, used);
+    in_top = above;
     return cg_loop_pop();
 }
 
@@ -1190,6 +1201,11 @@ fn cg_e_int_binop(n: ptr<Ast>) -> i64 {
             }
             return cg_e_wrap(s, k, "\n");
         }
+    }
+    // a product this loop does not change
+    if op == TOK_STAR && qk_nhoist != 0 {
+        k = qk_kept(n);
+        if k != 0 { return ir_ldloc(k); }
     }
     // by a number known now: no idiv (cg_quick.kr)
     if op == TOK_SLASH || op == TOK_PERCENT {

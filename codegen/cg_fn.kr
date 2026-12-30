@@ -119,6 +119,7 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     cg_cur_fn = cg_find_func(n.data);
     cg_lp_fn = n.right;
     lp_nsafe = 0;
+    qk_nhoist = 0;
     var_count = 0;
     cg_qs(&in_made, 0, 0);
     cg_qs(&in_made, 1, 0);
@@ -135,6 +136,11 @@ fn cg_function(n: ptr<Ast>) -> i64 {
     }
     count = cg_u32(count + cg_param_slots(n.left));
     frame = (count * 8 + 32 + 15) & 0xFFFFFFF0;
+    // a function begins on a multiple of 16: where it happened to land made
+    // a recursive one a third faster or slower
+    if cg_native != 0 {
+        emit_cstr("    align 16\n");
+    }
     // exported: global (main is exported by the preamble already)
     if (n.type_info & 0xFFFF) == VIS_EXPORTED {
         if name_is_main(n.data) == 0 {

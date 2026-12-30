@@ -61,6 +61,15 @@ var data_base: i64;
 var bss_base: i64;                       // .bss at run time, after .data
 var bss_cursor: i64;                     // offset within .bss during a pass
 
+// --- jumps of two bytes (ks_jump) ---
+const KASM_JMP_MAX: i64 = 1048576;
+var jmp_end: [i64; 1048576];             // where each jump ended in pass one, all of them long
+var jmp_n: i64;                          // jumps so far in this pass
+var sj_at: [i64; 1048576];               // the one-byte fields of pass two
+var sj_label: [i64; 1048576];
+var sj_count: i64;
+var jmp_long: i64;                       // 1: every jump long
+
 // --- external symbols, and the call sites that reach them ---
 var ext_names: [u8; 16384];
 var ext_names_len: i64;

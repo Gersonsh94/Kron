@@ -425,7 +425,14 @@ fn ks_mov_to_reg() -> i64 {
     if k == 2 {
         // a value that fits in 32 unsigned bits needs no REX.W: writing eax
         // zero-extends
-        if (mv_vs >>> 32) != 0 || (s & 0x80000000) != 0 {
+        if (mv_vs >> 31) == -1 {
+            // a small negative number: C7 /0 id, sign-extended
+            ks_emit_rex(1, 0, d);
+            ks_emit_b(0xC7);
+            ks_emit_modrm(3, 0, d);
+            return ks_emit_d(s);
+        }
+        if (mv_vs >>> 32) != 0 {
             ks_emit_rex(1, 0, d);
             ks_emit_b(0xB8 | (d & 7));
             return ks_emit_q(mv_vs);

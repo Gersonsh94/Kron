@@ -81,6 +81,7 @@ optimization is in Kron. Parts 1 to 5:
 | Eleven registers, bytes16 and words8, ASLR (27-12-2026) | rsi, rdi and r8-r11 for locals where there are no calls; sixteen bytes per instruction; Windows programs with ASLR, DEP, a checksum and a version. | `test_registers`, `test_bytes16` |
 | Aligned stack in every call to Windows (28-12-2026) | files, printing, keys, threads, locks and clocks align the stack on entry; they stopped with 0xC0000005 when called from inside an expression holding a text. | `test_stackalign` |
 | Division by known numbers, early returns, u64 parameters (29-12-2026) | / and % by a constant without idiv; a first statement that only tests the parameters and returns needs no frame; a u64 parameter compares, divides and shifts as unsigned. | `test_divconst`, `test_uparam` |
+| Short jumps, functions on 16, products kept over a loop (29-12-2026) | kasm writes two-byte jumps and the shorter forms NASM does; a function begins on a multiple of 16; y * W inside a loop that does not change y is made once; reals without going through the stack. | `test_hoist`, `test_nearjump`, `test_farjump` |
 
 Still in assembly: nothing. The compiler is a Kron program (`kron.kr`),
 compiled by itself (03-11-2026).

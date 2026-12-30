@@ -3111,3 +3111,32 @@ Checked with 315,576 divisions against idiv, and over 200 programs made at
 random against the compiler before, 31 of them on ARM64 and the web.
 
 Tests: `test_divconst`, `test_uparam`.
+
+---
+
+## Shorter code, functions on 16, products kept over a loop (29-12-2026)
+
+The plan was to remove the moves between registers. Done by hand on the
+assembly of six programs it gained nothing on whole numbers and 3 to 8% on
+reals: a processor renames them away. What did matter was elsewhere.
+
+- **kasm writes jumps of two bytes** (`ks_jump`). Every one took five or six,
+  near or not. No pass more: in pass two a label behind is known, and one
+  ahead can only have come nearer than pass one saw it. An `align` in between
+  can push it away again: found at the end, and then all is done again with
+  long jumps. Flat binaries with `org` keep them long.
+- Shorter forms of rax with a number, of [base+N] with a small N, and of a
+  number of 32 bits. The compiler's own assembly, 180,549 instructions, comes
+  out as NASM makes it: the same instructions, the same targets.
+- **A function begins on a multiple of 16.** fib(40) took from 377 to 498 ms
+  depending on where it fell. Aligning loops gained nothing: not done.
+- **`y * W` in the loop over x is made once** (`qk_hoist`): a local that
+  neither the loop nor a pointer can change, by a number or another such local.
+- **Reals**: the right side goes to xmm1 without the left one going through
+  the stack, when it is a number, a global or an element; an operand in a
+  register is used where it is.
+
+Same machine, against yesterday's: 3n+1 270 to 235 ms, matrices 31 to 22,
+fib 418 to 393; programs 3 to 6% smaller.
+
+Tests: `test_hoist`, `test_nearjump`, `test_farjump`.

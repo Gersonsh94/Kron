@@ -112,15 +112,19 @@ fn ks_image_label(name: i64, n: i64, sec: i64, at: i64) -> i64 {
 // Pass one records where every label lands, pass two emits the bytes with
 // every reference resolved -> 1 assembled, 0 an error
 fn ks_assemble(src: i64, len: i64) -> i64 {
+    var align: i64 = kasm_data_align;
     rp_src = src;
     rp_len = len;
     kasm_pass = 1;
+    jmp_n = 0;
+    sj_count = 0;
     bss_cursor = 0;
     ks_run_pass();
     ks_image_labels();
     p1_data_base = ks_data_at();
     p1_bss_base = (p1_data_base + kasm_data_len + 15) & -16;
     kasm_pass = 2;
+    jmp_n = 0;
     kasm_code_len = 0;
     kasm_data_len = 0;
     bss_cursor = 0;
@@ -137,8 +141,32 @@ fn ks_assemble(src: i64, len: i64) -> i64 {
     bss_base = (data_base + kasm_data_len + 15) & -16;
     ks_apply_fixups();
     ks_prune_externs();
+    if ks_short_jumps() == 0 {
+        // one that does not reach its label, moved away by an 'align':
+        // again from the beginning, with every jump long
+        jmp_long = 1;
+        ks_init();
+        kasm_data_align = align;
+        return ks_assemble(src, len);
+    }
+    jmp_long = 0;
     if kasm_error != 0 {
         return 0;
+    }
+    return 1;
+}
+
+// the distance of every jump of two bytes; 0 when one does not fit
+fn ks_short_jumps() -> i64 {
+    var i: i64 = 0;
+    var at: i64 = 0;
+    var d: i64 = 0;
+    while i < sj_count {
+        at = ks_q(&sj_at, i);
+        d = ks_q(&lbl_addr, ks_q(&sj_label, i)) - (at + 1);
+        if d < -128 || d > 127 { return 0; }
+        ks_bs(&kasm_code + at, d);
+        i += 1;
     }
     return 1;
 }

@@ -79,6 +79,11 @@ var cg_had_error: i64;
 
 // --- what main sets ---
 var cg_target: i64;                      // TARGET_*
+var qk_nhoist: i64;                      // products kept over a loop (cg_quick.kr):
+var qk_hvar: [i64; 16];                  // the variable,
+var qk_hby: [i64; 16];                   // by the number, or by the variable
+var qk_hbyvar: [i64; 16];                // (-1 none),
+var qk_hoff: [i64; 16];                  // and the slot
 var cg_native: i64;                      // x86-64 to the end
 var cg_user: i64;                        // --bare=user: no instruction of the system's
 var cg_isr_reals: i64;                   // isr_reals() is called: the isrs keep the xmm

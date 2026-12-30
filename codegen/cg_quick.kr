@@ -334,3 +334,104 @@ fn qk_leave_early(f: ptr<Ast>) -> ptr<Ast> {
     }
     return b;
 }
+
+// -------------------------------------------------------------------------
+// products a loop does not change
+//
+//     for var x: i64 = 0; x < w; x = x + 1 { ... p[y * w + x] ... }
+//
+// y * w is the same all along: made once before the loop, in a slot the
+// register allocator can give a register. A plain local by a number or by
+// another plain local, neither written in the loop nor its address taken
+// anywhere in the function.
+// -------------------------------------------------------------------------
+
+const QK_MAXHOIST: i64 = 12;             // alive at a time, loops inside loops counted
+
+// a local that stays as it is while the loop runs: its index, else -1
+fn qk_still(loop: ptr<Ast>, e: ptr<Ast>) -> i64 {
+    if e == 0 { return -1; }
+    if e.node_type != AST_IDENTIFIER { return -1; }
+    if lp_plain_local(e.data) == 0 { return -1; }
+    if lp_touches(loop, e.data) != 0 || lp_addr_in(cg_lp_fn, e.data) != 0 { return -1; }
+    return cg_find_var_idx(e.data);
+}
+
+// the product e, when it is one of those kept: its slot, else 0
+fn qk_kept(e: ptr<Ast>) -> i64 {
+    var i: i64 = 0;
+    var a: i64 = -1;
+    var b: i64 = -1;
+    var by: i64 = 0;
+    var l: ptr<Ast> = e.left;
+    var r: ptr<Ast> = e.right;
+    if l == 0 || r == 0 { return 0; }
+    if l.node_type != AST_IDENTIFIER { return 0; }
+    a = cg_find_var_idx(l.data);
+    if a == -1 { return 0; }
+    if r.node_type == AST_IDENTIFIER { b = cg_find_var_idx(r.data); }
+    if b == -1 {
+        by = lp_known(r);
+        if by == -1 { return 0; }
+    }
+    while i < qk_nhoist {
+        if cg_q(&qk_hvar, i) == a && cg_q(&qk_hbyvar, i) == b && cg_q(&qk_hby, i) == by {
+            return cg_q(&qk_hoff, i);
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+// every such product in n, a part of the loop: made here, and kept
+fn qk_hoist(loop: ptr<Ast>, n: ptr<Ast>) -> i64 {
+    var k: i64 = 0;
+    var a: i64 = -1;
+    var b: i64 = -1;
+    var by: i64 = 0;
+    if n == 0 || in_bound != 0 { return 0; }
+    k = n.node_type;
+    if k == AST_BLOCK {
+        while n != 0 {
+            if n.node_type != AST_BLOCK { return qk_hoist(loop, n); }
+            qk_hoist(loop, n.left);
+            n = n.right;
+        }
+        return 0;
+    }
+    if k == AST_IF || k == AST_WHILE {
+        qk_hoist(loop, n.data);
+        qk_hoist(loop, n.left);
+        return qk_hoist(loop, n.right);
+    }
+    if k == AST_VAR_DECL || k == AST_CAST || k == AST_UNOP || k == AST_CALL || k == AST_DEREF || k == AST_TRUNC {
+        return qk_hoist(loop, n.right);
+    }
+    if k == AST_ASSIGN || k == AST_ARG || k == AST_INDEX || k == AST_RETURN {
+        qk_hoist(loop, n.left);
+        return qk_hoist(loop, n.right);
+    }
+    if k != AST_BINOP { return 0; }
+    if n.data == TOK_STAR && n.left != 0 && n.right != 0 {
+        a = qk_still(loop, n.left);
+        if a != -1 {
+            b = qk_still(loop, n.right);
+            if b == -1 { by = lp_known(n.right); }
+            if b != -1 || (by >= 3 && by <= QK_MAXDIV) {
+                if qk_kept(n) != 0 { return 0; }
+                if qk_nhoist >= QK_MAXHOIST || var_count >= 900 || in_top + IN_MAXP > IN_SLOTS { return 0; }
+                cg_emit(n);
+                k = in_slot(0);
+                ir_stloc(k);
+                cg_qs(&qk_hvar, qk_nhoist, a);
+                cg_qs(&qk_hbyvar, qk_nhoist, b);
+                cg_qs(&qk_hby, qk_nhoist, by);
+                cg_qs(&qk_hoff, qk_nhoist, k);
+                qk_nhoist += 1;
+                return 0;
+            }
+        }
+    }
+    qk_hoist(loop, n.left);
+    return qk_hoist(loop, n.right);
+}

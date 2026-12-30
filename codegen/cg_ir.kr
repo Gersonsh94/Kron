@@ -1775,6 +1775,7 @@ fn ra_emit_saves(restore: i64) -> i64 {
 //   LDLOC a  LDRCX b|IMMRCX k  ALU op  STLOC a   ->  op A, B|k       (4)
 //   LDLOC a  LDRCX b|IMMRCX k  ALU cmp JCC       ->  cmp A, B|k      (3)
 //   LDRCX b|IMMRCX k  ALU op                     ->  op rax, B|k     (2)
+//   LDLOC a  IMMRCX k  ALU imul                  ->  imul rax, A, k  (3)
 //
 // -> how many records were folded, 0 for none. imul has a form
 // of its own: imul r, r, k. Only constants that surely fit 32 bits are folded.
@@ -1807,6 +1808,10 @@ fn ra_peep(b: i64) -> i64 {
         }
         op = cg_q(&ir_op, b + 2);
         k3 = cg_q(&ir_kind, b + 3);
+        if op == ALU_IMUL && pp_src_reg == -1 && k3 != IR_STLOC && k3 != IR_PUSHT {
+            ra_emit_imul(-1, dst, pp_src_tok);
+            return 3;
+        }
         if k3 == IR_STLOC {
             if cg_q(&ir_op, b + 3) != cg_q(&ir_op, b) {
                 return 0;                // stored somewhere else
@@ -2394,6 +2399,21 @@ fn ir_flush(b: i64, e: i64, cold: i64) -> i64 {
                     }
                 }
             }
+            // movaps xmm1, xmmN  opsd xmm0, xmm1  ->  opsd xmm0, xmmN; the
+            // records are written once, so the text can lose its first line
+            if k == IR_FLDX1 && b + 1 < e {
+                n = ra_reg_of(cg_q(&ir_op, b));
+                if n != -1 && ra_real_op(b + 1) != 0 {
+                    emit_direct(&ir_text + cg_q(&ir_op, b + 1), 16);
+                    ra_emit_freg(n);
+                    emit_cstr("\n");
+                    cg_qs(&ir_op, b + 1, cg_q(&ir_op, b + 1) + 21);
+                    cg_qs(&ir_len, b + 1, cg_q(&ir_len, b + 1) - 21);
+                    ra_inrax = 0;
+                    b += 1;
+                    continue;
+                }
+            }
             // stored from rax just now: it is still there
             if k == IR_LDLOC && ra_inrax == cg_q(&ir_op, b) {
                 b += 1;
@@ -2420,6 +2440,18 @@ fn ir_flush(b: i64, e: i64, cold: i64) -> i64 {
         }
     }
     return 0;
+}
+
+// record b is text that begins with addsd, subsd, mulsd or divsd xmm0, xmm1:
+// 21 characters, the last one the end of the line
+fn ra_real_op(b: i64) -> i64 {
+    var p: i64 = &ir_text + cg_q(&ir_op, b);
+    var e: i64 = p + cg_q(&ir_len, b);
+    if cg_q(&ir_kind, b) != IR_RAW || e - p < 21 { return 0; }
+    if ra_starts(p, e, "    addsd xmm0, xmm1\n") != 0 { return 1; }
+    if ra_starts(p, e, "    subsd xmm0, xmm1\n") != 0 { return 1; }
+    if ra_starts(p, e, "    mulsd xmm0, xmm1\n") != 0 { return 1; }
+    return ra_starts(p, e, "    divsd xmm0, xmm1\n");
 }
 
 // 1 when record b is the label of a loop that begins with its test:

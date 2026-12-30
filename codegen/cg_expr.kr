@@ -166,6 +166,39 @@ fn cg_fleaf_to_xmm1(e: ptr<Ast>) -> i64 {
     return 1;
 }
 
+// A real number, a global real or an element of an array whose index is
+// whole-number arithmetic, straight into xmm1: xmm0, which holds the left
+// side, is not touched on the way. 1 done, 0 the general path
+fn cg_fquiet_to_xmm1(e: ptr<Ast>) -> i64 {
+    var lbl: i64 = 0;
+    if e == 0 { return 0; }
+    if e.node_type == AST_FLOAT_LIT {
+        lbl = new_label();
+        cg_e_wrap("section .data\n.flt", lbl, ": dq ");
+        cg_emit_ftok(e.data);
+        cg_e_wrap("\nsection .text\n    movsd xmm1, [rel .flt", lbl, "]\n");
+        return 1;
+    }
+    if e.node_type == AST_IDENTIFIER {
+        if cg_expr_is_float_ident(e.data) == 0 || cg_find_var_idx(e.data) != -1 { return 0; }
+        cg_emit_gpre("    movsd xmm1, [rel __g_");
+        cg_emit_gtok(e.data);
+        emit_cstr("]\n");
+        return 1;
+    }
+    if e.node_type != AST_INDEX { return 0; }
+    if cg_index_is_float(e) == 0 || e.left != 0 { return 0; }
+    if cg_expr_pure(e.right) == 0 || cg_expr_is_float(e.right) != 0 { return 0; }
+    cg_emit_index_value(e);
+    cg_emit_idx_base(e.data);
+    if cg_arr_aw(e.data) == 4 {
+        emit_cstr("    movss xmm1, [rdx+rax*4]\n    cvtss2sd xmm1, xmm1\n");
+    } else {
+        emit_cstr("    movsd xmm1, [rdx+rax*8]\n");
+    }
+    return 1;
+}
+
 // The right operand of a binary node straight into rcx: 1 done, 0 the
 // general path. Only an integer constant (mov rcx, <token>) and a local
 // (mov rcx, [rbp-N], or its register) qualify -- read with no side effect
@@ -1176,14 +1209,13 @@ fn cg_emit_float(e: ptr<Ast>) -> i64 {
             cg_emit(e);
             return emit_cstr("    cvtsi2sd xmm0, rax\n");
         }
-        // index -> rcx, base -> rdx, movsd xmm0, [rdx+rcx*8]
+        // index -> rax, base -> rdx, movsd xmm0, [rdx+rax*8]
         cg_emit_index_value(e);
-        emit_cstr("    mov rcx, rax\n");
         cg_emit_idx_base(e.data);
         if cg_arr_aw(e.data) == 4 {
-            return emit_cstr("    movss xmm0, [rdx+rcx*4]\n    cvtss2sd xmm0, xmm0\n");          // [f32; N]: widened
+            return emit_cstr("    movss xmm0, [rdx+rax*4]\n    cvtss2sd xmm0, xmm0\n");          // [f32; N]: widened
         }
-        return emit_cstr("    movsd xmm0, [rdx+rcx*8]\n");
+        return emit_cstr("    movsd xmm0, [rdx+rax*8]\n");
     }
     if k == AST_CALL {
         // only a real function leaves its result in xmm0; an integer one
@@ -1222,11 +1254,15 @@ fn cg_emit_float_binop(e: ptr<Ast>) -> i64 {
     }
     if cg_fleaf_is(e.right) == 0 && cg_fleaf_is(e.left) != 0 {
         cg_emit_float(e.right);
-        emit_cstr("    movaps xmm1, xmm0\n");
-        cg_emit_float(e.left);
+        if op == TOK_PLUS || op == TOK_STAR {
+            cg_fleaf_to_xmm1(e.left);        // the same either way round
+        } else {
+            emit_cstr("    movaps xmm1, xmm0\n");
+            cg_emit_float(e.left);
+        }
     } else {
         cg_emit_float(e.left);
-        if cg_fleaf_to_xmm1(e.right) == 0 {
+        if cg_fleaf_to_xmm1(e.right) == 0 && cg_fquiet_to_xmm1(e.right) == 0 {
             emit_cstr("    sub rsp, 8\n    movsd [rsp], xmm0\n");
             cg_emit_float(e.right);
             emit_cstr("    movaps xmm1, xmm0\n    movsd xmm0, [rsp]\n    add rsp, 8\n");

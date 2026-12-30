@@ -235,15 +235,14 @@ fn ks_emit_rip(reg: i64, lbl: i64) -> i64 {
 }
 
 // ModRM (mod 00, rm 100) and the SIB byte alone, the opcode and its
-// prefixes already out (movsd: F2 0F 11). An explicit displacement forces
-// mod 10.
+// prefixes already out (movsd: F2 0F 11).
 fn ks_emit_sib_modrm(reg: i64, v: i64) -> i64 {
     var base: i64 = v & 255;
     var idx: i64 = (v >>> 8) & 255;
     var sc: i64 = (v >>> 16) & 3;
     var md: i64 = 0;
     if ks_u32(sib_disp) != 0 {
-        md = 2;
+        md = 2 - ks_byte_does(ks_u32(sib_disp));
     } else if (base & 7) == 5 {
         md = 1;
     }
@@ -253,18 +252,22 @@ fn ks_emit_sib_modrm(reg: i64, v: i64) -> i64 {
         return ks_emit_d(sib_disp);
     }
     if md != 0 {
-        return ks_emit_b(0);
+        return ks_emit_b(sib_disp);
     }
     return 0;
 }
 
-// ModRM mod 10 and a disp32 of -amount, with the SIB byte rsp/r12 always
+// ModRM mod 01 or 10 and a disp8 or disp32 of -amount, with the SIB byte rsp/r12 always
 // need as a base
 fn ks_emit_mem_base_disp(reg: i64, base: i64, amount: i64) -> i64 {
     var d: i64 = ks_u32(0 - amount);
-    ks_emit_modrm(2, reg, base);
+    var near: i64 = ks_byte_does(d);
+    ks_emit_modrm(2 - near, reg, base);
     if (base & 7) == 4 {
         ks_emit_b(0x24);
+    }
+    if near != 0 {
+        return ks_emit_b(d);
     }
     return ks_emit_d(d);
 }
@@ -294,7 +297,7 @@ fn ks_emit_sib_mem(op: i64, reg: i64, v: i64, w: i64) -> i64 {
     }
     ks_emit_b(op);
     if ks_u32(sib_disp) != 0 {
-        md = 2;
+        md = 2 - ks_byte_does(ks_u32(sib_disp));
     } else if (base & 7) == 5 {
         md = 1;
     }
@@ -304,7 +307,7 @@ fn ks_emit_sib_mem(op: i64, reg: i64, v: i64, w: i64) -> i64 {
         return ks_emit_d(sib_disp);
     }
     if md != 0 {
-        return ks_emit_b(0);
+        return ks_emit_b(sib_disp);
     }
     return 0;
 }

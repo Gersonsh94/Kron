@@ -88,7 +88,7 @@ set RUNLIST=%RUNLIST% test_libthreads
 set RUNLIST=%RUNLIST% test_exp_lit
 set RUNLIST=%RUNLIST% test_trace test_texttype test_collections test_multi test_fnvalues test_simd4
 set RUNLIST=%RUNLIST% test_extern test_callback test_structval test_liststruct test_generic test_modnames test_math3d test_json test_garray test_ptrparam test_longfn test_gconst test_fcmpval test_realint test_textlend test_random_alone test_textown test_regname test_inline test_fieldname test_arraylit test_osthread test_streamval test_fnempty
-set RUNLIST=%RUNLIST% test_fieldlist test_threadfile test_longlines test_manyglobals test_textlines test_nan test_realbits test_deref test_registers test_bytes16 test_stackalign test_divconst test_uparam
+set RUNLIST=%RUNLIST% test_fieldlist test_threadfile test_longlines test_manyglobals test_textlines test_nan test_realbits test_deref test_registers test_bytes16 test_stackalign test_divconst test_uparam test_hoist
 
 REM ---- Slow tests (3D rendering): only with /slow ----
 set SLOWLIST=tri bmp solidcube cube3d
@@ -131,7 +131,7 @@ REM  checks that local labels (.loop, .done) belong to their own routine.
 REM  It sat in RUNLIST for a long time, where it could only ever be OMITTED.
 REM  test_kasmfix: byte compares and tests on [base + index +- N], and stores
 REM  to [rel label + N], which kasm got wrong without saying so.
-set ASMLIST=test_scope test_kasmfix
+set ASMLIST=test_scope test_kasmfix test_nearjump test_farjump
 REM
 REM  Debug builds (--debug): built as the editor builds them and driven as it
 REM  drives them, with the commands of tests\debug\NAME.in on the standard
